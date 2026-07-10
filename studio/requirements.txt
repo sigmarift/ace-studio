@@ -1,0 +1,19 @@
+# ACE Studio — self-contained requirements (studio/ only).
+# The studio folder ships its own copy of the engine, so this is all you need.
+
+# --- Web app + engine ---
+fastapi>=0.110
+uvicorn>=0.29
+pydantic>=2
+pandas>=2.2.1
+requests>=2.31.0
+tqdm>=4.66.0          # ace_lib imports it directly
+jinja2>=3.0           # pandas DataFrame.style (Styler) needs it — engine imports it at startup
+
+# --- LLM providers (install only the ones you use; all optional) ---
+# Floors are the modern SDK majors that support current models and the unified
+# client APIs this app uses (models.list, structured output). `pip install`
+# always pulls the newest compatible release above these floors.
+google-genai>=1.0        # Gemini    (GEMINI_API_KEY)  — unified google.genai SDK
+anthropic>=0.60          # Claude    (ANTHROPIC_API_KEY)
+openai>=2.0              # OpenAI (OPENAI_API_KEY) + DeepSeek (DEEPSEEK_API_KEY, OpenAI-compatible)

@@ -1,0 +1,1167 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ACE Studio</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23c8613a'/%3E%3Cpath d='M16 5.4l2.7 8 8 2.7-8 2.7L16 26.6l-2.7-8-8-2.7 8-2.7z' fill='%23fff'/%3E%3Ccircle cx='24.5' cy='8' r='1.7' fill='%23fff' opacity='0.85'/%3E%3C/svg%3E">
+<link rel="mask-icon" href="favicon.svg" color="#c8613a">
+<style>
+:root{
+  --bg:#f7f5f1; --surface:#ffffff; --surface2:#f2efe9; --line:#e7e2d9;
+  --fg:#20201d; --mut:#6f6a60; --faint:#98918430;
+  --acc:#c8613a; --acc-weak:#c8613a1a; --ok:#3f9d5a; --bad:#cf4b4b; --warn:#c98a20;
+  --sidebar:#efece5; --shadow:0 1px 2px #0000000a,0 6px 20px #0000000a; --radius:14px;
+}
+@media (prefers-color-scheme:dark){
+  :root{--bg:#16171a;--surface:#1e2023;--surface2:#25282c;--line:#2f3338;--fg:#e9e6e0;--mut:#9a958c;
+    --faint:#ffffff0e;--acc:#e08256;--acc-weak:#e0825622;--ok:#4bb96a;--bad:#e0605f;--warn:#dda43a;
+    --sidebar:#191b1d;--shadow:0 1px 2px #0000003a,0 8px 26px #00000040;}
+}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%}
+body{background:var(--bg);color:var(--fg);font:14px/1.55 'Inter',-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;-webkit-font-smoothing:antialiased;display:flex}
+::-webkit-scrollbar{width:9px;height:9px}::-webkit-scrollbar-thumb{background:var(--line);border-radius:8px}
+aside{width:230px;min-width:230px;height:100vh;position:sticky;top:0;background:var(--sidebar);border-right:1px solid var(--line);display:flex;flex-direction:column;padding:18px 13px}
+.brand{display:flex;align-items:center;gap:10px;padding:6px 8px 16px;font-weight:650;font-size:16px}
+.brand .mark{width:26px;height:26px;display:grid;place-items:center}
+.brand .mark svg{width:26px;height:26px;display:block}
+.brand small{color:var(--acc);font-weight:700}
+.navsec{font-size:11px;text-transform:uppercase;letter-spacing:.7px;color:var(--mut);margin:12px 10px 6px}
+.nav{display:flex;flex-direction:column;gap:2px}
+.nav a{display:flex;align-items:center;gap:11px;padding:8px 11px;border-radius:10px;color:var(--mut);cursor:pointer;font-weight:500;font-size:13.5px}
+.nav a svg{width:17px;height:17px;stroke:currentColor;fill:none;stroke-width:1.7}
+.nav a:hover{background:var(--faint);color:var(--fg)}
+.nav a.active{background:var(--surface);color:var(--fg);box-shadow:var(--shadow)}.nav a.active svg{stroke:var(--acc)}
+.sessbox{margin-top:auto;background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:11px 12px;cursor:pointer}
+.sessbox .lbl{font-size:11px;color:var(--mut);display:flex;align-items:center;gap:7px}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--mut)}
+.dot.ok{background:var(--ok);box-shadow:0 0 0 3px #3f9d5a25}.dot.bad{background:var(--bad)}
+.sessbox b{font-size:15px;display:block;margin-top:3px}
+main{flex:1;min-width:0;height:100vh;overflow:hidden;display:flex;flex-direction:column}
+.topbar{z-index:5;background:var(--bg);border-bottom:1px solid var(--line);padding:13px 26px;display:flex;align-items:center;gap:14px;flex:0 0 auto}
+.topbar h1{font-size:18px;margin:0;font-weight:640;letter-spacing:-.2px}
+.chips{margin-left:auto;display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.chip{background:var(--surface);border:1px solid var(--line);border-radius:20px;padding:5px 12px;font-size:12px;color:var(--mut);display:flex;gap:6px;align-items:center}
+.chip b{color:var(--fg)}.chip .v{color:#7c8fb8}.chip .m{color:var(--acc)}
+.wrap{padding:18px 26px;flex:1;min-height:0;overflow:auto;width:100%}
+.page{display:none}.page.active{display:block;animation:fade .22s ease}
+/* Data page: fill the viewport, scroll only inside the panels */
+.page.datapage.active{display:flex;flex-direction:column;height:100%;animation:fade .22s ease}
+.split.fillh{flex:1;min-height:0}
+.panelcol{display:flex;flex-direction:column;min-height:0}
+.listscroll.grow{flex:1;min-height:130px;max-height:none}
+.ctx{padding:13px 16px;margin-bottom:14px}
+.ctxhead{display:flex;align-items:center;gap:12px;margin-bottom:9px}
+.ctxgrid{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));gap:9px}
+.ctxgrid label{margin-bottom:3px}
+.ctx input,.ctx select{padding:7px 9px}
+@media(max-width:1200px){.ctxgrid{grid-template-columns:repeat(4,1fr)}}
+@media(max-width:640px){.ctxgrid{grid-template-columns:repeat(2,1fr)}}
+@keyframes fade{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);padding:18px 20px;margin-bottom:16px;box-shadow:var(--shadow)}
+.card h2{font-size:15px;margin:0 0 4px;font-weight:640;display:flex;align-items:center;gap:8px}
+.card .sub{color:var(--mut);font-size:12.5px;margin:0 0 14px}
+h3{font-size:11.5px;text-transform:uppercase;letter-spacing:.5px;color:var(--mut);margin:16px 0 8px;font-weight:650}
+label{display:block;font-size:12px;color:var(--mut);margin:0 0 5px;font-weight:500}
+input,select,textarea{width:100%;background:var(--bg);border:1px solid var(--line);color:var(--fg);border-radius:10px;padding:8px 11px;font:inherit;transition:border .15s}
+input:focus,select:focus,textarea:focus{outline:none;border-color:var(--acc);box-shadow:0 0 0 3px var(--acc-weak)}
+textarea{min-height:120px;font-family:ui-monospace,'SF Mono',Menlo,Consolas,monospace;font-size:12.5px;line-height:1.6}
+.grid{display:grid;gap:12px}
+.g2{grid-template-columns:1fr 1fr}.g3{grid-template-columns:1fr 1fr 1fr}.g4{grid-template-columns:repeat(4,1fr)}.g5{grid-template-columns:repeat(5,1fr)}
+@media(max-width:820px){.g2,.g3,.g4,.g5{grid-template-columns:1fr 1fr}}
+button{font:inherit;cursor:pointer}
+.btn{background:var(--acc);border:none;color:#fff;padding:9px 16px;border-radius:10px;font-weight:600;font-size:13px;box-shadow:var(--shadow);transition:filter .15s}
+.btn:hover{filter:brightness(1.05)}.btn:disabled{opacity:.5;cursor:default;filter:none}
+.btn.ghost{background:var(--surface);border:1px solid var(--line);color:var(--fg)}
+.btn.sm{padding:6px 12px;font-size:12px}
+.rowbtns{display:flex;gap:10px;flex-wrap:wrap;margin-top:14px;align-items:center}
+.stats{display:flex;gap:11px;flex-wrap:wrap;margin:12px 0}
+.stat{background:var(--surface2);border:1px solid var(--line);border-radius:12px;padding:11px 15px;min-width:88px}
+.stat b{display:block;font-size:22px;font-weight:700;letter-spacing:-.5px}
+.stat span{font-size:10.5px;color:var(--mut);text-transform:uppercase;letter-spacing:.4px}
+.stat.ok b{color:var(--ok)}.stat.bad b{color:var(--bad)}.stat.warn b{color:var(--warn)}.stat.acc b{color:var(--acc)}
+table{width:100%;border-collapse:collapse;font-size:12.5px}
+th,td{text-align:left;padding:7px 10px;border-bottom:1px solid var(--line);vertical-align:middle}
+th{color:var(--mut);font-weight:600;font-size:10px;text-transform:uppercase;letter-spacing:.5px;position:sticky;top:0;background:var(--surface);z-index:1}
+tbody tr:hover{background:var(--faint)}
+code{font-family:ui-monospace,Consolas,monospace;font-size:11.5px;color:var(--fg)}
+.badge{display:inline-block;padding:2px 8px;border-radius:20px;font-size:10px;font-weight:600;letter-spacing:.3px}
+.b-vec{background:#5b76c422;color:#7c8fb8}.b-mat{background:var(--acc-weak);color:var(--acc)}
+.b-ok{background:#3f9d5a22;color:var(--ok)}.b-bad{background:#cf4b4b22;color:var(--bad)}.b-virgin{background:#c98a2022;color:var(--warn)}
+.b-warn{background:#c98a2022;color:var(--warn)}.b-run{background:#5b76c422;color:#7c8fb8}
+.tag{display:inline-block;padding:2px 9px;border-radius:20px;font-size:11px;background:var(--surface2);color:var(--mut);margin:2px 3px 0 0}
+.mut{color:var(--mut)}.hint{font-size:12px;color:var(--mut);margin-top:8px}
+.bar{height:7px;background:var(--surface2);border-radius:6px;overflow:hidden;margin:10px 0 6px}.bar>i{display:block;height:100%;background:var(--acc);width:0;transition:width .3s}
+.check{width:15px;height:15px;accent-color:var(--acc);cursor:pointer}
+.filterbar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:2px 0 4px}
+.filterbar input,.filterbar select{width:auto;flex:0 0 auto;padding:6px 10px;font-size:12px}
+.filterbar .grow{flex:1;min-width:120px}
+.pill{background:var(--surface2);border:1px solid var(--line);border-radius:20px;padding:5px 12px;font-size:12px;cursor:pointer;user-select:none}
+.pill.on{background:var(--acc);color:#fff;border-color:var(--acc)}
+.split{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px}
+@media(max-width:980px){.split{grid-template-columns:1fr}}
+.listscroll{max-height:calc(100vh - 400px);min-height:230px;overflow:auto;border:1px solid var(--line);border-radius:12px;margin-top:8px}
+.scroll{max-height:440px;overflow:auto;border:1px solid var(--line);border-radius:12px;margin-top:10px}
+.logbox{max-height:260px;overflow:auto;border:1px solid var(--line);border-radius:10px;background:var(--surface2);padding:8px 10px;font-family:ui-monospace,Consolas,monospace;font-size:11.5px;line-height:1.7;margin-top:8px;white-space:pre-wrap;word-break:break-word}
+.logbox .lg-err{color:var(--bad)}.logbox .lg-t{color:var(--mut)}
+.respanel{display:flex;flex-direction:column;min-height:0;margin-bottom:0}
+.panelscroll{flex:1;min-height:0;overflow:auto;border:1px solid var(--line);border-radius:12px;margin-top:8px}
+.panelscroll table{margin:0}
+.opgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:7px;max-height:calc(100vh - 260px);overflow:auto;padding-right:4px}
+.op{background:var(--surface2);border:1px solid var(--line);border-radius:10px;padding:7px 10px;font-size:12px}.op b{color:var(--acc)}
+.empty{color:var(--mut);font-size:13px;padding:16px;text-align:center;background:var(--surface2);border-radius:12px}
+.spin{display:inline-block;width:13px;height:13px;border:2px solid var(--line);border-top-color:var(--acc);border-radius:50%;animation:sp .7s linear infinite;vertical-align:-2px}
+@keyframes sp{to{transform:rotate(360deg)}}
+.banner{background:var(--acc-weak);border:1px solid var(--acc);color:var(--acc);border-radius:12px;padding:10px 14px;font-size:12.5px;margin-bottom:12px}
+.linkbox{background:var(--surface2);border:1px solid var(--line);border-radius:10px;padding:10px 12px;word-break:break-all;font-size:12px;margin:8px 0}
+.kv{display:flex;align-items:center;gap:10px;margin:8px 0}
+.kv .name{width:130px;font-size:12.5px;font-weight:600}
+.kv .st{font-size:11px}
+.stepper{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin:8px 0 2px}
+@media(max-width:820px){.stepper{grid-template-columns:1fr 1fr}}
+.step{background:var(--surface2);border:1px solid var(--line);border-radius:12px;padding:12px 14px}
+.step .n{width:22px;height:22px;border-radius:50%;background:var(--line);color:var(--fg);display:grid;place-items:center;font-size:12px;font-weight:700;margin-bottom:8px}
+.step.done .n{background:var(--ok);color:#fff}.step.active .n{background:var(--acc);color:#fff}
+.step h4{margin:0;font-size:13px}.step p{margin:2px 0 0;font-size:11.5px;color:var(--mut)}
+.checklist{list-style:none;padding:0;margin:6px 0}
+.checklist li{display:flex;align-items:center;gap:9px;padding:7px 0;font-size:13px;border-bottom:1px solid var(--line)}
+.checklist .mk{width:18px;height:18px;border-radius:50%;display:grid;place-items:center;font-size:11px;background:var(--surface2);color:var(--mut);flex:0 0 auto}
+.checklist li.ok .mk{background:var(--ok);color:#fff}
+.section{font-size:11px;text-transform:uppercase;letter-spacing:.5px;color:var(--mut);font-weight:650;margin:16px 0 8px;padding-bottom:6px;border-bottom:1px solid var(--line)}
+.provrow{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
+.provchip{display:flex;align-items:center;gap:7px;background:var(--surface2);border:1px solid var(--line);border-radius:20px;padding:5px 12px;font-size:12px}
+.gcontext{background:var(--surface2);border:1px solid var(--line);border-radius:12px;padding:12px 14px;font-size:12.5px;line-height:1.9}
+.gcontext b{color:var(--fg)}
+.jobrow{display:flex;align-items:center;gap:10px;font-size:12.5px;padding:7px 0;border-bottom:1px solid var(--line)}
+.jobrow .k{width:78px;color:var(--mut);text-transform:capitalize}
+</style>
+</head>
+<body>
+<aside>
+  <div class="brand"><span class="mark"><svg viewBox="0 0 32 32" xmlns="http://www.w3.org/2000/svg"><defs><linearGradient id="brandg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#e08256"/><stop offset="1" stop-color="#c8613a"/></linearGradient></defs><rect width="32" height="32" rx="8" fill="url(#brandg)"/><path d="M16 5.4l2.7 8 8 2.7-8 2.7L16 26.6l-2.7-8-8-2.7 8-2.7z" fill="#fff"/><circle cx="24.5" cy="8" r="1.7" fill="#fff" opacity="0.85"/></svg></span>ACE&nbsp;<small>Studio</small></div>
+  <div class="navsec">Pipeline</div>
+  <nav class="nav" id="nav"></nav>
+  <div class="sessbox" onclick="go('settings')">
+    <div class="lbl"><span class="dot" id="sdot"></span>Session</div>
+    <b id="sesstime">—</b>
+    <div class="lbl" id="storeinfo" style="margin-top:6px"></div>
+  </div>
+</aside>
+
+<main>
+  <div class="topbar"><h1 id="ptitle">Overview</h1>
+    <div style="margin-left:auto;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+      <span class="chip" id="hdrprog" style="display:none;background:var(--acc-weak);border-color:var(--acc);color:var(--acc)"></span>
+      <div class="chips" id="wschips" style="margin:0"></div>
+    </div>
+  </div>
+  <div class="wrap">
+
+  <!-- OVERVIEW -->
+  <section class="page" data-p="overview">
+    <div class="card">
+      <h2>ACE Studio</h2>
+      <p class="sub">A validated, multi-LLM alpha pipeline over the Alpha Creation Engine. Work left to right —
+        every expression is checked against the live operator list before it ever reaches a simulation.</p>
+      <div class="stepper" id="ov_steps"></div>
+    </div>
+    <div class="grid g4" style="margin-bottom:16px">
+      <div class="stat"><b id="ov_sess">—</b><span>session</span></div>
+      <div class="stat"><b id="ov_prov">0</b><span>LLM providers</span></div>
+      <div class="stat acc"><b id="ov_ds">0</b><span>datasets</span></div>
+      <div class="stat acc"><b id="ov_fields">0</b><span>fields (V/M)</span></div>
+      <div class="stat" title="Alpha configs already simulated — kept as a dedup ledger so re-runs skip them. Not individually browsable; the simulated results themselves are in the Results tab."><b id="ov_seen">0</b><span>deduped configs</span></div>
+      <div class="stat ok" style="cursor:pointer" onclick="go('results')" title="Open the Results tab"><b id="ov_res">0</b><span>results →</span></div>
+      <div class="stat warn"><b id="ov_win">0</b><span>winners</span></div>
+      <div class="stat"><b id="ov_ctx">—</b><span>context</span></div>
+    </div>
+    <div class="split">
+      <div class="card" style="margin-bottom:0">
+        <h2>Getting Started</h2>
+        <ul class="checklist" id="ov_check"></ul>
+        <div class="rowbtns"><button class="btn" onclick="go('data')">Go to Data →</button>
+          <button class="btn ghost" onclick="go('settings')">API keys / login</button></div>
+      </div>
+      <div class="card" style="margin-bottom:0">
+        <h2>Providers &amp; Recent Activity</h2>
+        <div class="provrow" id="ov_prov_row"></div>
+        <h3>Recent Jobs</h3>
+        <div id="ov_jobs" class="mut">—</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- DATA -->
+  <section class="page datapage" data-p="data">
+    <div class="card ctx">
+      <div class="ctxhead"><h2 style="margin:0;font-size:14px">Data Context</h2>
+        <span class="mut" style="font-size:12px">flows into every step</span>
+        <button class="btn sm" onclick="fetchDatasets()" id="d_btn" style="margin-left:auto">Fetch datasets</button></div>
+      <div class="ctxgrid">
+        <div><label>Instrument</label><select id="d_itype" onchange="onInstrumentChange()"></select></div>
+        <div><label>Region</label><select id="d_region" onchange="onRegionChange()"></select></div>
+        <div><label>Delay</label><select id="d_delay" onchange="onDelayChange()"></select></div>
+        <div><label>Universe</label><select id="d_universe" onchange="readCtx()"></select></div>
+        <div><label>Min coverage</label><input id="d_cov" type="number" step="0.05" value="0.7"></div>
+        <div><label>Min value</label><input id="d_val" type="number" value="0"></div>
+        <div><label>Category</label><input id="d_cat" placeholder="pv, model…"></div>
+        <div><label>Theme</label><select id="d_theme"><option value="false">false</option><option value="true">true</option></select></div>
+        <div><label>Field type</label><select id="d_dtype"><option>ALL</option><option>MATRIX</option><option>VECTOR</option></select></div>
+        <div><label>Field search</label><input id="d_search" placeholder="optional"></div>
+      </div>
+    </div>
+    <div class="split fillh">
+      <div class="card panelcol" style="margin-bottom:0">
+        <h2 style="justify-content:space-between">Datasets <span id="d_meta" class="mut" style="font-weight:400;font-size:12px"></span></h2>
+        <div class="filterbar">
+          <input class="grow" id="d_q" placeholder="filter id / name / description" oninput="renderDatasets()">
+          <select id="d_fcat" onchange="renderDatasets()"><option value="">all categories</option></select>
+          <select id="d_sort" onchange="renderDatasets()"><option value="valueScore">value</option><option value="coverage">coverage</option><option value="alphaCount">alphas</option></select>
+          <button class="btn ghost sm" onclick="clearDatasets()">Clear</button>
+        </div>
+        <div class="listscroll grow" id="d_list"><div class="empty">Fetch datasets to begin.</div></div>
+        <div class="rowbtns" style="margin-top:10px"><span class="mut" id="d_selcount">0 selected</span>
+          <button class="btn" onclick="fetchFields()" id="ff_btn" style="margin-left:auto">Fetch fields for selected →</button></div>
+      </div>
+      <div class="card panelcol" style="margin-bottom:0">
+        <h2 style="justify-content:space-between">Fields <span id="f_meta" class="mut" style="font-weight:400;font-size:12px"></span></h2>
+        <div class="filterbar">
+          <input class="grow" id="f_q" placeholder="filter id / description" oninput="renderFields()">
+          <span class="pill on" data-ft="ALL" onclick="setFType('ALL')">all</span>
+          <span class="pill" data-ft="VECTOR" onclick="setFType('VECTOR')">vector</span>
+          <span class="pill" data-ft="MATRIX" onclick="setFType('MATRIX')">matrix</span>
+          <span class="pill" id="f_virgin" onclick="toggleVirgin()">virgin</span>
+        </div>
+        <div class="filterbar">
+          <button class="btn ghost sm" onclick="selectFields('all')">Select shown</button>
+          <button class="btn ghost sm" onclick="selectFields('none')">Clear</button>
+          <button class="btn ghost sm" onclick="selectFields('sample')">Sample</button>
+          <input id="f_sampleN" type="number" value="50" min="1" title="how many to sample" style="width:66px;padding:5px 8px">
+          <span class="mut" id="f_sel" style="margin-left:auto"></span>
+        </div>
+        <div class="listscroll grow" id="f_list"><div class="empty">Select datasets, then fetch fields.</div></div>
+        <div class="rowbtns" style="margin-top:10px">
+          <button class="btn" onclick="go('generate')">→ Generate</button>
+          <button class="btn ghost" onclick="go('templates')">→ Templates</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- GENERATE -->
+  <section class="page datapage" data-p="generate">
+    <div id="g_banner"></div>
+    <div class="split" style="flex:1;min-height:0">
+      <!-- left: prompt + options (compact, scrolls inside) -->
+      <div class="card respanel">
+        <h2 style="margin:0;font-size:14px">Generate With LLM</h2>
+        <input type="hidden" id="g_type" value="REGULAR">
+        <div class="panelscroll" style="border:none;margin-top:6px;padding-right:4px">
+          <div class="rowbtns" style="margin-top:0">
+            <button class="btn ghost sm" onclick="autoPrompt()" id="ap_btn">✦ Auto-Write Prompt From Datasets</button>
+            <input id="g_goal" placeholder="Goal (e.g. mean-reversion)" style="flex:1;min-width:150px">
+          </div>
+          <div id="ap_hint" class="hint" style="margin-top:6px"></div>
+          <label style="margin-top:10px">Prompt</label>
+          <textarea id="g_prompt" style="min-height:150px" placeholder="Describe the alphas to generate, or use Auto-Write…"></textarea>
+          <div class="section">Working Set → Sent To The Model</div>
+          <div class="gcontext" id="g_context">—</div>
+          <div class="grid g2" style="margin-top:10px">
+            <div><label># Expressions</label><input id="g_n" type="number" value="20" min="1" max="200"></div>
+            <div><label>Repair Rounds</label><input id="g_rounds" type="number" value="2" min="0" max="4"></div>
+            <div><label>Feedback Insights</label><select id="g_ins"><option value="true">Yes</option><option value="false">No</option></select></div>
+            <div><label>Max Operators / Alpha</label><input id="g_maxops" type="number" value="3" min="1" max="12" onchange="setMaxOps()"></div>
+          </div>
+          <div style="margin-top:10px"><label>Reference Alpha ID <span class="mut" style="font-weight:400">— optional; folds its idea in &amp; derives variations</span></label>
+            <input id="g_ref" placeholder="Paste an alpha ID to riff on"></div>
+          <div class="section">Providers</div>
+          <div class="provrow" id="g_prov"></div>
+        </div>
+        <div class="rowbtns" style="margin-top:8px"><button class="btn" onclick="doGenerate()" id="g_btn" style="width:100%">Generate</button></div>
+      </div>
+      <!-- right: generated alphas -->
+      <div class="card respanel">
+        <h2 style="margin:0;font-size:14px">Generated Alphas</h2>
+        <div id="g_prog" style="margin-top:6px"></div>
+        <div id="g_out" class="panelscroll"><div class="empty">Generate to see expressions.</div></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- TEMPLATES -->
+  <section class="page" data-p="templates">
+    <div class="split">
+      <div class="card" style="margin-bottom:16px">
+        <h2>Template <span class="mut" style="font-weight:400;font-size:12px">VECTOR/MATRIX Aware</span></h2>
+        <p class="sub">Use <code>{field}</code> for the datafield slot. VECTOR fields are wrapped with each chosen
+          vec_* operator; MATRIX fields are used directly. Enable <b>Multiple Fields</b> to also use
+          <code>{field2}</code> and combine two datafields.</p>
+        <div id="t_ws" class="hint"></div>
+        <label style="margin-top:12px">Templates — One Per Line. Single-field uses <code>{field}</code>; multi-field also uses <code>{field2}</code></label>
+        <textarea id="t_tmpl" style="min-height:110px">group_zscore(ts_rank({field}, 60), subindustry)</textarea>
+        <div class="rowbtns" style="margin-top:8px">
+          <button class="btn ghost sm" onclick="suggestTemplates()" id="st_btn">✦ Suggest templates from data</button>
+        </div>
+        <div class="filterbar" style="margin-top:8px">
+          <label style="margin:0;align-self:center">Fields To Use</label>
+          <select id="t_fieldmode" onchange="document.getElementById('t_nfields').style.display=this.value==='n'?'':'none'">
+            <option value="all">All Selected</option>
+            <option value="n">First N</option>
+          </select>
+          <input id="t_nfields" type="number" value="20" min="1" style="width:80px;display:none">
+          <span class="pill" id="t_multi" onclick="toggleMultiField()" title="Let a template combine two datafields via {field} and {field2} (e.g. ts_corr({field}, {field2}, 60)). Relaxes validation for templates only — multiple fields allowed, no operator cap, and you may type your own field id.">Multiple Fields</span>
+          <label style="margin:0 0 0 6px;align-self:center">Max Ops</label>
+          <input id="t_maxops" type="number" value="4" min="1" max="12" title="Max operators per template (separate from Generate)" onchange="setMaxOpsTemplate()" style="width:64px;padding:5px 8px">
+        </div>
+        <div class="filterbar" id="t_multibar" style="margin-top:8px;display:none">
+          <label style="margin:0;align-self:center">Combine</label>
+          <select id="t_combomode" onchange="save()" title="How fields are paired across {field} and {field2}">
+            <option value="all">All Pairs</option>
+            <option value="unique">Unique Pairs (no reverse dupes)</option>
+            <option value="sample">Random Sample</option>
+            <option value="sequential">Adjacent (consecutive fields)</option>
+            <option value="anchor">First Field Vs Rest</option>
+          </select>
+          <label style="margin:0 0 0 6px;align-self:center">Max Alphas</label>
+          <input id="t_maxcombos" type="number" value="50" min="1" max="1000" title="Cap on alphas produced per template" style="width:74px;padding:5px 8px">
+          <select id="t_insertfield" onchange="insertField()" style="margin-left:6px"><option value="">Insert A Field…</option></select>
+        </div>
+        <div class="filterbar" id="t_manualbar" style="margin-top:6px;display:none">
+          <label style="margin:0;align-self:center">Extra Fields</label>
+          <input id="t_manual" placeholder="Type field ids to add to the pool (comma or space separated)…" style="flex:1;min-width:180px">
+        </div>
+        <div class="section">vec_* Operators For VECTOR Fields</div>
+        <div class="filterbar" id="t_vecops"></div>
+        <div class="rowbtns">
+          <button class="btn" onclick="doExpand()">Preview &amp; validate</button>
+          <button class="btn ghost" onclick="saveTemplate()">Save template</button>
+        </div>
+        <div class="section">Saved Templates</div><div id="t_list" class="mut">—</div>
+        <div class="section">Best Templates <span class="mut" style="font-weight:400;font-size:11px">— by promising alphas produced</span></div>
+        <div id="t_best" class="mut">—</div>
+      </div>
+      <div class="card" style="margin-bottom:16px">
+        <h2>Preview</h2>
+        <p class="sub">Every expansion is validated, so a template can't reference an operator or group that
+          doesn't exist.</p>
+        <div id="t_out"><div class="empty">Preview an expansion to validate it.</div></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- SIMULATE -->
+  <section class="page" data-p="simulate">
+    <div class="split">
+      <div class="card" style="margin-bottom:16px">
+        <h2>Expressions</h2>
+        <p class="sub">One per line — from Generate/Templates, or paste your own.</p>
+        <textarea id="s_expr" style="min-height:440px" oninput="countExpr()"></textarea>
+        <div class="hint" id="s_count"></div>
+      </div>
+      <div class="card" style="margin-bottom:16px">
+        <h2>Simulation Settings</h2>
+        <input type="hidden" id="s_type" value="REGULAR">
+        <input type="hidden" id="s_look" value="20">
+        <div class="grid g2">
+          <div><label>Region</label><select id="s_region" onchange="onSimRegion()"></select></div>
+          <div><label>Delay</label><input id="s_delay" type="number" value="1" onchange="renderSimPills()"></div>
+        </div>
+        <label style="margin-top:10px">Universes <span class="mut" style="font-weight:400">— click to toggle</span></label>
+        <div class="filterbar" id="s_unipills"></div>
+        <label>Neutralizations</label>
+        <div class="filterbar" id="s_neutpills"></div>
+        <div class="grid g3" style="margin-top:10px">
+          <div><label>Decay</label><input id="s_decay" type="number" value="4"></div>
+          <div><label>Truncation</label><input id="s_trunc" type="number" step="0.01" value="0.08"></div>
+          <div><label>Test period</label><input id="s_test" value="P0Y"></div>
+          <div><label>Pasteurization</label><select id="s_past"><option>ON</option><option>OFF</option></select></div>
+          <div><label>Max trade</label><select id="s_maxt"><option>OFF</option><option>ON</option></select></div>
+          <div><label>Unit handling</label><select id="s_unit"><option>VERIFY</option><option>OFF</option></select></div>
+          <div><label>NaN handling</label><select id="s_nan"><option>OFF</option><option>ON</option></select></div>
+          <div><label>Visualization</label><select id="s_vis"><option value="false">False</option><option value="true">True</option></select></div>
+          <div><label>Concurrency</label><input id="s_conc" type="number" value="3" min="1" max="8"></div>
+          <div><label>Multi-batch</label><input id="s_multi" type="number" value="10" min="2" max="10"></div>
+          <div><label>Tag winners ≥</label><input id="s_win" type="number" step="0.1" value="1.0"></div>
+          <div><label>Range from</label><input id="s_from" type="number" min="0" placeholder="0" oninput="countExpr()"></div>
+          <div><label>Range to</label><input id="s_to" type="number" min="0" placeholder="end" oninput="countExpr()"></div>
+        </div>
+        <div class="section">Per-Alpha Checks <span class="mut" style="font-weight:400;text-transform:none;letter-spacing:0">— read-only diagnostics; none of these submit an alpha</span></div>
+        <div class="filterbar" id="s_checks">
+          <span class="pill" data-chk="get_pnl" onclick="toggleChk('get_pnl')">PnL</span>
+          <span class="pill" data-chk="get_stats" onclick="toggleChk('get_stats')">yearly stats</span>
+          <span class="pill" data-chk="check_self_corr" onclick="toggleChk('check_self_corr')">self-corr</span>
+          <span class="pill" data-chk="check_prod_corr" onclick="toggleChk('check_prod_corr')">prod-corr</span>
+          <span class="pill" data-chk="check_submission" onclick="toggleChk('check_submission')" title="Runs BRAIN's pre-submission checks (correlations, IS tests) so you can see if an alpha WOULD pass. It does NOT submit the alpha.">submission check</span>
+        </div>
+        <div class="hint" id="s_est"></div>
+        <div class="rowbtns">
+          <button class="btn" onclick="doSimulate()" id="s_btn" style="flex:1">Run simulation</button>
+          <button class="btn" onclick="stopSimulation()" id="s_stop" style="background:var(--bad);display:none">Stop</button>
+        </div>
+        <div id="s_prog" style="margin-top:10px"></div>
+      </div>
+    </div>
+    <div class="card"><div id="s_out"><div class="empty">Run a simulation to see results.</div></div></div>
+    <div class="card">
+      <h2 style="justify-content:space-between">Simulation Log
+        <span style="font-weight:400;font-size:12px">
+          <button class="btn ghost sm" onclick="copyLog()" id="s_logcopy">Copy</button>
+          <button class="btn ghost sm" onclick="document.getElementById('s_log').innerHTML='';LOG_LINES=[]">Clear</button>
+        </span></h2>
+      <p class="sub">Every batch and event is logged here so you can debug errors — batch failures, validator rejections, stop events, and stats fetching.</p>
+      <div id="s_log" class="logbox"><div class="empty">No activity yet. Run a simulation.</div></div>
+    </div>
+  </section>
+
+  <!-- RESULTS -->
+  <section class="page datapage" data-p="results">
+    <div class="card ctx">
+      <div class="ctxhead"><h2 style="margin:0;font-size:14px">Results &amp; feedback</h2>
+        <span class="mut" id="r_count" style="font-size:12px"></span>
+        <button class="btn sm" onclick="loadResults()" style="margin-left:auto">Refresh</button></div>
+    </div>
+    <div class="split" style="flex:1;min-height:0">
+      <div class="card respanel">
+        <h3 style="margin:0">Promising Alphas <span class="mut" style="font-weight:400;font-size:11px">— by |fitness|</span></h3>
+        <div id="r_out" class="panelscroll"></div>
+      </div>
+      <div class="card respanel">
+        <h3 style="margin:0">Operator Insights <span class="mut" style="font-weight:400;font-size:11px">— avg fitness feeds prompts</span></h3>
+        <div id="r_ins" class="panelscroll"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- OPERATORS -->
+  <section class="page" data-p="operators">
+    <div class="card">
+      <h2>Operators <span id="opcount" class="mut" style="font-weight:400;font-size:12px"></span></h2>
+      <input id="opfilter" placeholder="filter…" style="max-width:320px" oninput="renderOps()">
+      <div id="opgrid" class="opgrid" style="margin-top:12px"></div>
+    </div>
+  </section>
+
+  <!-- SETTINGS -->
+  <section class="page" data-p="settings">
+    <div class="split">
+      <div class="card" style="margin-bottom:16px">
+        <h2>Session &amp; Login</h2>
+        <p class="sub">Login is never triggered automatically. If the session is missing or expired, log in
+          here: open the biometrics link, complete it in your browser, then click Finish — the pkl updates.</p>
+        <div id="login_status"></div>
+        <div class="grid g2" style="margin-top:6px">
+          <div><label>Email (only if not stored)</label><input id="l_email" placeholder="leave blank to use saved"></div>
+          <div><label>Password</label><input id="l_pass" type="password" placeholder="leave blank to use saved"></div>
+        </div>
+        <div class="rowbtns"><button class="btn" onclick="beginLogin()" id="l_btn">Begin login</button></div>
+        <div id="login_flow"></div>
+      </div>
+      <div class="card" style="margin-bottom:16px">
+        <h2>API Keys</h2>
+        <p class="sub">Saved to <code>~/secrets/ace_keys.json</code> and applied immediately — they persist until
+          changed. Leave a field blank to keep it; type a new value to update.</p>
+        <div id="keys_box"></div>
+        <div class="rowbtns"><button class="btn" onclick="saveKeys()" id="k_btn">Save keys</button>
+          <span class="mut" id="prov_line"></span></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Active Provider &amp; Data</h2>
+      <p class="sub">Pick which LLM runs first (the rest stay as fallbacks), and reset the dedup / results
+        store when you want to re-simulate or start clean.</p>
+      <div class="grid g2">
+        <div><label>Active LLM provider</label>
+          <select id="prov_select" onchange="setProvider()"></select></div>
+        <div><label>Store contents</label>
+          <div class="mut" id="reset_stats" style="padding-top:9px">—</div></div>
+      </div>
+      <div class="section">Model Per Provider</div>
+      <div class="grid g2" style="margin-top:0">
+        <div><label>Set model for</label>
+          <select id="model_prov" onchange="loadProviderModels(true)"></select></div>
+        <div><label>Model <span class="mut" style="font-weight:400">— cheaper / lite first</span></label>
+          <select id="model_sel" onchange="setProviderModel()"></select></div>
+      </div>
+      <div class="rowbtns" style="margin-top:6px">
+        <button class="btn ghost sm" onclick="loadProviderModels(true)" id="model_refresh">↻ Refresh from my key</button>
+        <span class="mut" id="model_hint"></span>
+      </div>
+      <div class="section">Reset Databases</div>
+      <div class="rowbtns" style="margin-top:0">
+        <button class="btn ghost" onclick="resetStore('seen')">Reset dedup (seen)</button>
+        <button class="btn ghost" onclick="resetStore('results')">Reset results</button>
+        <button class="btn" onclick="resetStore('all')" style="background:var(--bad)">Reset everything</button>
+        <span class="mut" id="reset_out"></span>
+      </div>
+    </div>
+  </section>
+
+  </div>
+</main>
+
+<script>
+const ICON={
+  overview:'<path d="M3 3h7v7H3zM14 3h7v7h-7zM14 14h7v7h-7zM3 14h7v7H3z"/>',
+  data:'<ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v6c0 1.7 3.6 3 8 3s8-1.3 8-3M4 11v6c0 1.7 3.6 3 8 3s8-1.3 8-3"/>',
+  generate:'<path d="M13 3l2.5 6.5L22 12l-6.5 2.5L13 21l-2.5-6.5L4 12l6.5-2.5zM5 3v4M3 5h4"/>',
+  templates:'<path d="M4 4h16v4H4zM4 12h7v8H4zM15 12h5v8h-5z"/>',
+  simulate:'<path d="M5 3l14 9-14 9z"/>',
+  results:'<path d="M3 3v18h18M8 14l3-4 3 3 4-6"/>',
+  operators:'<path d="M4 7h16M4 12h16M4 17h16"/>',
+  settings:'<circle cx="12" cy="12" r="3"/><path d="M19 12a7 7 0 0 0-.1-1l2-1.6-2-3.4-2.4 1a7 7 0 0 0-1.7-1L14.5 2h-4l-.3 2.4a7 7 0 0 0-1.7 1l-2.4-1-2 3.4 2 1.6a7 7 0 0 0 0 2l-2 1.6 2 3.4 2.4-1a7 7 0 0 0 1.7 1l.3 2.4h4l.3-2.4a7 7 0 0 0 1.7-1l2.4 1 2-3.4-2-1.6c.1-.3.1-.7.1-1z"/>'
+};
+const TABS=[["overview","Overview"],["data","Data"],["generate","Generate"],["templates","Templates"],
+  ["simulate","Simulate"],["results","Results"],["operators","Operators"],["settings","Settings"]];
+const nav=document.getElementById("nav");
+TABS.forEach(([id,label])=>{const a=document.createElement("a");a.dataset.t=id;a.onclick=()=>go(id);
+  a.innerHTML=`<svg viewBox="0 0 24 24">${ICON[id]}</svg><span>${label}</span>`;nav.appendChild(a);});
+
+// job status → clean human label + badge class (avoids "cancelled cancelling" / "done generating")
+const JOB_LABEL={running:"running",queued:"queued",done:"done",cancelled:"stopped",error:"failed"};
+const jlabel=s=>JOB_LABEL[s]||s;
+const jbadge=s=>s==="done"?"b-ok":s==="error"?"b-bad":s==="cancelled"?"b-warn":"b-run";
+
+const DEF={ctx:{region:"USA",universe:"TOP3000",delay:1,instrument_type:"EQUITY"},datasets:[],fields:[],
+  selDatasets:[],selFields:[],vecOps:["vec_avg","vec_max","vec_min","vec_norm"],pending:[],ftype:"ALL",fvirgin:false,checks:[],
+  simUni:[],simNeut:[],maxOps:3,maxOpsTemplate:4,multiField:false};
+let S=Object.assign({},DEF,JSON.parse(localStorage.getItem("ace-studio")||"{}"));
+S.ctx=Object.assign({},DEF.ctx,S.ctx||{});
+let PROV=[];
+let PREF="";
+let simJob=null;
+let OPTS={records:[]};
+const save=()=>localStorage.setItem("ace-studio",JSON.stringify(S));
+async function j(u,o){
+  let r;
+  try{r=await fetch(u,o);}catch(e){return {error:"network error — is the server running?"};}
+  const t=await r.text();
+  if(!t)return r.ok?{}:{error:"server error "+r.status};
+  try{return JSON.parse(t);}catch(e){return {error:"server error "+r.status+": "+t.slice(0,140)};}
+}
+const post=(u,b)=>j(u,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(b)});
+const esc=s=>String(s??"").replace(/[&<>]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;"}[c]));
+const jarr=a=>JSON.stringify(a).replace(/"/g,"&quot;");
+const setSel=(arr,id,on)=>{const s=new Set(arr);on?s.add(id):s.delete(id);return[...s];};
+
+function go(id){
+  document.querySelectorAll(".page").forEach(p=>p.classList.toggle("active",p.dataset.p===id));
+  document.querySelectorAll(".nav a").forEach(a=>a.classList.toggle("active",a.dataset.t===id));
+  document.getElementById("ptitle").textContent=TABS.find(t=>t[0]===id)[1];
+  if(id==="operators")loadOps();
+  if(id==="data"){if(!OPTS.records.length)loadOptions().then(rebuildDataSelects);else rebuildDataSelects();}
+  if(id==="templates"){renderVecOps();renderMultiField();loadTemplates();loadBestTemplates();syncWS();}
+  if(id==="generate"){renderGenContext();genBanner();}
+  if(id==="results")loadResults();
+  if(id==="overview")renderOverview();
+  if(id==="simulate")prefillSim();
+  if(id==="settings"){loadKeys();refreshLoginStatus();}
+  chips();
+}
+function chips(){
+  const c=S.ctx,vm=S.fields.filter(f=>S.selFields.includes(String(f.id)));
+  const nv=vm.filter(f=>String(f.type).toUpperCase()==="VECTOR").length;
+  document.getElementById("wschips").innerHTML=
+    `<span class="chip">${esc(c.region)} · ${esc(c.universe)} · D${c.delay}</span>`+
+    `<span class="chip"><b>${S.selDatasets.length}</b> Datasets</span>`+
+    `<span class="chip"><b>${S.selFields.length}</b> Fields <span class="v">${nv}V</span>/<span class="m">${S.selFields.length-nv}M</span></span>`;
+}
+function syncWS(){
+  const el=document.getElementById("t_ws");
+  if(el)el.innerHTML=S.selFields.length?`Working set: <b>${S.selFields.length}</b> fields from <b>${S.selDatasets.length}</b> dataset(s).`
+    :`No fields selected — go to <a onclick="go('data')" style="color:var(--acc);cursor:pointer">Data</a> to pick some.`;
+}
+function genContext(){
+  const dsSel=S.datasets.filter(d=>S.selDatasets.includes(String(d.id)));
+  const cats=[...new Set(dsSel.map(d=>d.category_id).filter(Boolean))];
+  const names=dsSel.map(d=>d.name||d.id);   // human dataset names, not just ids
+  const nv=S.fields.filter(f=>S.selFields.includes(String(f.id))&&String(f.type).toUpperCase()==="VECTOR").length;
+  return {category:cats.join(", "),names,nfields:S.selFields.length,nv};
+}
+function renderGenContext(){
+  const c=genContext();
+  const gc=document.getElementById("g_context");
+  if(gc)gc.innerHTML=`Category: <b>${esc(c.category||"—")}</b><br>Datasets: <b>${c.names.length?esc(c.names.join(", ")):"—"}</b><br>`+
+    `Fields: <b>${c.nfields}</b> (<span class="v">${c.nv}V</span>/<span class="m">${c.nfields-c.nv}M</span>)`;
+  const gp=document.getElementById("g_prov");
+  if(gp)gp.innerHTML=PROV.length?PROV.map(p=>`<span class="provchip"><span class="dot ok"></span>${esc(p)}</span>`).join(""):'<span class="mut">no providers — set a key in Settings</span>';
+}
+function genBanner(){
+  document.getElementById("g_banner").innerHTML=PROV.length?"":
+    `<div class="banner">No LLM providers configured. Add an API key in <a onclick="go('settings')" style="color:inherit;text-decoration:underline;cursor:pointer">Settings</a> to enable generation.</div>`;
+}
+
+// session poll
+async function pollSession(){
+  try{const d=await j("/api/session");
+    document.getElementById("sesstime").textContent=d.ok?d.remaining_human:"none — log in";
+    document.getElementById("sdot").className="dot "+(d.ok?"ok":"bad");
+    const st=await j("/api/store");const si=document.getElementById("storeinfo");
+    si.textContent=`${st.seen} deduped · ${st.results} results`;
+    si.title="deduped = alpha configs already simulated (skipped on re-run so you never pay twice); results are browsable in the Results tab";
+  }catch(e){document.getElementById("sesstime").textContent="offline";}
+}
+pollSession();setInterval(pollSession,30000);
+
+async function renderOverview(){
+  let sess={ok:false},st={seen:0,results:0};
+  try{sess=await j("/api/session");}catch(e){}
+  try{st=await j("/api/store");}catch(e){}
+  const nv=S.fields.filter(f=>S.selFields.includes(String(f.id))&&String(f.type).toUpperCase()==="VECTOR").length;
+  document.getElementById("ov_sess").textContent=sess.ok?sess.remaining_human:"none";
+  document.getElementById("ov_prov").textContent=PROV.length;
+  document.getElementById("ov_ds").textContent=S.selDatasets.length;
+  document.getElementById("ov_fields").textContent=`${S.selFields.length} (${nv}V/${S.selFields.length-nv}M)`;
+  document.getElementById("ov_seen").textContent=st.seen||0;
+  document.getElementById("ov_res").textContent=st.results||0;
+  document.getElementById("ov_ctx").textContent=S.ctx.region+" · "+S.ctx.universe;
+  let winners=0;try{const r=await j("/api/results?limit=500");winners=(r.top||[]).filter(x=>+x.fitness>=1).length;}catch(e){}
+  document.getElementById("ov_win").textContent=winners;
+  const steps=[["Data","pick datasets & fields",S.selFields.length>0],
+    ["Generate / Template","create expressions",(S.pending||[]).length>0],
+    ["Simulate","run & dedup",(st.results||0)>0],
+    ["Results","review & tag winners",(st.results||0)>0]];
+  document.getElementById("ov_steps").innerHTML=steps.map((s,i)=>`<div class="step ${s[2]?"done":(i===0&&!S.selFields.length?"active":"")}"><div class="n">${s[2]?"✓":i+1}</div><h4>${s[0]}</h4><p>${s[1]}</p></div>`).join("");
+  const chk=[["Session active",sess.ok],["At least one LLM key set",PROV.length>0],["Datasets selected",S.selDatasets.length>0],["Fields selected",S.selFields.length>0]];
+  document.getElementById("ov_check").innerHTML=chk.map(c=>`<li class="${c[1]?"ok":""}"><span class="mk">${c[1]?"✓":""}</span>${c[0]}</li>`).join("");
+  document.getElementById("ov_prov_row").innerHTML=PROV.length?PROV.map(p=>`<span class="provchip"><span class="dot ok"></span>${esc(p)}</span>`).join(""):'<span class="mut">none — set a key in Settings</span>';
+  try{const jl=await j("/api/jobs");document.getElementById("ov_jobs").innerHTML=(jl.jobs||[]).slice(0,6).map(x=>`<div class="jobrow"><span class="k">${esc(x.kind)}</span><span class="badge ${jbadge(x.status)}">${jlabel(x.status)}</span><span class="mut">${x.status==="running"?esc(x.message||"").slice(0,44):""}</span></div>`).join("")||'<span class="mut">no jobs yet</span>';}catch(e){}
+}
+
+// ---- data: context + datasets ----
+// ---- platform options (region/universe/neutralization/delay/instrument) ----
+async function loadOptions(force){
+  try{OPTS=await j("/api/settings/options"+(force?"?refresh=true":""));}catch(e){OPTS={records:[]};}
+  if(!OPTS||!OPTS.records)OPTS={records:[]};
+}
+const _recs=()=>OPTS.records||[];
+const optInstruments=()=>[...new Set(_recs().map(r=>r.instrument))];
+const optRegions=inst=>[...new Set(_recs().filter(r=>!inst||r.instrument===inst).map(r=>r.region))];
+const optDelays=(inst,region)=>[...new Set(_recs().filter(r=>r.instrument===inst&&r.region===region).map(r=>r.delay))].sort((a,b)=>a-b);
+function _match(inst,region,delay){
+  let rr=_recs().filter(r=>r.instrument===inst&&r.region===region&&(delay==null||String(r.delay)===String(delay)));
+  if(!rr.length)rr=_recs().filter(r=>r.instrument===inst&&r.region===region);
+  return rr;
+}
+const optUnivs=(inst,region,delay)=>[...new Set(_match(inst,region,delay).flatMap(r=>r.universes))];
+const optNeuts=(inst,region,delay)=>[...new Set(_match(inst,region,delay).flatMap(r=>r.neutralizations))];
+function fillSelect(id,values,selected){
+  const el=document.getElementById(id);if(!el)return;
+  const vals=(values&&values.length)?values:(selected!=null?[selected]:[]);
+  el.innerHTML=vals.map(v=>`<option value="${esc(v)}">${esc(v)}</option>`).join("");
+  if(selected!=null&&vals.map(String).includes(String(selected)))el.value=selected;
+}
+function rebuildDataSelects(){
+  const insts=optInstruments();fillSelect("d_itype",insts,S.ctx.instrument_type);
+  const inst=(document.getElementById("d_itype")||{}).value||S.ctx.instrument_type;
+  fillSelect("d_region",optRegions(inst),S.ctx.region);
+  const region=(document.getElementById("d_region")||{}).value||S.ctx.region;
+  fillSelect("d_delay",optDelays(inst,region),S.ctx.delay);
+  const delay=(document.getElementById("d_delay")||{}).value||S.ctx.delay;
+  fillSelect("d_universe",optUnivs(inst,region,delay),S.ctx.universe);
+}
+function onInstrumentChange(){const inst=document.getElementById("d_itype").value;
+  fillSelect("d_region",optRegions(inst),optRegions(inst)[0]);onRegionChange();}
+function onRegionChange(){const inst=document.getElementById("d_itype").value,region=document.getElementById("d_region").value;
+  const ds=optDelays(inst,region);fillSelect("d_delay",ds,ds[0]);onDelayChange();}
+function onDelayChange(){const inst=document.getElementById("d_itype").value,region=document.getElementById("d_region").value,delay=document.getElementById("d_delay").value;
+  fillSelect("d_universe",optUnivs(inst,region,delay),optUnivs(inst,region,delay)[0]);readCtx();}
+function loadCtxInputs(){rebuildDataSelects();}
+function readCtx(){S.ctx={region:document.getElementById("d_region").value.trim()||"USA",
+  universe:document.getElementById("d_universe").value.trim()||"TOP3000",delay:+document.getElementById("d_delay").value||1,
+  instrument_type:document.getElementById("d_itype").value.trim()||"EQUITY"};save();}
+async function fetchDatasets(){
+  readCtx();
+  const q=new URLSearchParams({region:S.ctx.region,universe:S.ctx.universe,delay:S.ctx.delay,instrument_type:S.ctx.instrument_type,
+    theme:document.getElementById("d_theme").value,coverage_min:document.getElementById("d_cov").value||0,
+    value_min:document.getElementById("d_val").value||0,category:document.getElementById("d_cat").value.trim()});
+  const b=document.getElementById("d_btn");b.disabled=true;b.innerHTML='<span class="spin"></span> fetching…';
+  try{const d=await j("/api/datasets?"+q);
+    if(d.error){document.getElementById("d_list").innerHTML=`<div class="empty" style="color:var(--bad)">${esc(d.error)}</div>`;b.disabled=false;b.textContent="Fetch datasets";return;}
+    S.datasets=d.datasets||[];
+    const ids=new Set(S.datasets.map(x=>String(x.id)));         // drop selections no longer present
+    S.selDatasets=S.selDatasets.filter(id=>ids.has(id));save();
+    const cats=[...new Set(S.datasets.map(x=>x.category_id).filter(Boolean))];
+    document.getElementById("d_fcat").innerHTML='<option value="">all categories</option>'+cats.map(c=>`<option>${esc(c)}</option>`).join("");
+    renderDatasets();
+  }catch(e){document.getElementById("d_list").innerHTML=`<div class="empty">error: ${esc(e)}</div>`;}
+  b.disabled=false;b.textContent="Fetch datasets";
+}
+function clearDatasets(){S.selDatasets=[];save();renderDatasets();}
+function filteredDatasets(){
+  const q=(document.getElementById("d_q").value||"").toLowerCase(),cat=document.getElementById("d_fcat").value,
+    sort=document.getElementById("d_sort").value;
+  return S.datasets.filter(d=>{
+    if(q&&!((d.id||"").toLowerCase().includes(q)||(d.name||"").toLowerCase().includes(q)||(d.description||"").toLowerCase().includes(q)))return false;
+    if(cat&&String(d.category_id)!==cat)return false;return true;
+  }).sort((a,b)=>(+b[sort]||0)-(+a[sort]||0));
+}
+function renderDatasets(){
+  const list=filteredDatasets();
+  document.getElementById("d_meta").textContent=`— ${list.length}/${S.datasets.length}`;
+  if(!list.length){document.getElementById("d_list").innerHTML='<div class="empty">No datasets match.</div>';}
+  else{document.getElementById("d_list").innerHTML=`<table><thead><tr><th></th><th>id</th><th>value</th><th>cov</th><th>alphas</th><th>cat</th></tr></thead><tbody>`+
+    list.map(d=>{const on=S.selDatasets.includes(String(d.id));
+      return `<tr><td><input type="checkbox" class="check" ${on?"checked":""} onchange="toggleDs('${esc(d.id)}',this.checked)"></td>
+        <td><code>${esc(d.id)}</code><div class="mut" style="font-size:11px">${esc((d.name||"").slice(0,40))}</div></td>
+        <td>${d.valueScore??"—"}</td><td>${d.coverage!=null?(+d.coverage).toFixed(2):"—"}</td><td>${d.alphaCount??"—"}</td>
+        <td class="mut">${esc(d.category_id||"")}</td></tr>`;}).join("")+`</tbody></table>`;}
+  document.getElementById("d_selcount").innerHTML=`<b>${S.selDatasets.length}</b> selected`;chips();
+}
+function toggleDs(id,on){S.selDatasets=setSel(S.selDatasets,String(id),on);save();renderDatasets();}
+
+// ---- data: fields ----
+async function fetchFields(){
+  if(!S.selDatasets.length){alert("Select at least one dataset (tick the boxes).");return;}
+  const b=document.getElementById("ff_btn");b.disabled=true;b.innerHTML='<span class="spin"></span> fetching…';
+  try{const d=await post("/api/datafields",Object.assign({dataset_ids:S.selDatasets,limit:100000,
+      data_type:document.getElementById("d_dtype").value,search:document.getElementById("d_search").value.trim()},S.ctx));
+    if(d.error){document.getElementById("f_list").innerHTML=`<div class="empty" style="color:var(--bad)">${esc(d.error)}</div>`;b.disabled=false;b.textContent="Fetch fields for selected →";return;}
+    // dedup by id as a backstop so the visible count matches what can be selected
+    {const seen=new Set();S.fields=(d.fields||[]).filter(f=>{const k=String(f.id);if(seen.has(k))return false;seen.add(k);return true;});}
+    const ids=new Set(S.fields.map(x=>String(x.id)));           // drop selections no longer present
+    S.selFields=S.selFields.filter(id=>ids.has(id));save();
+    document.getElementById("f_meta").textContent=`— ${S.fields.length} · ${d.vector}V · ${d.matrix}M`;
+    renderFields();
+  }catch(e){document.getElementById("f_list").innerHTML=`<div class="empty">error: ${esc(e)}</div>`;}
+  b.disabled=false;b.textContent="Fetch fields for selected →";
+}
+function setFType(t){S.ftype=t;save();document.querySelectorAll("[data-ft]").forEach(p=>p.classList.toggle("on",p.dataset.ft===t));renderFields();}
+function toggleVirgin(){S.fvirgin=!S.fvirgin;save();document.getElementById("f_virgin").classList.toggle("on",S.fvirgin);renderFields();}
+function filteredFields(){
+  const q=(document.getElementById("f_q").value||"").toLowerCase();
+  return S.fields.filter(x=>{
+    if(S.ftype!=="ALL"&&String(x.type).toUpperCase()!==S.ftype)return false;
+    if(S.fvirgin&&!x.is_virgin)return false;
+    if(q&&!(String(x.id).toLowerCase().includes(q)||String(x.description||"").toLowerCase().includes(q)))return false;
+    return true;});
+}
+function renderFields(){
+  const list=filteredFields();
+  if(!S.fields.length){document.getElementById("f_list").innerHTML='<div class="empty">Select datasets, then fetch fields.</div>';}
+  else if(!list.length){document.getElementById("f_list").innerHTML='<div class="empty">No fields match the filter.</div>';}
+  else{document.getElementById("f_list").innerHTML=`<table><thead><tr><th></th><th>field</th><th>type</th><th>alphas</th></tr></thead><tbody>`+
+    list.map(x=>{const on=S.selFields.includes(String(x.id));const t=String(x.type).toUpperCase();
+      return `<tr><td><input type="checkbox" class="check" ${on?"checked":""} onchange="toggleF('${esc(x.id)}',this.checked)"></td>
+        <td><code>${esc(x.id)}</code><div class="mut" style="font-size:11px">${esc((x.description||"").slice(0,52))}</div></td>
+        <td><span class="badge ${t==="VECTOR"?"b-vec":"b-mat"}">${t}</span>${x.is_virgin?' <span class="badge b-virgin">virgin</span>':""}</td>
+        <td>${x.alphaCount??"—"}</td></tr>`;}).join("")+`</tbody></table>`;}
+  document.getElementById("f_sel").innerHTML=`<b>${S.selFields.length}</b> selected`;
+  document.getElementById("f_virgin").classList.toggle("on",S.fvirgin);
+  document.querySelectorAll("[data-ft]").forEach(p=>p.classList.toggle("on",p.dataset.ft===S.ftype));
+  chips();
+}
+function toggleF(id,on){S.selFields=setSel(S.selFields,String(id),on);save();document.getElementById("f_sel").innerHTML=`<b>${S.selFields.length}</b> selected`;chips();}
+function selectFields(mode){
+  const shown=filteredFields().map(x=>String(x.id));
+  if(mode==="all")S.selFields=[...new Set([...S.selFields,...shown])];
+  else if(mode==="none")S.selFields=[];
+  else if(mode==="sample"){const n=Math.max(1,+((document.getElementById("f_sampleN")||{}).value)||50);
+    S.selFields=shown.slice().sort(()=>Math.random()-.5).slice(0,n);}
+  save();renderFields();
+}
+
+// ---- jobs ----
+function setHeaderProg(st){const el=document.getElementById("hdrprog");
+  if(!st||st.status!=="running"){el.style.display="none";return;}
+  const pct=st.total?Math.round(100*st.progress/st.total):0;
+  el.style.display="";el.innerHTML=`<span class="spin"></span> ${esc(st.kind||"job")}${st.total?" "+st.progress+"/"+st.total:""}${pct?" · "+pct+"%":""}`;}
+async function poll(jid,onProg){while(true){const s=await j("/api/jobs/"+jid);setHeaderProg(s);onProg(s);if(s.status!=="running"){setHeaderProg(null);return s;}await new Promise(r=>setTimeout(r,1200));}}
+function reportStats(rep){return `<div class="stats"><div class="stat"><b>${rep.total??rep.generated}</b><span>total</span></div>
+  <div class="stat ok"><b>${rep.valid}</b><span>valid</span></div><div class="stat bad"><b>${rep.rejected}</b><span>rejected</span></div></div>`+
+  (rep.by_code&&Object.keys(rep.by_code).length?`<div>${Object.entries(rep.by_code).map(([k,v])=>`<span class="tag">${esc(k)}: ${v}</span>`).join("")}</div>`:"");}
+
+// ---- auto-prompt ----
+async function autoPrompt(){
+  if(!S.selFields.length){alert("Select some fields in the Data tab first.");return;}
+  const b=document.getElementById("ap_btn");b.disabled=true;b.innerHTML='<span class="spin"></span> writing…';
+  const _c=genContext();
+  const body=Object.assign({dataset_ids:S.selDatasets,field_ids:S.selFields,alpha_type:document.getElementById("g_type").value,
+    goal:document.getElementById("g_goal").value,dataset_names:_c.names,category:_c.category,max_operators:S.maxOps,
+    reference_alpha_id:document.getElementById("g_ref").value.trim()},S.ctx);
+  const {job_id}=await post("/api/generate/prompt",body);
+  const s=await poll(job_id,()=>{});
+  b.disabled=false;b.textContent="✦ Auto-write prompt from datasets";
+  if(s.status==="error"){alert(s.error.slice(0,300));return;}
+  document.getElementById("g_prompt").value=s.result.prompt||"";
+  const hint=document.getElementById("ap_hint");
+  const uni=s.result.universe;
+  if(uni){
+    S.ctx.universe=uni;save();
+    const du=document.getElementById("d_universe");
+    if(du&&[...du.options].some(o=>o.value===uni))du.value=uni;
+    hint.innerHTML=`✓ The model chose universe <b>${esc(uni)}</b> for this data — set as your context universe.`;
+    renderOverview();
+  } else hint.textContent="";
+}
+
+// ---- generate ----
+async function doGenerate(){
+  const prompt=document.getElementById("g_prompt").value.trim();if(!prompt)return;
+  document.getElementById("g_btn").disabled=true;document.getElementById("g_out").innerHTML="";
+  const c=genContext();
+  const body=Object.assign({prompt,alpha_type:document.getElementById("g_type").value,
+    dataset_ids:S.selDatasets.length?S.selDatasets:null,field_ids:S.selFields.length?S.selFields:null,
+    repair_rounds:+document.getElementById("g_rounds").value,use_insights:document.getElementById("g_ins").value==="true",
+    n_expressions:+document.getElementById("g_n").value,category:c.category,dataset_names:c.names,
+    reference_alpha_id:document.getElementById("g_ref").value.trim(),max_operators:S.maxOps},S.ctx);
+  const {job_id}=await post("/api/generate",body);const prog=document.getElementById("g_prog");
+  const s=await poll(job_id,st=>prog.innerHTML=`<div class="hint"><span class="spin"></span> ${jlabel(st.status)} — ${esc(st.message||"")}</div>`);
+  document.getElementById("g_btn").disabled=false;prog.innerHTML="";
+  if(s.status==="error"){document.getElementById("g_out").innerHTML=`<div class="empty" style="color:var(--bad)">${esc(s.error).slice(0,600)}</div>`;return;}
+  const r=s.result;
+  document.getElementById("g_out").innerHTML=`<div class="hint">via <b>${esc(r.provider)}</b> / ${esc(r.model)}</div>`+reportStats(r.report)+
+    `<div class="rowbtns"><button class="btn sm" onclick="toSim(${jarr(r.valid)})">Send ${r.valid.length} valid to Simulate →</button></div>
+     <h3>Valid (${r.valid.length})</h3><textarea readonly>${esc(r.valid.join("\n"))}</textarea>`+
+    (r.rejected.length?`<h3>Still Rejected (${r.rejected.length})</h3><div class="scroll"><table>${r.rejected.map(x=>`<tr><td><code>${esc(x[0])}</code></td><td class="mut">${x[1].map(i=>esc(i.code)).join(", ")}</td></tr>`).join("")}</table></div>`:"");
+}
+function toSim(arr){S.pending=arr;save();go("simulate");}
+function setMaxOps(){S.maxOps=Math.max(1,Math.min(12,+document.getElementById("g_maxops").value||3));
+  document.getElementById("g_maxops").value=S.maxOps;save();}
+function setMaxOpsTemplate(){S.maxOpsTemplate=Math.max(1,Math.min(12,+document.getElementById("t_maxops").value||4));
+  document.getElementById("t_maxops").value=S.maxOpsTemplate;save();}
+async function loadBestTemplates(){
+  const el=document.getElementById("t_best");if(!el)return;
+  try{const d=await j("/api/sources/best?kind=template&limit=6");const s=d.sources||[];
+    el.innerHTML=s.length?s.map(x=>`<div class="op"><b>${x.promising}</b> promising <span class="mut">(${Math.round(x.win_rate*100)}% of ${x.total})</span><br><code>${esc(x.label)}</code></div>`).join(""):"— none yet; simulate template alphas to build this.";
+  }catch(e){el.textContent="—";}
+}
+
+// ---- templates ----
+function renderVecOps(){const all=["vec_avg","vec_sum","vec_max","vec_min","vec_norm","vec_stddev","vec_range"];
+  document.getElementById("t_vecops").innerHTML=all.map(o=>`<span class="pill ${S.vecOps.includes(o)?"on":""}" onclick="toggleVec('${o}')">${o}</span>`).join("");}
+function toggleVec(o){S.vecOps=setSel(S.vecOps,o,!S.vecOps.includes(o));save();renderVecOps();}
+const TPL_SINGLE="group_zscore(ts_rank({field}, 60), subindustry)";
+const TPL_MULTI="ts_corr({field}, {field2}, 60)";
+function renderMultiField(){
+  const p=document.getElementById("t_multi");if(p)p.classList.toggle("on",!!S.multiField);
+  const bar=document.getElementById("t_multibar");if(bar)bar.style.display=S.multiField?"":"none";
+  const mbar=document.getElementById("t_manualbar");if(mbar)mbar.style.display=S.multiField?"":"none";
+  // Swap the shown example to match the mode — but only if the box is a pristine
+  // example (never clobber a template the user has edited).
+  const ta=document.getElementById("t_tmpl");
+  if(ta){const cur=ta.value.trim();
+    if(cur===""||cur===TPL_SINGLE||cur===TPL_MULTI){ta.value=S.multiField?TPL_MULTI:TPL_SINGLE;}}
+  const sel=document.getElementById("t_insertfield");
+  if(sel&&S.multiField){
+    const chosen=S.fields.filter(f=>S.selFields.includes(String(f.id)));
+    sel.innerHTML='<option value="">Insert A Field…</option>'+chosen.map(f=>`<option value="${esc(f.id)}">${esc(f.id)}</option>`).join("");
+  }
+}
+function toggleMultiField(){S.multiField=!S.multiField;save();renderMultiField();}
+function insertField(){
+  const sel=document.getElementById("t_insertfield"),ta=document.getElementById("t_tmpl");
+  const v=sel.value;if(!v||!ta)return;
+  const s=ta.selectionStart??ta.value.length,e=ta.selectionEnd??ta.value.length;
+  ta.value=ta.value.slice(0,s)+v+ta.value.slice(e);
+  ta.focus();ta.selectionStart=ta.selectionEnd=s+v.length;
+  sel.value="";
+}
+async function doExpand(){
+  if(!S.selFields.length){document.getElementById("t_out").innerHTML='<div class="empty">Select fields in the Data tab first.</div>';return;}
+  const tmpls=document.getElementById("t_tmpl").value.split("\n").map(x=>x.trim()).filter(Boolean);
+  if(!tmpls.length){document.getElementById("t_out").innerHTML='<div class="empty">Add at least one template.</div>';return;}
+  let fids=S.selFields.slice();
+  if(document.getElementById("t_fieldmode").value==="n"){const n=Math.max(1,+document.getElementById("t_nfields").value||fids.length);fids=fids.slice(0,n);}
+  const body=Object.assign({templates:tmpls,field_ids:fids,dataset_ids:S.selDatasets,vec_ops:S.vecOps,max_operators:S.maxOpsTemplate,multi_field:!!S.multiField,category:genContext().category,
+    combo_mode:(document.getElementById("t_combomode")||{}).value||"all",max_combos:+((document.getElementById("t_maxcombos")||{}).value)||50,
+    manual_fields:((document.getElementById("t_manual")||{}).value||"").split(/[\s,]+/).map(x=>x.trim()).filter(Boolean)},S.ctx);
+  const d=await post("/api/templates/expand",body);
+  if(d.error){document.getElementById("t_out").innerHTML=`<div class="empty" style="color:var(--bad)">${esc(d.error)}</div>`;return;}
+  const valid=d.results.filter(r=>r.ok).map(r=>r.expr);
+  document.getElementById("t_out").innerHTML=reportStats(d.report)+
+    `<div class="rowbtns"><button class="btn sm" onclick="toSim(${jarr(valid)})">Send ${valid.length} valid to Simulate →</button></div>
+     <div class="scroll"><table><thead><tr><th></th><th>expansion</th><th>issues</th></tr></thead><tbody>`+
+    d.results.map(r=>`<tr><td><span class="badge ${r.ok?"b-ok":"b-bad"}">${r.ok?"ok":"rej"}</span></td><td><code>${esc(r.expr)}</code></td><td class="mut">${r.issues.join(", ")}</td></tr>`).join("")+`</tbody></table></div>`;
+}
+async function suggestTemplates(){
+  if(!S.selFields.length){alert("Select some fields in the Data tab first.");return;}
+  const b=document.getElementById("st_btn");b.disabled=true;b.innerHTML='<span class="spin"></span> suggesting…';
+  const c=genContext();
+  const body=Object.assign({dataset_ids:S.selDatasets,field_ids:S.selFields,category:c.category,dataset_names:c.names,n:6,max_operators:S.maxOpsTemplate,multi_field:!!S.multiField},S.ctx);
+  const {job_id}=await post("/api/templates/suggest",body);
+  const s=await poll(job_id,()=>{});
+  b.disabled=false;b.innerHTML="✦ Suggest templates from data";
+  if(s.status==="error"){alert(s.error.slice(0,300));return;}
+  const tmpls=(s.result&&s.result.templates)||[];
+  if(tmpls.length){document.getElementById("t_tmpl").value=tmpls.join("\n");
+    document.getElementById("t_out").innerHTML=`<div class="hint">${tmpls.length} templates suggested via <b>${esc(s.result.provider)}</b> — edit or preview them.</div>`;}
+  else alert("No templates returned — try again or add another provider key.");
+}
+async function saveTemplate(){const name=prompt("Template name?");if(!name)return;await post("/api/templates",{name,template:document.getElementById("t_tmpl").value});loadTemplates();}
+async function loadTemplates(){const d=await j("/api/templates");
+  document.getElementById("t_list").innerHTML=(d.templates||[]).length?d.templates.map(t=>`<div class="op" style="cursor:pointer" onclick="document.getElementById('t_tmpl').value=${JSON.stringify(t.template).replace(/"/g,'&quot;')}"><b>${esc(t.name)}</b><br><code>${esc(t.template)}</code></div>`).join(""):"—";}
+
+// ---- simulate ----
+function toggleChk(k){S.checks=setSel(S.checks,k,!S.checks.includes(k));save();renderChecks();}
+function renderChecks(){document.querySelectorAll("[data-chk]").forEach(p=>p.classList.toggle("on",S.checks.includes(p.dataset.chk)));}
+function toggleUni(u){S.simUni=setSel(S.simUni,u,!S.simUni.includes(u));save();renderSimPills();}
+function toggleNeut(nu){S.simNeut=setSel(S.simNeut,nu,!S.simNeut.includes(nu));save();renderSimPills();}
+function onSimRegion(){renderSimPills();}
+function renderSimPills(){
+  const inst=S.ctx.instrument_type,region=(document.getElementById("s_region")||{}).value||S.ctx.region,delay=(document.getElementById("s_delay")||{}).value||S.ctx.delay;
+  const univs=optUnivs(inst,region,delay),neuts=optNeuts(inst,region,delay);
+  S.simUni=S.simUni.filter(u=>univs.includes(u));if(!S.simUni.length&&univs.length)S.simUni=[univs.includes(S.ctx.universe)?S.ctx.universe:univs[0]];
+  S.simNeut=S.simNeut.filter(n=>neuts.includes(n));if(!S.simNeut.length&&neuts.length)S.simNeut=[neuts.includes("INDUSTRY")?"INDUSTRY":neuts[0]];
+  save();
+  const up=document.getElementById("s_unipills"),np=document.getElementById("s_neutpills");
+  if(up)up.innerHTML=univs.length?univs.map(u=>`<span class="pill ${S.simUni.includes(u)?"on":""}" onclick="toggleUni('${esc(u)}')">${esc(u)}</span>`).join(""):'<span class="mut">no options loaded (needs a session)</span>';
+  if(np)np.innerHTML=neuts.length?neuts.map(n=>`<span class="pill ${S.simNeut.includes(n)?"on":""}" onclick="toggleNeut('${esc(n)}')">${esc(n)}</span>`).join(""):'<span class="mut">—</span>';
+  countExpr();
+}
+function countExpr(){const n=document.getElementById("s_expr").value.split("\n").map(s=>s.trim()).filter(Boolean).length;
+  document.getElementById("s_count").textContent=n?`${n} expression(s)`:"";
+  const nu=(S.simUni&&S.simUni.length)||1,nn=(S.simNeut&&S.simNeut.length)||1;
+  const est=document.getElementById("s_est");
+  const total=n*nu*nn;
+  const from=+((document.getElementById("s_from")||{}).value||0);
+  const toRaw=((document.getElementById("s_to")||{}).value||"").trim();
+  const to=toRaw===""?total:+toRaw;
+  const ranged=(from>0||toRaw!=="");
+  const sel=Math.max(0,Math.min(total,to)-from);
+  if(est)est.textContent=n?`≈ ${total} alpha configs — ${n} expr × ${nu} universe(s) × ${nn} neutralization(s), before dedup`
+    +(ranged?` · running ${sel} in range [${from}, ${toRaw===""?"end":to})`:""):"";}
+function prefillSim(){if(S.pending&&S.pending.length)document.getElementById("s_expr").value=S.pending.join("\n");
+  fillSelect("s_region",optRegions(S.ctx.instrument_type),S.ctx.region);
+  document.getElementById("s_delay").value=S.ctx.delay;
+  renderChecks();renderSimPills();}
+async function doSimulate(){
+  const expressions=document.getElementById("s_expr").value.split("\n").map(s=>s.trim()).filter(Boolean);if(!expressions.length)return;
+  const g=id=>document.getElementById(id).value;
+  if(!S.simUni.length||!S.simNeut.length){alert("Select at least one universe and one neutralization.");return;}
+  document.getElementById("s_btn").disabled=true;document.getElementById("s_out").innerHTML="";
+  const chk={};S.checks.forEach(k=>chk[k]=true);
+  const body=Object.assign({expressions,alpha_type:g("s_type"),region:g("s_region"),
+    universes:S.simUni.slice(),
+    neutralizations:S.simNeut.slice(),
+    delay:+g("s_delay"),decay:+g("s_decay"),truncation:+g("s_trunc"),test_period:g("s_test"),
+    pasteurization:g("s_past"),max_trade:g("s_maxt"),unit_handling:g("s_unit"),nan_handling:g("s_nan"),
+    visualization:g("s_vis")==="true",lookback:+g("s_look"),concurrency:+g("s_conc"),limit_of_multi:+g("s_multi"),
+    tag_winners_above:+g("s_win"),dataset_ids:S.selDatasets.length?S.selDatasets:null,field_ids:S.selFields.length?S.selFields:null,
+    range_start:+(g("s_from")||0),range_end:(g("s_to").trim()===""?null:+g("s_to")),max_operators:S.maxOps,
+    universe:S.ctx.universe,instrument_type:S.ctx.instrument_type},chk);
+  const {job_id}=await post("/api/simulate",body);const prog=document.getElementById("s_prog");
+  simJob=job_id;document.getElementById("s_stop").style.display="";
+  const s=await poll(job_id,st=>{const pct=st.total?Math.round(100*st.progress/st.total):0;
+    prog.innerHTML=`<div class="hint"><span class="spin"></span> ${jlabel(st.status)} — ${esc(st.message||"")}</div><div class="bar"><i style="width:${pct}%"></i></div><div class="hint">${st.progress}/${st.total||"?"} completed</div>`;
+    renderLog(st);});
+  renderLog(s);
+  document.getElementById("s_btn").disabled=false;
+  document.getElementById("s_stop").style.display="none";simJob=null;
+  S.pending=[];save();   // run finished — clear the queued handoff so the next run is clean
+  if(s.status==="error"){
+    const first=(s.error||"error").split("\n")[0].slice(0,200);
+    prog.innerHTML=`<div class="banner" style="background:#cf4b4b1a;border-color:var(--bad);color:var(--bad)">Simulation failed: ${esc(first)}<details style="margin-top:6px"><summary style="cursor:pointer">details</summary><pre style="white-space:pre-wrap;font-size:11px;margin:6px 0 0">${esc((s.error||"").slice(0,1500))}</pre></details></div>`;
+    return;
+  }
+  prog.innerHTML="";const r=s.result||{};
+  const rowsData=r.results||[];
+  const errs=r.errors||[];
+  const errNote=errs.length?`<div class="banner" style="background:#c98a201a;border-color:var(--warn);color:var(--warn)">⚠ ${errs.length} error type(s) hit during simulation — those alphas were skipped, the rest continued.<details style="margin-top:6px"><summary style="cursor:pointer">show errors</summary><ul style="margin:6px 0 0;padding-left:18px">${errs.map(e=>`<li><code>${esc(e)}</code></li>`).join("")}</ul></details></div>`:"";
+  const note=`<div class="banner" ${rowsData.length?'style="background:#3f9d5a1a;border-color:var(--ok);color:var(--ok)"':""}>`
+    +(s.status==="cancelled"?"Stopped — ":"")
+    +`${rowsData.length} promising alpha(s) (|Sharpe| ≥ 1, |fitness| ≥ 0.6) saved. `
+    +`<a onclick="go('results')" style="color:inherit;text-decoration:underline;cursor:pointer">Open Results →</a></div>`;
+  const rows=rowsData.map(x=>`<tr><td><code>${esc(x.expr||"")}</code></td><td>${x.fitness??"—"}</td><td>${x.sharpe??"—"}</td><td>${x.turnover??"—"}</td><td class="mut">${esc(x.alpha_id||"")}</td><td><button class="btn ghost sm" onclick="sweepAlpha(${JSON.stringify(x.expr||"").replace(/"/g,'&quot;')})">⚙ Sweep</button></td></tr>`).join("");
+  document.getElementById("s_out").innerHTML=errNote+note+
+    (rows?`<div class="scroll"><table><thead><tr><th>expression</th><th>fitness</th><th>sharpe</th><th>turnover</th><th>alpha id</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>`
+         :`<div class="empty">No alpha cleared the bar (|Sharpe| ≥ 1 and |fitness| ≥ 0.6). Try different ideas or fields.</div>`);
+}
+async function sweepAlpha(expr){
+  if(!expr||!confirm("Sweep decay / neutralization / truncation for this alpha? Runs a small grid of quick simulations."))return;
+  const body=Object.assign({expression:expr,alpha_type:document.getElementById("s_type").value,universe:S.ctx.universe},S.ctx);
+  const {job_id}=await post("/api/sweep",body);const prog=document.getElementById("s_prog");
+  const s=await poll(job_id,st=>{const pct=st.total?Math.round(100*st.progress/st.total):0;
+    prog.innerHTML=`<div class="hint"><span class="spin"></span> sweeping — ${esc(st.message||"")}</div><div class="bar"><i style="width:${pct}%"></i></div>`;});
+  prog.innerHTML="";
+  if(s.status==="error"){alert(s.error.slice(0,300));return;}
+  const r=s.result||{},best=r.best||{};
+  const rows=(r.results||[]).map(x=>`<tr><td>${x.fitness??"—"}</td><td>${x.sharpe??"—"}</td><td>${x.decay??"—"}</td><td>${esc(x.neutralization||"—")}</td><td>${x.truncation??"—"}</td></tr>`).join("");
+  document.getElementById("s_out").innerHTML=
+    `<div class="banner" style="background:#3f9d5a1a;border-color:var(--ok);color:var(--ok)">Best config → decay <b>${best.decay??"—"}</b>, <b>${esc(best.neutralization||"—")}</b>, truncation <b>${best.truncation??"—"}</b> · fitness <b>${best.fitness??"—"}</b> · sharpe <b>${best.sharpe??"—"}</b></div>`
+    +`<div class="hint">Sweep of <code>${esc(expr).slice(0,80)}</code></div>`
+    +`<div class="scroll"><table><thead><tr><th>fitness</th><th>sharpe</th><th>decay</th><th>neutralization</th><th>truncation</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+}
+let LOG_LINES=[];
+function _lgTime(t){try{return new Date(t*1000).toTimeString().slice(0,8);}catch(e){return "";}}
+function renderLog(st){
+  const el=document.getElementById("s_log");if(!el)return;
+  const log=(st&&st.log)||[];LOG_LINES=log;
+  if(!log.length){el.innerHTML='<div class="empty">No activity yet.</div>';return;}
+  const atBottom=el.scrollTop+el.clientHeight>=el.scrollHeight-20;
+  el.innerHTML=log.map(l=>{const err=/error|fail|stop/i.test(l.msg||"");
+    return `<div><span class="lg-t">${_lgTime(l.t)}</span> <span class="${err?"lg-err":""}">${esc(l.msg||"")}</span></div>`;}).join("");
+  if(atBottom)el.scrollTop=el.scrollHeight;
+}
+function copyLog(){const t=LOG_LINES.map(l=>_lgTime(l.t)+" "+l.msg).join("\n");
+  if(navigator.clipboard)navigator.clipboard.writeText(t);
+  const b=document.getElementById("s_logcopy");if(b){b.textContent="Copied";setTimeout(()=>b.textContent="Copy",1200);}}
+async function stopSimulation(){
+  if(!simJob)return;
+  const b=document.getElementById("s_stop");b.disabled=true;b.textContent="stopping…";
+  try{await post("/api/jobs/"+simJob+"/cancel",{});}catch(e){}
+  b.disabled=false;b.textContent="Stop";   // the poll loop will pick up the cancelled status
+}
+
+// ---- results ----
+async function loadResults(){
+  const d=await j("/api/results?limit=200");
+  document.getElementById("r_count").textContent=`${(d.top||[]).length} promising · ${d.stats.results} saved`;
+  const rows=(d.top||[]).map(x=>`<tr><td>${x.fitness!=null?(+x.fitness).toFixed(3):"—"}</td><td><code>${esc(x.regular||"")}</code></td><td class="mut">${esc(x.alpha_id||"")}</td></tr>`).join("");
+  document.getElementById("r_out").innerHTML=
+    (rows?`<table><thead><tr><th>fitness</th><th>expression</th><th>alpha id</th></tr></thead><tbody>${rows}</tbody></table>`:`<div class="empty">No promising alphas yet — run a simulation.</div>`);
+  const ins=await j("/api/insights?region="+encodeURIComponent(S.ctx.region||""));
+  const ops=ins.operators||[];
+  let insHtml=complexityHtml(ins.complexity||{});
+  if(ops.length){
+    const max=Math.max(...ops.map(o=>Math.abs(o.avg_fitness)))||1;
+    insHtml+=`<div class="section" style="margin-top:12px">Operators By Avg |Fitness|</div>`+
+      `<table><thead><tr><th>operator</th><th>uses</th><th>avg</th></tr></thead><tbody>`+
+      ops.map(o=>`<tr><td><code>${esc(o.operator)}</code></td><td>${o.count}</td><td><div class="bar" style="margin:0"><i style="width:${Math.round(100*Math.abs(o.avg_fitness)/max)}%;background:${o.avg_fitness>=0?"var(--ok)":"var(--bad)"}"></i></div><span class="mut">${o.avg_fitness}</span></td></tr>`).join("")+`</tbody></table>`;
+  }else if(!insHtml){insHtml='<div class="empty">Not enough simulated data yet (need ≥3 uses per operator).</div>';}
+  document.getElementById("r_ins").innerHTML=insHtml;
+}
+function complexityHtml(cx){
+  const b=cx.buckets||[];if(!b.length)return "";
+  const max=Math.max(...b.map(x=>Math.abs(x.avg_fitness)))||1;const sug=cx.suggested_max_ops;
+  return `<div class="section">Complexity Vs Fitness ${sug?`<span class="mut" style="font-weight:400;font-size:11px">— sweet spot ≈ ${sug} operators</span>`:""}</div>`
+    +`<table><thead><tr><th># ops</th><th>alphas</th><th>avg |fitness|</th></tr></thead><tbody>`
+    +b.map(x=>`<tr><td>${x.n_ops}${x.n_ops===sug?" ★":""}</td><td>${x.count}</td><td><div class="bar" style="margin:0"><i style="width:${Math.round(100*Math.abs(x.avg_fitness)/max)}%;background:var(--acc)"></i></div><span class="mut">${x.avg_fitness}</span></td></tr>`).join("")
+    +`</tbody></table>`+(sug?`<div class="rowbtns" style="margin-top:6px"><button class="btn ghost sm" onclick="applySuggestedCap(${sug})">Use ${sug} As Generate Max Ops</button></div>`:"");
+}
+function applySuggestedCap(n){S.maxOps=n;save();const mo=document.getElementById("g_maxops");if(mo)mo.value=n;alert("Generate max operators set to "+n);}
+
+// ---- operators ----
+let OPS=[];
+async function loadOps(){if(OPS.length)return;const d=await j("/api/operators");OPS=d.operators;document.getElementById("opcount").textContent="("+d.count+")";renderOps();}
+function renderOps(){const f=(document.getElementById("opfilter").value||"").toLowerCase();
+  document.getElementById("opgrid").innerHTML=OPS.filter(o=>o.name.toLowerCase().includes(f)).map(o=>`<div class="op"><b>${esc(o.name)}</b>(${o.params.map(esc).join(", ")}) <span class="mut">${o.min}${o.max===o.min?"":"–"+(o.max===-1?"∞":o.max)}</span></div>`).join("");}
+
+// ---- settings: keys ----
+async function loadProviders(){
+  let d={available:[],preferred:""};try{d=await j("/api/providers");}catch(e){}
+  PROV=d.available||[];PREF=d.preferred||"";
+  const line=document.getElementById("prov_line");
+  if(line)line.textContent=PROV.length?("active: "+PROV.join(", ")):"no providers active";
+  const sel=document.getElementById("prov_select");
+  if(sel){sel.innerHTML=['<option value="">auto (first available)</option>']
+      .concat(PROV.map(p=>`<option value="${esc(p)}" ${p===PREF?"selected":""}>${esc(p)}</option>`)).join("");
+    sel.value=PREF||"";}
+  const rs=document.getElementById("reset_stats");
+  if(rs){try{const st=await j("/api/store");rs.textContent=`${st.seen} deduped · ${st.results} results`;}catch(e){}}
+  populateModelProviders();
+}
+async function setProvider(){
+  const v=document.getElementById("prov_select").value;
+  await post("/api/providers",{preferred:v});
+  await loadProviders();genBanner();
+}
+// Provider names as reported by /api/providers ("claude","gemini","openai").
+function populateModelProviders(){
+  const sel=document.getElementById("model_prov");if(!sel)return;
+  const msel=document.getElementById("model_sel"),hint=document.getElementById("model_hint");
+  if(!PROV.length){sel.innerHTML='<option value="">no providers — add a key</option>';
+    if(msel)msel.innerHTML="";if(hint)hint.textContent="";return;}
+  const cur=(sel.value&&PROV.includes(sel.value))?sel.value:((PREF&&PROV.includes(PREF))?PREF:PROV[0]);
+  sel.innerHTML=PROV.map(p=>`<option value="${esc(p)}" ${p===cur?"selected":""}>${esc(p)}</option>`).join("");
+  sel.value=cur;
+  loadProviderModels();
+}
+async function loadProviderModels(refresh){
+  const psel=document.getElementById("model_prov"),msel=document.getElementById("model_sel"),hint=document.getElementById("model_hint");
+  if(!psel||!msel)return;
+  const prov=psel.value;if(!prov){msel.innerHTML="";if(hint)hint.textContent="";return;}
+  if(refresh&&hint)hint.textContent="checking your key…";
+  let d={models:[],current:""};try{d=await j("/api/providers/"+prov+"/models");}catch(e){}
+  const models=d.models||[];
+  msel.innerHTML=models.map(m=>`<option value="${esc(m)}" ${m===d.current?"selected":""}>${esc(m)}${m===d.default?" (default)":""}</option>`).join("");
+  if(d.current)msel.value=d.current;
+  if(hint)hint.textContent=models.length?`${models.length} available for ${esc(prov)}`:"add a key to list models";
+}
+async function setProviderModel(){
+  const prov=document.getElementById("model_prov").value,m=document.getElementById("model_sel").value;
+  const hint=document.getElementById("model_hint");
+  const r=await post("/api/providers/"+prov+"/model",{model:m});
+  if(hint)hint.textContent=`${esc(prov)} → ${esc(r.current||m)}`;
+  genBanner();
+}
+async function resetStore(what){
+  const msg=what==="all"?"Reset EVERYTHING (dedup + results)? This cannot be undone."
+    :what==="seen"?"Reset the dedup store? Previously-simulated alphas can be simulated again."
+    :"Reset the results store? Saved fitness / results will be cleared.";
+  if(!confirm(msg))return;
+  const out=document.getElementById("reset_out");out.textContent="resetting…";
+  const st=await post("/api/store/reset",{seen:what==="seen"||what==="all",results:what==="results"||what==="all"});
+  if(st.error){out.innerHTML=`<span style="color:var(--bad)">${esc(st.error)}</span>`;return;}
+  out.textContent=`done — now ${st.seen} seen · ${st.results} results`;
+  await loadProviders();pollSession();
+}
+async function loadKeys(){
+  const d=await j("/api/keys");const st=d.status||{};
+  const names={anthropic:"Claude (Anthropic)",openai:"OpenAI",gemini:"Gemini",deepseek:"DeepSeek",groq:"Groq (free)",huggingface:"Hugging Face"};
+  document.getElementById("keys_box").innerHTML=Object.entries(names).map(([k,label])=>{
+    const s=st[k]||{};return `<div class="kv"><span class="name">${label}</span>
+      <input id="key_${k}" placeholder="${s.set?('saved '+esc(s.hint)):'not set'}" type=password style="flex:1">
+      <span class="st ${s.set?'':''}">${s.set?'<span class="badge b-ok">set</span>':'<span class="badge b-bad">—</span>'}</span></div>`;}).join("");
+  loadProviders();
+}
+async function saveKeys(){
+  const updates={};["anthropic","openai","gemini","deepseek","groq","huggingface"].forEach(k=>{const v=document.getElementById("key_"+k).value.trim();if(v)updates[k]=v;});
+  const b=document.getElementById("k_btn");b.disabled=true;b.textContent="Saving…";
+  await post("/api/keys",{updates});await loadKeys();b.disabled=false;b.textContent="Save keys";genBanner();renderOverview();
+}
+
+// ---- settings: login ----
+// After a successful login, refresh everything session-dependent so the UI
+// reflects the new session immediately (no manual reload needed).
+async function refreshAfterLogin(){
+  try{await pollSession();}catch(e){}
+  try{await loadOptions(true);rebuildDataSelects();}catch(e){}
+  try{await loadProviders();}catch(e){}
+  try{renderOverview();}catch(e){}
+  try{refreshLoginStatus();}catch(e){}
+}
+async function refreshLoginStatus(){const d=await j("/api/session");
+  document.getElementById("login_status").innerHTML=d.ok?
+    `<div class="banner" style="background:#3f9d5a1a;border-color:var(--ok);color:var(--ok)">Session valid — ${esc(d.remaining_human)} remaining.</div>`:
+    `<div class="banner">No valid session. Begin login below.</div>`;}
+async function beginLogin(){
+  const b=document.getElementById("l_btn");b.disabled=true;b.innerHTML='<span class="spin"></span> starting…';
+  const r=await post("/api/login/begin",{email:document.getElementById("l_email").value.trim()||null,password:document.getElementById("l_pass").value||null});
+  b.disabled=false;b.textContent="Begin login";
+  const box=document.getElementById("login_flow");
+  if(r.state==="done"){box.innerHTML=`<div class="banner" style="background:#3f9d5a1a;border-color:var(--ok);color:var(--ok)">Logged in — pkl updated.</div>`;refreshAfterLogin();return;}
+  if(r.state==="error"){box.innerHTML=`<div class="banner">${esc(r.message)}</div>`;return;}
+  if(r.state==="biometrics"){box.innerHTML=
+    `<h3>Complete Biometrics</h3>
+     <p class="hint">1 · Open this link and finish biometrics in your browser:</p>
+     <div class="linkbox"><a href="${esc(r.url)}" target="_blank" style="color:var(--acc)">${esc(r.url)}</a></div>
+     <p class="hint">2 · Then click Finish (equivalent to pressing Enter in the notebook). Retry if it says not complete.</p>
+     <div class="rowbtns"><button class="btn" onclick="completeLogin()" id="lc_btn">Finish login</button>
+       <a class="btn ghost sm" href="${esc(r.url)}" target="_blank">Open link ↗</a></div>
+     <div id="lc_out"></div>`;}
+}
+async function completeLogin(){
+  const b=document.getElementById("lc_btn");b.disabled=true;b.innerHTML='<span class="spin"></span> confirming…';
+  const r=await post("/api/login/complete",{});b.disabled=false;b.textContent="Finish login";
+  const out=document.getElementById("lc_out");
+  if(r.state==="done"){out.innerHTML=`<div class="banner" style="background:#3f9d5a1a;border-color:var(--ok);color:var(--ok)">Logged in — pkl updated (${esc(r.remaining||"")}s). Refreshing…</div>`;refreshAfterLogin();}
+  else out.innerHTML=`<div class="banner">${esc(r.message||r.state)}</div>`;
+}
+
+// ---- init ----
+async function init(){
+  await loadOptions();await loadProviders();
+  loadCtxInputs();
+  const mo=document.getElementById("g_maxops");if(mo)mo.value=S.maxOps||3;
+  const mt=document.getElementById("t_maxops");if(mt)mt.value=S.maxOpsTemplate||4;
+  if(S.datasets.length){const cats=[...new Set(S.datasets.map(x=>x.category_id).filter(Boolean))];
+    document.getElementById("d_fcat").innerHTML='<option value="">all categories</option>'+cats.map(c=>`<option>${esc(c)}</option>`).join("");renderDatasets();}
+  if(S.fields.length)renderFields();
+  go("overview");
+}
+init();
+</script>
+</body>
+</html>

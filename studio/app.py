@@ -1,0 +1,1409 @@
+"""
+app.py — ACE Studio backend (FastAPI).
+
+Wraps the engine (ace_lib, wqb_data, wqb_llm, strategy_logic) plus the new
+modules (session_manager, validator, llm_providers, alpha_store) behind a local
+web UI that reproduces the full notebook pipeline:
+
+    session -> datasets -> field selection (VECTOR/MATRIX aware) ->
+    generate (LLM) or template expansion -> validate/repair -> simulate ->
+    results + feedback insights.
+
+Layout:
+    <root>/            session.pkl (shared) + ace.log
+    <root>/studio/     this app + its own engine copy (ace_lib, wqb_data, wqb_llm, ...) + ui/
+    <root>/notebooks/  the manual notebook workflow (config-driven)
+
+Configuration: the studio holds no config file — API keys live in
+~/secrets/ace_keys.json (Settings tab) and everything account-specific
+(datasets, fields, operators, regions/universes/neutralizations) is fetched
+live per session.
+
+Run (from the project root):
+    uvicorn app:app --app-dir studio --port 8765     # then open http://127.0.0.1:8765
+
+Invariants honoured:
+  - Session is loaded via session_manager and NEVER re-logged-in from a request.
+  - Every expression is validated (and repaired) before simulation; VECTOR
+    fields are reduced with vec_* operators; already-simulated combos are deduped.
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+
+_HERE = os.path.dirname(os.path.abspath(__file__))
+_ROOT = os.path.dirname(_HERE)
+# This folder holds its own copy of the engine (ace_lib, wqb_data, wqb_llm,
+# helpful_functions) — make it importable regardless of the working
+# directory uvicorn is launched from.
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+# session.pkl + ace.log are the shared runtime state, kept in the project root.
+os.environ.setdefault("ACE_SESSION_FILE", os.path.join(_ROOT, "session.pkl"))
+
+import json
+import math
+import re
+import traceback
+from collections import defaultdict
+
+import pandas as pd
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, JSONResponse
+from pydantic import BaseModel
+
+import ace_lib as ace
+import session_manager as sm
+import validator as V
+import alpha_store as store_mod
+import keys as keymgr
+from jobs import JobManager
+
+# In a headless server we must never let ace's internal check_session_and_relogin
+# fall into ace.start_session() -> input() (biometrics), which would hang a worker
+# thread forever (this is why simulations appeared to "never stop"). Replace it
+# with a clean error; the user re-logs in from the Settings tab and retries.
+def _no_interactive_login(*_a, **_k):
+    raise RuntimeError("BRAIN session expired mid-run. Re-login in the Settings tab, then retry.")
+
+
+ace.start_session = _no_interactive_login
+
+HERE = _HERE
+ROOT = _ROOT
+UI_FILE = os.path.join(HERE, "ui", "index.html")
+TEMPLATES_FILE = os.path.join(HERE, "templates.json")
+
+app = FastAPI(title="ACE Studio")
+jobs = JobManager()
+store = store_mod.AlphaStore(os.path.join(HERE, "ace_studio.db"))
+
+_cache: dict = {"ops_df": None, "registries": {}, "fields": {}}
+
+
+@app.exception_handler(Exception)
+async def _json_errors(request: Request, exc: Exception):
+    """Always return JSON (never an HTML 'Internal Server Error' page) so the UI
+    can surface a clean message instead of failing to parse the response."""
+    traceback.print_exc()
+    return JSONResponse(status_code=500, content={"error": f"{type(exc).__name__}: {exc}"})
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# helpers
+# ─────────────────────────────────────────────────────────────────────────────
+
+# Apply saved API keys (from ~/secrets/ace_keys.json) to the environment.
+keymgr.load_into_env()
+
+
+def _json_safe(x):
+    """Recursively convert NaN/inf and numpy scalars to JSON-safe values, so
+    DataFrame-derived payloads never break Starlette's JSON serializer."""
+    if isinstance(x, float):
+        return None if (math.isnan(x) or math.isinf(x)) else x
+    if isinstance(x, dict):
+        return {k: _json_safe(v) for k, v in x.items()}
+    if isinstance(x, (list, tuple)):
+        return [_json_safe(v) for v in x]
+    if isinstance(x, (str, bytes, bool, int)) or x is None:
+        return x
+    if hasattr(x, "item"):        # numpy scalar (np.int64, np.float64, ...)
+        try:
+            return _json_safe(x.item())
+        except Exception:
+            return str(x)
+    return x
+
+
+def _session_or_none():
+    try:
+        return sm.get_session(login=False)
+    except sm.SessionExpired:
+        return None
+
+
+def _require_session():
+    s = _session_or_none()
+    if s is None:
+        raise HTTPException(409, "No valid session. Create one via a notebook/console "
+                                 "(session.pkl), then reload.")
+    return s
+
+
+def _operators_df():
+    if _cache["ops_df"] is None:
+        _cache["ops_df"] = ace.get_operators(_require_session())
+    return _cache["ops_df"]
+
+
+def _registry(alpha_type: str) -> V.OperatorRegistry:
+    if alpha_type not in _cache["registries"]:
+        ops = _operators_df()
+        df = ops[ops["scope"] == alpha_type] if (
+            "scope" in ops.columns and (ops["scope"] == alpha_type).any()) else ops
+        _cache["registries"][alpha_type] = V.OperatorRegistry.from_dataframe(df)
+    return _cache["registries"][alpha_type]
+
+
+def _fields_key(ids, region, universe, delay, itype):
+    return f"{itype}|{region}|{universe}|{delay}|{','.join(sorted(ids))}"
+
+
+def _fetch_fields(ids, region="USA", universe="TOP3000", delay=1, instrument_type="EQUITY",
+                  data_type="ALL", search=""):
+    if not ids:
+        return pd.DataFrame()
+    key = _fields_key(ids, region, universe, delay, instrument_type) + f"|{data_type}|{search}"
+    if key in _cache["fields"]:
+        return _cache["fields"][key]
+    import wqb_data
+    df = wqb_data.fetch_datafields(
+        ids, s=_require_session(), instrument_type=instrument_type, region=region,
+        delay=delay, universe=universe, data_type=data_type, search=search,
+    )
+    # A field id is globally unique; fetching several datasets can return the same
+    # id more than once. Dedup so the count, the list, and the selection all agree
+    # (otherwise "248 fetched" collapses to fewer when selected).
+    if df is not None and not df.empty and "id" in df.columns:
+        df = df.drop_duplicates(subset="id", keep="first").reset_index(drop=True)
+    _cache["fields"][key] = df
+    return df
+
+
+def _select_fields(ctx, dataset_ids, field_ids):
+    # Always fetch ALL types here so the validator knows each field's VECTOR/MATRIX
+    # type, regardless of any data_type filter the user applied when browsing.
+    df = _fetch_fields(dataset_ids or [], ctx.region, ctx.universe, ctx.delay,
+                       ctx.instrument_type, data_type="ALL", search="")
+    if df is None or df.empty:
+        return df
+    if field_ids:
+        df = df[df["id"].astype(str).isin(set(field_ids))]
+    return df
+
+
+def _clamp_max_ops(n) -> int:
+    try:
+        return max(1, min(12, int(n)))
+    except (TypeError, ValueError):
+        return 3
+
+
+def _validator(alpha_type, datafields_df=None, max_operators=3, require_single_field=True) -> V.Validator:
+    known = ftypes = None
+    if datafields_df is not None and not getattr(datafields_df, "empty", True) and "id" in datafields_df.columns:
+        ids = datafields_df["id"].dropna().astype(str)
+        known = set(ids)
+        if "type" in datafields_df.columns:
+            ftypes = dict(zip(ids, datafields_df["type"].astype(str)))
+    return V.Validator(_registry(alpha_type), known_fields=known, field_types=ftypes,
+                       check_unknown_kwargs=True, require_single_field=require_single_field,
+                       max_operators=(None if not require_single_field else _clamp_max_ops(max_operators)))
+
+
+def _operators_in(expr: str) -> list:
+    try:
+        ast = V.parse(expr)
+    except Exception:
+        return []
+    out, stack = [], [ast]
+    while stack:
+        n = stack.pop()
+        if isinstance(n, V.Call):
+            out.append(n.name)
+            stack.extend(n.args)
+        elif isinstance(n, V.KwArg):
+            stack.append(n.value)
+        elif isinstance(n, V.Unary):
+            stack.append(n.operand)
+        elif isinstance(n, V.BinOp):
+            stack.extend([n.left, n.right])
+    return out
+
+
+def _insights(region=None):
+    """Per-operator average fitness from stored results (Phase 4 feedback).
+    When `region` is given and there is data for it, restrict to that region."""
+    rows = store.iter_results()
+    if region and any((r.get("region") == region) for r in rows):
+        rows = [r for r in rows if r.get("region") == region]
+    agg = defaultdict(lambda: {"n": 0, "sum": 0.0})
+    for row in rows:
+        fit = row.get("fitness")
+        if fit is None or not row.get("regular") or (isinstance(fit, float) and math.isnan(fit)):
+            continue
+        for op in set(_operators_in(row["regular"])):
+            agg[op]["n"] += 1
+            agg[op]["sum"] += abs(float(fit))
+    ops = [{"operator": k, "count": v["n"], "avg_fitness": round(v["sum"] / v["n"], 4)}
+           for k, v in agg.items() if v["n"] >= 3]
+    ops.sort(key=lambda x: -x["avg_fitness"])
+    return ops
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# UI + session + operators
+# ─────────────────────────────────────────────────────────────────────────────
+
+@app.get("/")
+def index():
+    return FileResponse(UI_FILE)
+
+
+@app.get("/api/session")
+def session_status():
+    u = sm.ui_session()
+    return {"ok": u["ok"], "status": sm.status_line(), "state": u["state"],
+            "remaining": u["remaining"], "remaining_human": sm.format_time(u["remaining"])}
+
+
+_OPTIONS_FILE = os.path.join(HERE, "wqb_options.json")
+
+
+@app.get("/api/settings/options")
+def settings_options(refresh: bool = False):
+    """Valid instruments / regions / delays / universes / neutralizations, straight
+    from the platform (ace.get_instrument_type_region_delay), cached to disk so the
+    UI can offer dropdowns instead of free text."""
+    if not refresh and os.path.exists(_OPTIONS_FILE):
+        try:
+            with open(_OPTIONS_FILE) as f:
+                return json.load(f)
+        except Exception:
+            pass
+    s = _require_session()
+    df = ace.get_instrument_type_region_delay(s)
+    records = []
+    for _, r in df.iterrows():
+        records.append({
+            "instrument": str(r["InstrumentType"]),
+            "region": str(r["Region"]),
+            "delay": int(r["Delay"]),
+            "universes": [str(u) for u in (r["Universe"] or [])],
+            "neutralizations": [str(n) for n in (r["Neutralization"] or [])],
+        })
+    data = {"records": records}
+    try:
+        with open(_OPTIONS_FILE, "w") as f:
+            json.dump(data, f, indent=2)
+    except Exception:
+        pass
+    return _json_safe(data)
+
+
+@app.get("/api/operators")
+def operators(alpha_type: str = "REGULAR"):
+    reg = _registry(alpha_type)
+    out = [{"name": n, "min": s.min_args, "max": s.max_args, "params": s.param_names}
+           for n, s in sorted(reg._sigs.items())]
+    return {"count": len(out), "operators": out}
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# datasets + datafields (mirrors the notebook selection flow)
+# ─────────────────────────────────────────────────────────────────────────────
+
+@app.get("/api/datasets")
+def datasets(region="USA", universe="TOP3000", delay: int = 1, instrument_type="EQUITY",
+             theme: bool = False, coverage_min: float = 0.0, value_min: float = 0.0,
+             category: str = ""):
+    s = _require_session()
+    df = ace.get_datasets(s, instrument_type=instrument_type, region=region,
+                          delay=delay, universe=universe, theme=theme)
+    if df.empty:
+        return {"count": 0, "datasets": []}
+    if "coverage" in df.columns and coverage_min > 0:
+        df = df[pd.to_numeric(df["coverage"], errors="coerce").fillna(0) >= coverage_min]
+    if "valueScore" in df.columns and value_min > 0:
+        df = df[pd.to_numeric(df["valueScore"], errors="coerce").fillna(0) >= value_min]
+    if category:
+        cat_col = "category_id" if "category_id" in df.columns else None
+        if cat_col:
+            df = df[df[cat_col].astype(str) == category]
+    if "valueScore" in df.columns:
+        df = df.sort_values("valueScore", ascending=False)
+    cols = [c for c in ["id", "name", "description", "coverage", "valueScore", "alphaCount",
+                        "delay", "category_id", "category_name"] if c in df.columns]
+    return _json_safe({"count": len(df), "datasets": df[cols].to_dict(orient="records")})
+
+
+class Ctx(BaseModel):
+    region: str = "USA"
+    universe: str = "TOP3000"
+    delay: int = 1
+    instrument_type: str = "EQUITY"
+    max_operators: int = 3        # cap on operators per alpha (validation + prompts)
+
+
+class FieldsReq(Ctx):
+    dataset_ids: list[str]
+    limit: int = 1000
+    data_type: str = "ALL"
+    search: str = ""
+
+
+@app.post("/api/datafields")
+def datafields(req: FieldsReq):
+    df = _fetch_fields(req.dataset_ids, req.region, req.universe, req.delay,
+                       req.instrument_type, data_type=req.data_type, search=req.search)
+    if df is None or df.empty:
+        return {"count": 0, "vector": 0, "matrix": 0, "fields": []}
+    cols = [c for c in ["id", "description", "type", "alphaCount", "dateCoverage",
+                        "competition_tier", "coverage_tier", "is_virgin", "dataset_id"]
+            if c in df.columns]
+    n_vec = int((df["type"].astype(str).str.upper() == "VECTOR").sum()) if "type" in df.columns else 0
+    n_mat = int((df["type"].astype(str).str.upper() == "MATRIX").sum()) if "type" in df.columns else 0
+    return _json_safe({"count": len(df), "vector": n_vec, "matrix": n_mat,
+                       "fields": df[cols].head(req.limit).to_dict(orient="records")})
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# templates — VECTOR/MATRIX aware expansion (mirrors strategy_logic)
+# ─────────────────────────────────────────────────────────────────────────────
+
+_SLOT_RE = re.compile(r"\{(field\d*)(?::([A-Za-z]+))?\}")
+
+
+def _expand(template, field_ids, fields_df, vec_ops, params, cap=1000,
+            combo_mode="all", limit=None):
+    """Expand a template's field placeholder(s) over the selected fields.
+
+    - One placeholder `{field}`  -> one field per expansion; VECTOR fields fan out
+      across every vec_* reduction (original behaviour).
+    - Several placeholders `{field}`, `{field2}`, … (multi-field) -> the Cartesian
+      product of the selected fields, one field per slot, bounded by `cap`.
+    - A placeholder may be TYPED: `{field:vector}` / `{field2:matrix}` restricts that
+      slot to fields of that type (falls back to all if none match).
+    """
+    types = {}
+    if fields_df is not None and not fields_df.empty and "type" in fields_df.columns:
+        types = dict(zip(fields_df["id"].astype(str), fields_df["type"].astype(str).str.upper()))
+
+    def variants(fid):   # value(s) a field can take in a slot
+        if types.get(fid, "MATRIX") == "VECTOR":
+            return [f"{op}({fid})" for op in (vec_ops or ["vec_avg"])]
+        return [fid]
+
+    # collect distinct slot names and any type hint (last hint wins)
+    slot_type = {}
+    for name, typ in _SLOT_RE.findall(template):
+        if typ:
+            slot_type[name] = typ.upper()
+        else:
+            slot_type.setdefault(name, None)
+    names = sorted(slot_type)
+
+    def pool(name):
+        wt = slot_type[name]
+        if wt == "VECTOR":
+            p = [f for f in field_ids if types.get(f, "MATRIX") == "VECTOR"]
+        elif wt == "MATRIX":
+            p = [f for f in field_ids if types.get(f, "MATRIX") != "VECTOR"]
+        else:
+            p = list(field_ids)
+        return p or list(field_ids)
+
+    def fill(mapping):
+        out = _SLOT_RE.sub(lambda m: mapping[m.group(1)], template)
+        if params:
+            try:
+                out = out.format(**params)
+            except Exception:
+                pass
+        return out
+
+    if not names:
+        return [fill({})]
+
+    if len(names) == 1:
+        name, exprs = names[0], []
+        for fid in pool(name):
+            for v in variants(fid):
+                exprs.append(fill({name: v}))
+        return exprs
+
+    # ---- multi-field: choose HOW fields are combined + how many to produce ----
+    import random
+    from itertools import product
+    pools = [pool(n) for n in names]
+    eff = max(1, min(int(limit) if limit else cap, cap))  # user cap, bounded by hard cap
+
+    def _distinct(combo):
+        return len(set(combo)) != 1     # drop degenerate all-same combos, e.g. ts_corr(x, x)
+
+    combos = []
+    if combo_mode == "sequential":
+        # adjacent pairing: slot k takes field (i+k), so consecutive fields are
+        # combined — (f0,f1), (f1,f2), … — far fewer than the full product.
+        m = min(len(p) for p in pools)
+        for i in range(m):
+            c = tuple(pools[k][(i + k) % len(pools[k])] for k in range(len(names)))
+            if _distinct(c):
+                combos.append(c)
+            if len(combos) >= eff:
+                break
+    elif combo_mode == "anchor":
+        # first field of slot 1 combined with every field of the other slot(s)
+        anchor = pools[0][0]
+        for tail in product(*pools[1:]) if len(pools) > 1 else [()]:
+            c = (anchor,) + tail
+            if _distinct(c):
+                combos.append(c)
+            if len(combos) >= eff:
+                break
+    elif combo_mode == "unique":
+        # unordered combinations — (a,b) but not also (b,a); far fewer than the product
+        from itertools import combinations
+        for c in combinations(pools[0], len(names)):
+            combos.append(c)     # combinations never repeat a field, so always distinct
+            if len(combos) >= eff:
+                break
+    elif combo_mode == "sample":
+        # random sample of the full product (reservoir over a bounded scan)
+        scanned = 0
+        for c in product(*pools):
+            if not _distinct(c):
+                continue
+            scanned += 1
+            if len(combos) < eff:
+                combos.append(c)
+            else:
+                j = random.randint(0, scanned - 1)
+                if j < eff:
+                    combos[j] = c
+            if scanned >= 20000:
+                break
+    else:  # "all" — every combination, in order, up to the cap
+        for c in product(*pools):
+            if not _distinct(c):
+                continue
+            combos.append(c)
+            if len(combos) >= eff:
+                break
+
+    return [fill({names[i]: variants(c[i])[0] for i in range(len(names))}) for c in combos]
+
+
+class ExpandReq(Ctx):
+    template: str = ""
+    templates: list[str] = []            # one or more templates, each using {field}
+    field_ids: list[str]
+    dataset_ids: list[str] | None = None
+    vec_ops: list[str] = ["vec_avg", "vec_max", "vec_min", "vec_norm"]
+    params: dict = {}
+    alpha_type: str = "REGULAR"
+    multi_field: bool = False            # allow >1 field per template + relaxed validation
+    category: str = ""
+    combo_mode: str = "all"              # all | unique | sample | sequential | anchor (multi-field)
+    max_combos: int = 50                 # cap on alphas produced PER template (multi-field)
+    manual_fields: list[str] = []        # extra field ids typed by the user, added to the pool
+
+
+@app.post("/api/templates/expand")
+def expand_template(req: ExpandReq):
+    tmpls = [t for t in (req.templates or ([req.template] if req.template else [])) if t.strip()]
+    if not tmpls:
+        return JSONResponse(status_code=400, content={"error": "no templates provided"})
+    fdf = _select_fields(req, req.dataset_ids, req.field_ids)
+    limit = max(1, min(int(req.max_combos or 50), 1000))
+    # Pool the combinations draw from = selected fields + any manual field ids the
+    # user typed (so multi-field alphas aren't limited to the selected datasets).
+    pool_fields = list(dict.fromkeys((req.field_ids or [])
+                                     + [f.strip() for f in (req.manual_fields or []) if f.strip()]))
+    exprs, seen, expr_template = [], set(), {}
+    try:
+        for t in tmpls:
+            for e in _expand(t, pool_fields, fdf, req.vec_ops, req.params,
+                             combo_mode=req.combo_mode, limit=limit):
+                if e not in seen:      # dedup across all templates, preserve order
+                    seen.add(e)
+                    exprs.append(e)
+                    expr_template[e] = t
+    except Exception as e:  # noqa: BLE001
+        return JSONResponse(status_code=400, content={"error": f"template slot error: {e}"})
+    # Multi-field templates use relaxed validation: multiple datafields allowed, no
+    # operator cap, and ANY field id accepted (so users can type their own field
+    # directly in the template, not only pick from the selected datasets). Operators
+    # are still validated. Single-field templates keep the strict checks.
+    val = _validator(req.alpha_type, (None if req.multi_field else fdf), req.max_operators,
+                     require_single_field=not req.multi_field)
+    results = [{"expr": e, "ok": (r := val.validate(e)).ok, "issues": [i.code for i in r.issues]}
+               for e in exprs]
+    # Remember which template produced each VALID expansion (best-templates win-rate).
+    by_tmpl = defaultdict(list)
+    for r in results:
+        if r["ok"]:
+            by_tmpl[expr_template.get(r["expr"], "")].append(r["expr"])
+    for t, es in by_tmpl.items():
+        if t:
+            try:
+                store.record_source("template", t, req.category, es)
+            except Exception:
+                pass
+    return {"expressions": exprs, "report": val.report(exprs), "results": results,
+            "templates": len(tmpls), "multi_field": req.multi_field}
+
+
+def _load_templates():
+    try:
+        with open(TEMPLATES_FILE) as f:
+            return json.load(f)
+    except Exception:
+        return []
+
+
+class Template(BaseModel):
+    name: str
+    template: str
+
+
+@app.get("/api/templates")
+def list_templates():
+    return {"templates": _load_templates()}
+
+
+@app.post("/api/templates")
+def add_template(t: Template):
+    items = [x for x in _load_templates() if x.get("name") != t.name] + [t.dict()]
+    with open(TEMPLATES_FILE, "w") as f:
+        json.dump(items, f, indent=2)
+    return {"ok": True, "templates": items}
+
+
+class SuggestReq(Ctx):
+    dataset_ids: list[str] | None = None
+    field_ids: list[str] | None = None
+    category: str = ""
+    dataset_names: list[str] = []
+    n: int = 6
+    multi_field: bool = False            # allow templates that combine multiple fields
+    alpha_type: str = "REGULAR"
+
+
+def _suggest_templates_prompt(req, fields_df):
+    import wqb_llm
+    ops = _operators_df()
+    ops = ops[ops["scope"] == req.alpha_type] if (
+        "scope" in ops.columns and (ops["scope"] == req.alpha_type).any()) else ops
+    op_summary = wqb_llm._build_operator_summary(ops)
+    fs = (wqb_llm._build_field_summary(fields_df, max_fields=min(30, len(fields_df)))
+          if fields_df is not None and not fields_df.empty else "(no fields)")
+    names = ", ".join(req.dataset_names) if req.dataset_names else ", ".join(req.dataset_ids or [])
+    cat = f"Data category: {req.category}.\n" if req.category else ""
+    if getattr(req, "multi_field", False):
+        slot_rule = ("Each template uses the placeholder {field} and MAY ALSO use a second one, {field2}, when "
+                     "combining two datafields makes economic sense (e.g. correlation, ratio, spread, "
+                     "conditioning) — subtract({field}, {field2}), ts_corr({field}, {field2}, 60). Use {field} "
+                     "alone for single-field ideas. The system fills them from the selected fields.\n")
+        ops_rule = "keep templates focused (roughly 1-4 operators)"
+    else:
+        slot_rule = "Each template MUST contain the literal placeholder {field} exactly once where a datafield goes.\n"
+        ops_rule = f"use AT MOST {_clamp_max_ops(req.max_operators)} operators per template"
+    return (
+        "You are designing reusable WorldQuant FastExpr alpha TEMPLATES for the WorldQuant BRAIN platform.\n"
+        f"Market context: region {req.region}, universe {req.universe}, delay {req.delay}, {req.instrument_type}.\n"
+        f"{cat}Datasets: {names}.\n\n"
+        f"Propose {req.n} alpha TEMPLATES suited to this data category and region.\n"
+        + slot_rule +
+        "DIVERSITY IS THE GOAL: every template must express a DIFFERENT economic ideology (momentum, "
+        "mean-reversion, volatility, liquidity, seasonality, cross-sectional ranking, sector-relative value…) "
+        "and use a DIFFERENT operator family. Span ALL families across the set — time-series (ts_*), "
+        "cross-sectional (rank, zscore, scale, normalize, winsorize), group-relative (group_*), vector "
+        "(vec_*), and arithmetic/conditional (if_else, signed_power…). NO two templates may repeat the same "
+        "core operator or structure.\n"
+        "Rules: use ONLY the operators below; window/lookback/days AND groups are POSITIONAL — e.g.\n"
+        "group_zscore({field}, industry), ts_rank({field}, 20); a group is ALWAYS a group identifier "
+        "(industry, subindustry, sector, market, exchange, currency), NEVER a number like 0; any other "
+        "attribute is keyword=value ONLY if\n"
+        f"the operator's signature defines it; {ops_rule}.\n\n"
+        f"=== AVAILABLE OPERATORS ===\n{op_summary}\n\n=== DATAFIELDS (type-tagged, for context) ===\n{fs}\n\n"
+        "Return ONLY a JSON array of template strings, each containing {field} (and optionally {field2})."
+    )
+
+
+@app.post("/api/templates/suggest")
+def suggest_templates(req: SuggestReq):
+    def task(progress, should_cancel):
+        import llm_providers as L
+        chain = L.default_chain(keymgr.get_preferred())
+        if not chain:
+            raise RuntimeError("No LLM providers available. Set an API key in Settings.")
+        fdf = _select_fields(req, req.dataset_ids, req.field_ids) if req.dataset_ids else None
+        progress(message="reading data context and suggesting templates…")
+        meta = _suggest_templates_prompt(req, fdf)
+        res = L.MultiLLM(chain).generate_list(meta, n=req.n)
+        tmpls = [t for t in res.expressions if "{field}" in t]
+        return {"templates": tmpls[:max(1, req.n * 2)], "provider": res.provider, "model": res.model}
+
+    return {"job_id": jobs.submit("suggest", task)}
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# validate + generate
+# ─────────────────────────────────────────────────────────────────────────────
+
+class ValidateReq(Ctx):
+    expressions: list[str]
+    alpha_type: str = "REGULAR"
+    dataset_ids: list[str] | None = None
+    field_ids: list[str] | None = None
+
+
+@app.post("/api/validate")
+def validate(req: ValidateReq):
+    fdf = _select_fields(req, req.dataset_ids, req.field_ids) if req.dataset_ids else None
+    val = _validator(req.alpha_type, fdf, req.max_operators)
+    results = [{"expr": e, "ok": (r := val.validate(e)).ok,
+                "issues": [{"code": i.code, "message": i.message} for i in r.issues]}
+               for e in req.expressions]
+    return {"report": val.report(req.expressions), "results": results}
+
+
+def _rich_field_summary(df, max_fields=80):
+    """Type-tagged field list enriched with description and crowding, so the model
+    can judge each field's economic role (signal / normalizer / conditioner)."""
+    if df is None or getattr(df, "empty", True):
+        return "(no specific datafields provided)"
+    desc_col = next((c for c in ["description", "desc", "name"] if c in df.columns), None)
+    lines = []
+    for _, r in df.head(max_fields).iterrows():
+        fid = r["id"]
+        ftype = str(r.get("type", "MATRIX")).upper()
+        desc = (str(r[desc_col])[:70] if desc_col and pd.notna(r.get(desc_col)) else "")
+        extra = []
+        if "alphaCount" in df.columns and pd.notna(r.get("alphaCount")):
+            n = int(r["alphaCount"])
+            extra.append("crowded" if n > 500 else ("uncrowded" if n < 50 else f"{n} alphas"))
+        if "is_virgin" in df.columns and bool(r.get("is_virgin")):
+            extra.append("virgin")
+        tag = "[VECTOR]" if ftype == "VECTOR" else "[MATRIX]"
+        suffix = (" — " + ", ".join(extra)) if extra else ""
+        lines.append(f"  {tag} {fid}: {desc}{suffix}" if desc else f"  {tag} {fid}{suffix}")
+    return "\n".join(lines)
+
+
+def _generation_prompt(req, fields_df, ref_expr=""):
+    import wqb_llm
+    ops = _operators_df()
+    ops = ops[ops["scope"] == req.alpha_type] if (
+        "scope" in ops.columns and (ops["scope"] == req.alpha_type).any()) else ops
+    op_summary = wqb_llm._build_operator_summary(ops)
+    field_summary = _rich_field_summary(fields_df)
+
+    head = ""
+    if req.n_expressions:
+        head += (f"Generate EXACTLY {req.n_expressions} distinct alpha expressions. This number is FIXED — "
+                 "if the task description below mentions any other quantity, IGNORE it and produce exactly "
+                 f"{req.n_expressions}.\n")
+    if req.category:
+        head += f"You are researching the '{req.category}' data category.\n"
+    if req.dataset_names:
+        head += f"Using dataset(s): {', '.join(req.dataset_names)}.\n"
+
+    ref_block = ""
+    if ref_expr:
+        ref_block = ("\n=== REFERENCE ALPHA (derive NEW, diverse variations — DO NOT copy it) ===\n"
+                     f"{ref_expr}\n"
+                     "Preserve the underlying economic idea but explore genuinely different operators and\n"
+                     "structures; do not simply change a window length.\n")
+
+    insights_txt = ""
+    if req.use_insights:
+        ins = _insights(req.region)
+        if ins:
+            best = ", ".join(f"{o['operator']} ({o['avg_fitness']})" for o in ins[:8])
+            worst = ", ".join(o["operator"] for o in ins[-6:] if o["avg_fitness"] <= 0)
+            insights_txt = (f"\n=== FEEDBACK (historical |fitness| for {req.region}) ===\n"
+                            f"PREFER these operators — they have produced the best alphas on this data: {best}.\n"
+                            + (f"Use these sparingly (historically weak): {worst}.\n" if worst else "")
+                            + "Bias your choices toward the preferred operators while still diversifying.\n")
+    rules = (
+        "=== RULES (follow EXACTLY — invalid expressions are discarded) ===\n"
+        + (f"- Output EXACTLY {req.n_expressions} expressions.\n" if req.n_expressions else "")
+        + "- FIELD ROLES: first read each field's description/type above and classify its economic role —\n"
+        "  SIGNAL (the predictive quantity), NORMALIZER (deflates/scales it, e.g. cap, volume, assets), or\n"
+        "  CONDITIONER (a regime/gate, e.g. volatility, liquidity). Compose each alpha so the roles fit:\n"
+        "  a signal, optionally normalized by a transform of the SAME field, optionally gated by a condition.\n"
+        "- EXACTLY ONE raw datafield per expression — this is MANDATORY. NEVER combine two different\n"
+        "  datafields in one expression (multi-field expressions are rejected).\n"
+        "- Operators that take two or more inputs must use the SAME datafield with DIFFERENT transformations\n"
+        "  for the other inputs — e.g. subtract(ts_mean(x, 5), ts_mean(x, 60)), divide(x, ts_mean(x, 20)),\n"
+        "  ts_corr(x, ts_delay(x, 5), 60) — never subtract(x, y) with two raw fields x and y.\n"
+        "- Use each operator STRICTLY according to its signature shown above (correct number of arguments).\n"
+        "- Do NOT attach a keyword attribute to an operator that does not define it. Attributes like\n"
+        "  hump, k, std, constant, dense, factor belong ONLY to the specific operators whose signature\n"
+        "  lists them — e.g. `hump=` is valid on hump(x, hump=...) but INVALID on ts_rank or ts_delta.\n"
+        "- Window / lookback / days are POSITIONAL bare integers: ts_rank(x, 20), never ts_rank(x, d=20).\n"
+        "- Groups are POSITIONAL too: group_zscore(x, industry), NEVER group_zscore(x, group=industry).\n"
+        "- A group argument MUST be one of the valid group identifiers below — NEVER a number. "
+        "group_zscore(x, 0), group_rank(x, 1) etc. are INVALID and will be discarded.\n"
+        "- Any attribute an operator DOES define is passed as keyword=value (e.g. dense=false, std=4);\n"
+        "  include every REQUIRED attribute for that operator.\n"
+        "- VECTOR fields MUST be reduced with a vec_* operator before any other operator.\n"
+        "- NEVER use vec_* on MATRIX fields.\n"
+        "- Valid groups: industry, subindustry, sector, market, exchange, currency. Use only operators listed above.\n"
+        f"- Use AT MOST {_clamp_max_ops(req.max_operators)} operators per expression "
+        "(expressions with more are discarded). Keep them simple.\n"
+        "- DIVERSIFY — this is critical. Every expression must express a DIFFERENT economic idea AND use a\n"
+        "  DIFFERENT operator family. Draw across ALL families: time-series (ts_*), cross-sectional\n"
+        "  (rank, zscore, scale, normalize, winsorize), group-relative (group_*), vector (vec_*), and\n"
+        "  arithmetic/conditional (if_else, signed_power, ...). NO two expressions may repeat the same core\n"
+        "  operator or the same structure. Span ideologies: momentum, mean-reversion, volatility, liquidity,\n"
+        "  seasonality, cross-sectional ranking, sector-relative value. Repetitive/near-duplicate alphas are rejected.\n"
+        "Return ONLY a JSON array of expression strings."
+    )
+    return (f"{head}{ref_block}\n{req.prompt}\n\n=== AVAILABLE OPERATORS ===\n{op_summary}\n\n"
+            f"=== DATAFIELDS (type-tagged) ===\n{field_summary}\n\n{rules}{insights_txt}")
+
+
+class GenerateReq(Ctx):
+    prompt: str
+    alpha_type: str = "REGULAR"
+    dataset_ids: list[str] | None = None
+    field_ids: list[str] | None = None
+    repair_rounds: int = 2
+    use_insights: bool = True
+    n_expressions: int = 20
+    category: str = ""
+    dataset_names: list[str] = []
+    reference_alpha_id: str = ""
+
+
+@app.post("/api/generate")
+def generate(req: GenerateReq):
+    def task(progress, should_cancel):
+        import llm_providers as L
+        chain = L.default_chain(keymgr.get_preferred())
+        if not chain:
+            raise RuntimeError("No LLM providers available. Set an API key in Settings "
+                               "(Claude / Gemini / OpenAI / DeepSeek / Groq / Hugging Face).")
+        progress(message=f"providers: {', '.join(p.name for p in chain)}")
+        fdf = _select_fields(req, req.dataset_ids, req.field_ids) if req.dataset_ids else None
+        val = _validator(req.alpha_type, fdf, req.max_operators)
+        ref_expr = ""
+        if req.reference_alpha_id:
+            import wqb_llm
+            progress(message=f"fetching reference alpha {req.reference_alpha_id}…")
+            ref_expr = wqb_llm.fetch_alpha_expression(_require_session(), req.reference_alpha_id) or ""
+        full_prompt = _generation_prompt(req, fdf, ref_expr)
+        multi = L.MultiLLM(chain)
+        progress(message="generating…")
+        out = L.generate_valid(multi, val, full_prompt, repair_rounds=req.repair_rounds)
+        # Remember the prompt → its valid expressions, so promising results later
+        # credit this prompt (hypothesis library win-rate).
+        if req.prompt and out.get("valid"):
+            try:
+                store.record_source("prompt", req.prompt.strip(), req.category, out["valid"])
+            except Exception:
+                pass
+        return out
+
+    return {"job_id": jobs.submit("generate", task)}
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# simulate (validate -> dedup -> run -> tag winners)
+# ─────────────────────────────────────────────────────────────────────────────
+
+class SimulateReq(Ctx):
+    expressions: list[str]
+    alpha_type: str = "REGULAR"
+    universes: list[str] = ["TOP3000"]
+    neutralizations: list[str] = ["INDUSTRY"]
+    decay: int = 4
+    truncation: float = 0.08
+    pasteurization: str = "ON"
+    unit_handling: str = "VERIFY"
+    nan_handling: str = "OFF"
+    max_trade: str = "OFF"
+    test_period: str = "P0Y"
+    visualization: bool = False
+    lookback: int = 20                 # PYTHON alphas only
+    concurrency: int = 3               # limit_of_concurrent_simulations (1-8)
+    limit_of_multi: int = 10           # limit_of_multi_simulations (2-10)
+    tag_winners_above: float = 1.0
+    range_start: int = 0               # simulate only configs[range_start:range_end]
+    range_end: int | None = None       # (lets you run e.g. the 100th–200th, then resume)
+    # Only PROMISING alphas are saved/shown: |sharpe| and |fitness| above these
+    # (magnitudes — a negative alpha is just the negated positive one).
+    min_sharpe: float = 1.0
+    min_abs_fitness: float = 0.6
+    # simulation_config toggles (passed to get_specified_alpha_stats)
+    get_pnl: bool = False
+    get_stats: bool = False
+    check_self_corr: bool = False
+    check_prod_corr: bool = False
+    check_submission: bool = False
+    dataset_ids: list[str] | None = None
+    field_ids: list[str] | None = None
+
+
+@app.post("/api/simulate")
+def simulate(req: SimulateReq):
+    def task(progress, should_cancel):
+        from functools import partial
+        from multiprocessing.pool import ThreadPool
+
+        s = _require_session()
+        fdf = _select_fields(req, req.dataset_ids, req.field_ids) if req.dataset_ids else None
+        val = _validator(req.alpha_type, fdf, req.max_operators)
+        valid, rejected = val.partition(req.expressions)
+        progress(message=f"{len(valid)} valid · {len(rejected)} rejected by validator")
+        progress(log=f"validated {len(req.expressions)} expressions → {len(valid)} valid, {len(rejected)} rejected")
+        for e, issues in rejected[:20]:
+            progress(log=f"  rejected: {e[:80]} [{', '.join(i.code for i in issues)}]")
+
+        alpha_list = [
+            ace.generate_alpha(
+                expr, alpha_type=req.alpha_type, region=req.region, universe=u, delay=req.delay,
+                decay=req.decay, neutralization=n, truncation=req.truncation,
+                pasteurization=req.pasteurization, test_period=req.test_period,
+                unit_handling=req.unit_handling, nan_handling=req.nan_handling,
+                max_trade=req.max_trade, visualization=req.visualization,
+                lookback=(req.lookback if req.alpha_type == "PYTHON" else None),
+            )
+            for expr in valid for u in req.universes for n in req.neutralizations
+        ]
+        total_configs = len(alpha_list)
+        # Optional range: simulate only a slice of the config list, so a large run
+        # can be done in chunks (e.g. 100th–200th now, resume from 200 later).
+        if req.range_start or req.range_end is not None:
+            alpha_list = alpha_list[req.range_start:req.range_end]
+            hi = req.range_end if req.range_end is not None else total_configs
+            progress(message=f"range {req.range_start}–{hi} of {total_configs} configs "
+                             f"({len(alpha_list)} selected)")
+        fresh = store.filter_new(alpha_list)
+        if not fresh:
+            return {"validated": len(valid), "rejected": len(rejected), "configs": len(alpha_list),
+                    "simulated": 0, "winners": 0, "concurrency": req.concurrency,
+                    "in_flight": 0, "results": []}
+
+        conc = max(1, min(8, req.concurrency))
+        multi = max(2, min(10, req.limit_of_multi))
+        batches = [fresh[i:i + multi] for i in range(0, len(fresh), multi)]
+        in_flight = conc * multi
+        progress(total=len(fresh),
+                 message=f"{len(fresh)} alphas · {len(batches)} batches ×{multi} · "
+                         f"concurrency {conc} (≈{in_flight} in flight)")
+        progress(log=f"{len(alpha_list)} configs, {len(fresh)} fresh (rest deduped) → "
+                     f"{len(batches)} batches ×{multi}, concurrency {conc}, region {req.region}")
+
+        # Mirror simulate_alpha_list_multi but stream progress per completed batch,
+        # so the UI/header shows how many alphas have finished while it runs — and
+        # so the Stop button can terminate it promptly.
+        import multiprocessing
+        flat, done, cancelled, errors, nbatch = [], 0, False, [], 0
+        with ThreadPool(conc) as pool:
+            it = pool.imap_unordered(partial(ace.simulate_multi_alpha, s), batches)
+            while True:
+                if should_cancel():
+                    cancelled = True
+                    progress(log="STOP requested — terminating remaining batches")
+                    pool.terminate()
+                    break
+                try:
+                    res = it.next(timeout=1)
+                except StopIteration:
+                    break
+                except multiprocessing.TimeoutError:
+                    continue
+                except Exception as e:  # noqa: BLE001 — one batch failed; keep the rest going
+                    msg = str(e).strip().splitlines()[0][:180] if str(e).strip() else type(e).__name__
+                    if msg not in errors:
+                        errors.append(msg)
+                    progress(message=f"a batch failed ({len(errors)} error type(s)); continuing…",
+                             log=f"BATCH ERROR: {msg}")
+                    continue
+                nbatch += 1
+                progress(log=f"batch {nbatch}/{len(batches)} ok · +{len(res)} alphas ({done + len(res)}/{len(fresh)})")
+                flat.extend(res)
+                done += len(res)
+                progress(done=done)
+
+        # Whether we finished normally OR the user hit Stop, every alpha already
+        # submitted to the platform (in `flat`) has a real alpha_id — we ALWAYS
+        # fetch its stats and persist the result, so nothing simulated is lost and
+        # it shows up in the Results tab.
+        sim_cfg = {
+            "get_pnl": req.get_pnl, "get_stats": req.get_stats,
+            "check_submission": req.check_submission,
+            "check_self_corr": req.check_self_corr, "check_prod_corr": req.check_prod_corr,
+        }
+
+        def _base(**extra):
+            out = {"validated": len(valid), "rejected": len(rejected), "configs": len(alpha_list),
+                   "simulated": len(flat), "concurrency": conc, "in_flight": in_flight,
+                   "cancelled": cancelled, "errors": errors[:20]}
+            out.update(extra)
+            return out
+
+        if not flat:
+            return _json_safe(_base(winners=0, results=[]))
+
+        progress(message=(f"stopped — retrieving results for the {len(flat)} alpha(s) already simulated…"
+                          if cancelled else
+                          f"simulations complete ({len(flat)}); fetching stats…"),
+                 log=f"{'stopped — ' if cancelled else ''}fetching stats for {len(flat)} simulated alpha(s)")
+
+        def fetch_stats(x):
+            # Never let one alpha's stats error abort the whole batch — return a
+            # null-stats row so results for every successful alpha still come back.
+            try:
+                return ace.get_specified_alpha_stats(s, x["alpha_id"], x["simulate_data"], **sim_cfg)
+            except Exception:
+                return {"alpha_id": x.get("alpha_id"), "simulate_data": x.get("simulate_data"),
+                        "is_stats": None, "pnl": None, "stats": None, "is_tests": None,
+                        "train": None, "test": None}
+
+        # NOTE: no should_cancel() abort here — once alphas are submitted we want
+        # their results regardless of the Stop click.
+        stats_list, done_stats = [], 0
+        with ThreadPool(3) as pool:
+            it = pool.imap(fetch_stats, flat)
+            while done_stats < len(flat):
+                try:
+                    stats_list.append(it.next(timeout=30))
+                    done_stats += 1
+                    if done_stats % 5 == 0 or done_stats == len(flat):
+                        progress(message=f"fetching stats {done_stats}/{len(flat)}…")
+                except multiprocessing.TimeoutError:
+                    break
+        result = ace._delete_duplicates_from_result(stats_list)
+        progress(message="done — building results")
+
+        def _num(v):
+            return None if (isinstance(v, float) and (math.isnan(v) or math.isinf(v))) else v
+
+        rows, winners, kept = [], 0, 0
+        for r in result:
+            aid = r.get("alpha_id")
+            cfg = r.get("simulate_data", {}) or {}
+            fitness = sharpe = None
+            stats = r.get("is_stats")
+            row = {"alpha_id": aid, "expr": cfg.get("regular")}
+
+            if isinstance(stats, pd.DataFrame) and not stats.empty:
+                d = stats.iloc[0].to_dict()
+                fitness = _num(d.get("fitness"))
+                sharpe = _num(d.get("sharpe"))
+                for k in ("fitness", "sharpe", "turnover", "returns"):
+                    if k in d:
+                        row[k] = _num(d[k])
+
+            # Promising = strong on magnitude (a negative alpha is just the negated
+            # positive one). Only these are saved and returned — weak alphas are dropped.
+            promising = (fitness is not None and sharpe is not None
+                         and abs(fitness) >= req.min_abs_fitness
+                         and abs(sharpe) >= req.min_sharpe)
+            if not promising:
+                continue
+
+            expr = cfg.get("regular")
+            store.save_result(aid, cfg, passed=True, fitness=fitness,
+                              n_ops=len(_operators_in(expr or "")), region=req.region)
+            store.credit_promising(expr)   # bump the template/prompt that produced it
+            kept += 1
+            if aid and abs(fitness) >= req.tag_winners_above:
+                try:
+                    ace.set_alpha_properties(s, aid, color="GREEN", tags=["ace_winner"])
+                    winners += 1
+                except Exception:
+                    pass
+            rows.append(row)
+
+        # Best first, by |fitness|.
+        rows.sort(key=lambda x: -abs(x.get("fitness") or 0))
+        progress(log=f"finished: {len(flat)} simulated · {kept} promising (|Sharpe|≥{req.min_sharpe}, "
+                     f"|fitness|≥{req.min_abs_fitness}) · {winners} tagged · {len(errors)} error type(s)")
+        return _json_safe(_base(winners=winners, kept=kept, results=rows))
+
+    return {"job_id": jobs.submit("simulate", task)}
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# config sweep — try one expression across a small grid of decay/neut/truncation
+# ─────────────────────────────────────────────────────────────────────────────
+
+class SweepReq(Ctx):
+    expression: str
+    alpha_type: str = "REGULAR"
+    decays: list[int] = [0, 2, 4, 8]
+    neutralizations: list[str] = ["INDUSTRY", "SUBINDUSTRY", "MARKET"]
+    truncations: list[float] = [0.02, 0.08]
+    pasteurization: str = "ON"
+    unit_handling: str = "VERIFY"
+    nan_handling: str = "OFF"
+    max_trade: str = "OFF"
+    test_period: str = "P0Y"
+    concurrency: int = 4
+    limit_of_multi: int = 8
+
+
+@app.post("/api/sweep")
+def sweep(req: SweepReq):
+    def task(progress, should_cancel):
+        from functools import partial
+        from multiprocessing.pool import ThreadPool
+        import multiprocessing
+        s = _require_session()
+        combos = [(d, n, t) for d in req.decays for n in req.neutralizations for t in req.truncations]
+        alpha_list = [
+            ace.generate_alpha(
+                req.expression, alpha_type=req.alpha_type, region=req.region, universe=req.universe,
+                delay=req.delay, decay=d, neutralization=n, truncation=t,
+                pasteurization=req.pasteurization, test_period=req.test_period,
+                unit_handling=req.unit_handling, nan_handling=req.nan_handling, max_trade=req.max_trade,
+            )
+            for (d, n, t) in combos
+        ]
+        conc = max(1, min(8, req.concurrency))
+        multi = max(2, min(10, req.limit_of_multi))
+        batches = [alpha_list[i:i + multi] for i in range(0, len(alpha_list), multi)]
+        progress(total=len(alpha_list), message=f"sweeping {len(alpha_list)} configs…")
+        flat, done = [], 0
+        with ThreadPool(conc) as pool:
+            it = pool.imap_unordered(partial(ace.simulate_multi_alpha, s), batches)
+            while True:
+                if should_cancel():
+                    pool.terminate()
+                    break
+                try:
+                    res = it.next(timeout=1)
+                except StopIteration:
+                    break
+                except multiprocessing.TimeoutError:
+                    continue
+                except Exception:  # noqa: BLE001
+                    continue
+                flat.extend(res)
+                done += len(res)
+                progress(done=done)
+
+        def fetch_stats(x):
+            try:
+                return ace.get_specified_alpha_stats(s, x["alpha_id"], x["simulate_data"])
+            except Exception:
+                return {"alpha_id": x.get("alpha_id"), "simulate_data": x.get("simulate_data"), "is_stats": None}
+
+        progress(message="fetching stats…")
+        stats_list = []
+        with ThreadPool(3) as pool:
+            for r in pool.imap(fetch_stats, flat):
+                stats_list.append(r)
+        result = ace._delete_duplicates_from_result(stats_list)
+
+        def _num(v):
+            return None if (isinstance(v, float) and (math.isnan(v) or math.isinf(v))) else v
+
+        rows = []
+        for r in result:
+            cfg = r.get("simulate_data", {}) or {}
+            settings = cfg.get("settings", {}) if isinstance(cfg.get("settings"), dict) else {}
+            st = r.get("is_stats")
+            fit = sh = None
+            if isinstance(st, pd.DataFrame) and not st.empty:
+                d = st.iloc[0].to_dict()
+                fit, sh = _num(d.get("fitness")), _num(d.get("sharpe"))
+            rows.append({"alpha_id": r.get("alpha_id"), "decay": settings.get("decay"),
+                         "neutralization": settings.get("neutralization"),
+                         "truncation": settings.get("truncation"),
+                         "fitness": fit, "sharpe": sh})
+        rows.sort(key=lambda x: -(abs(x["fitness"]) if isinstance(x["fitness"], (int, float)) else 0))
+        return _json_safe({"expression": req.expression, "count": len(rows),
+                           "best": rows[0] if rows else None, "results": rows})
+
+    return {"job_id": jobs.submit("sweep", task)}
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# jobs, results, insights (Phase 4)
+# ─────────────────────────────────────────────────────────────────────────────
+
+@app.get("/api/jobs/{jid}")
+def job_status(jid: str):
+    j = jobs.get(jid)
+    if not j:
+        raise HTTPException(404, "no such job")
+    return j
+
+
+@app.get("/api/jobs")
+def job_list():
+    return {"jobs": jobs.list()}
+
+
+@app.post("/api/jobs/{jid}/cancel")
+def job_cancel(jid: str):
+    return {"cancelled": jobs.cancel(jid)}
+
+
+@app.get("/api/store")
+def store_stats():
+    return store.stats()
+
+
+@app.get("/api/results")
+def results(limit: int = 50):
+    return _json_safe({"top": store.top_results(limit), "stats": store.stats()})
+
+
+@app.get("/api/insights")
+def insights(region: str | None = None):
+    ops = _insights(region)
+    return _json_safe({"operators": ops, "best": ops[:8],
+                       "worst": [o for o in ops[-8:] if o["avg_fitness"] <= 0],
+                       "complexity": store.complexity_stats()})
+
+
+@app.get("/api/sources/best")
+def best_sources(kind: str = "template", category: str | None = None, limit: int = 10):
+    """Top templates or prompts by how many promising alphas they produced."""
+    if kind not in ("template", "prompt"):
+        raise HTTPException(400, "kind must be 'template' or 'prompt'")
+    return _json_safe({"kind": kind, "sources": store.best_sources(kind, category or None, limit)})
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# API keys + providers
+# ─────────────────────────────────────────────────────────────────────────────
+
+class KeysReq(BaseModel):
+    updates: dict
+
+
+@app.get("/api/keys")
+def get_keys():
+    return {"status": keymgr.status()}
+
+
+@app.post("/api/keys")
+def post_keys(req: KeysReq):
+    return {"status": keymgr.set_keys(req.updates)}
+
+
+@app.get("/api/providers")
+def providers():
+    import llm_providers as L
+    preferred = keymgr.get_preferred()
+    chain = L.default_chain(preferred)
+    return {"available": [p.name for p in chain], "preferred": preferred}
+
+
+class PreferReq(BaseModel):
+    preferred: str = ""
+
+
+@app.post("/api/providers")
+def set_provider(req: PreferReq):
+    keymgr.set_preferred(req.preferred)
+    import llm_providers as L
+    return {"available": [p.name for p in L.default_chain(req.preferred)],
+            "preferred": keymgr.get_preferred()}
+
+
+@app.get("/api/providers/{provider}/models")
+def provider_models(provider: str):
+    """Model IDs the user's key can actually use for a provider (live), plus the
+    active one. Falls back to a known list when no key or the live query fails."""
+    import llm_providers as L
+    if provider not in L.PROVIDER_KEY_ENV:
+        raise HTTPException(404, f"unknown provider {provider!r}")
+    return {"provider": provider,
+            "models": L.list_models(provider),
+            "current": L.provider_model(provider),
+            "default": L.provider_default(provider)}
+
+
+class ModelReq(BaseModel):
+    model: str = ""
+
+
+@app.post("/api/providers/{provider}/model")
+def set_provider_model(provider: str, req: ModelReq):
+    import llm_providers as L
+    if provider not in L.PROVIDER_KEY_ENV:
+        raise HTTPException(404, f"unknown provider {provider!r}")
+    keymgr.set_provider_model(provider, req.model)
+    return {"provider": provider, "current": L.provider_model(provider)}
+
+
+class ResetReq(BaseModel):
+    seen: bool = True
+    results: bool = True
+
+
+@app.post("/api/store/reset")
+def store_reset(req: ResetReq):
+    return store.reset(seen=req.seen, results=req.results)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Web login (biometrics) — begin/complete
+# ─────────────────────────────────────────────────────────────────────────────
+
+class LoginReq(BaseModel):
+    email: str | None = None
+    password: str | None = None
+
+
+@app.post("/api/login/begin")
+def login_begin(req: LoginReq):
+    return sm.begin_login(req.email, req.password)
+
+
+@app.post("/api/login/complete")
+def login_complete():
+    return sm.complete_login()
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Auto-write a generation prompt from the selected datasets' descriptions
+# ─────────────────────────────────────────────────────────────────────────────
+
+class AutoPromptReq(Ctx):
+    dataset_ids: list[str] | None = None
+    field_ids: list[str] | None = None
+    alpha_type: str = "REGULAR"
+    goal: str = ""
+    dataset_names: list[str] = []
+    category: str = ""
+    reference_alpha_id: str = ""         # if set, fold its idea in as an extra hypothesis
+
+
+def _universes_for(instrument, region, delay):
+    """Universes available for a context, read from the cached platform options."""
+    try:
+        with open(_OPTIONS_FILE) as f:
+            recs = json.load(f).get("records", [])
+    except Exception:
+        return []
+    exact = [r for r in recs if r.get("instrument") == instrument and r.get("region") == region
+             and str(r.get("delay")) == str(delay)]
+    if not exact:
+        exact = [r for r in recs if r.get("instrument") == instrument and r.get("region") == region]
+    out = []
+    for r in exact:
+        for u in (r.get("universes") or []):
+            if u not in out:
+                out.append(u)
+    return out
+
+
+def _autoprompt_meta(req, fields_df, universes=None, ref_expr="", best_prompt=""):
+    have_df = fields_df is not None and not fields_df.empty
+    fs = _rich_field_summary(fields_df) if have_df else "(no fields selected)"
+    # Prefer human dataset names: those passed from the UI, else the DataFrame's
+    # 'dataset_name' column, else fall back to ids.
+    names = list(req.dataset_names or [])
+    if not names and have_df and "dataset_name" in fields_df.columns:
+        names = sorted(set(fields_df["dataset_name"].dropna().astype(str)))
+    ds = ", ".join(names) if names else ", ".join(req.dataset_ids or [])
+
+    # Richer context: market, category, and the field mix (VECTOR/MATRIX, virgin).
+    mix = ""
+    if have_df and "type" in fields_df.columns:
+        t = fields_df["type"].astype(str).str.upper()
+        mix = f"Field mix: {int((t == 'VECTOR').sum())} VECTOR, {int((t == 'MATRIX').sum())} MATRIX. "
+    if have_df and "is_virgin" in fields_df.columns:
+        mix += f"{int(fields_df['is_virgin'].fillna(False).astype(bool).sum())} virgin (uncrowded) fields. "
+    context = (f"Market context: region {req.region}, universe {req.universe}, delay {req.delay}, "
+               f"{req.instrument_type}. "
+               + (f"Data category: {req.category}. " if req.category else "")
+               + mix)
+    goal_line = f"Research goal from the user: {req.goal}\n\n" if req.goal else ""
+    best_block = ""
+    if best_prompt:
+        best_block = ("\n=== BEST PAST PROMPT FOR THIS CATEGORY (it produced promising alphas) ===\n"
+                      f"{best_prompt[:1200]}\n"
+                      "Learn from what worked here, but write a FRESH, improved prompt for the current fields — "
+                      "do not copy it verbatim.\n")
+    # A reference alpha's idea, folded in as an extra hypothesis to explore.
+    ref_block = ""
+    ref_instr = ""
+    if ref_expr:
+        ref_block = ("\n=== REFERENCE ALPHA (existing alpha the user liked) ===\n"
+                     f"{ref_expr}\n")
+        ref_instr = ("Additionally, infer the ECONOMIC HYPOTHESIS behind the reference alpha above (what "
+                     "market inefficiency it exploits) and include that as ONE extra hypothesis, instructing "
+                     "the generator to explore genuinely different expressions of that same idea (different "
+                     "operators/horizons, not a copy). ")
+    # Let the model choose the universe that best fits this data/strategy.
+    uni_block = ""
+    uni_instr = ""
+    uni_return = ""
+    if universes:
+        uni_block = ("\nAvailable universes for this region (pick the SINGLE best fit for this data and the "
+                     f"strategy you have in mind): {', '.join(universes)}.\n")
+        uni_instr = ("FIRST decide which of the available universes suits this data best (e.g. a liquid "
+                     "large-cap universe for slow fundamental signals, a broad one for breadth). ")
+        uni_return = ("Begin the string with a first line exactly 'UNIVERSE: <one of the available "
+                      "universes>', then a blank line, then the research prompt. ")
+    return (
+        "You are designing an alpha-research task for the WorldQuant BRAIN platform. Based ONLY on the "
+        "market context, datasets, datafields, and available universes below, "
+        + uni_instr +
+        "then write ONE DETAILED, specific research prompt that instructs an LLM to generate FastExpr alpha "
+        "expressions that EXTRACT PREDICTIVE SIGNAL from these exact fields and their economic meaning.\n"
+        "Make the prompt rich and actionable. It MUST:\n"
+        "1. Explain what each key field (or field family) economically MEASURES and WHY it could predict "
+        "future returns (the mechanism / market inefficiency).\n"
+        "2. Lay out several DISTINCT, concrete economic hypotheses spanning different ideologies (momentum, "
+        "mean-reversion, volatility, liquidity, seasonality, cross-sectional ranking, sector-relative value…), "
+        "each naming the field(s), the expected SIGN of the effect, and a sensible time horizon (days). "
+        "Tell the generator to produce MANY diverse alphas exploring EACH hypothesis.\n"
+        "3. Give guidance on turning raw fields into signals: appropriate transformations (ts_* smoothing/"
+        "differencing, cross-sectional rank/zscore for comparability, group_* for sector-relative views, "
+        "winsorize/normalize to tame outliers) and typical lookback windows.\n"
+        + ref_instr +
+        "4. Instruct that each generated alpha explore a DIFFERENT idea and a DIFFERENT operator family "
+        "(time-series, cross-sectional, group-relative, vector, arithmetic/conditional) with NO two alphas "
+        "repeating the same core operator or structure.\n"
+        f"5. Require AT MOST {_clamp_max_ops(req.max_operators)} operators per alpha; EXACTLY ONE datafield per "
+        "expression (operators needing 2+ inputs must reuse the SAME field with a different transformation, "
+        "never two raw fields); VECTOR fields reduced with a vec_* operator first; windows/lookbacks and "
+        "groups POSITIONAL; groups a valid identifier (industry/sector/…), never a number; no invented "
+        "datafields or operators.\n"
+        "IMPORTANT: the prompt MUST NOT state any specific NUMBER of alphas/expressions to generate "
+        "(e.g. do not write 'generate 6 alphas') — the quantity is configured separately by the user. "
+        "Just describe the ideas, fields, and rules.\n"
+        "Do NOT write any alpha expressions yourself — only the prompt.\n\n"
+        f"=== CONTEXT ===\n{context}\nDatasets: {ds}\n{uni_block}{ref_block}{best_block}\n{goal_line}"
+        f"=== DATAFIELDS (type-tagged) ===\n{fs}\n\n"
+        "Return ONLY a JSON array containing exactly one string element: " + uni_return + "the research prompt."
+    )
+
+
+@app.post("/api/generate/prompt")
+def generate_prompt(req: AutoPromptReq):
+    def task(progress, should_cancel):
+        import llm_providers as L
+        chain = L.default_chain(keymgr.get_preferred())
+        if not chain:
+            raise RuntimeError("No LLM providers available. Set an API key in Settings.")
+        fdf = _select_fields(req, req.dataset_ids, req.field_ids) if req.dataset_ids else None
+        progress(message="reading dataset descriptions…")
+        ref_expr = ""
+        if req.reference_alpha_id:
+            import wqb_llm
+            progress(message=f"reading reference alpha {req.reference_alpha_id}…")
+            ref_expr = wqb_llm.fetch_alpha_expression(_require_session(), req.reference_alpha_id) or ""
+        universes = _universes_for(req.instrument_type, req.region, req.delay)
+        best = store.best_sources("prompt", req.category, limit=1)
+        best_prompt = best[0]["label"] if (best and best[0]["promising"] > 0) else ""
+        meta = _autoprompt_meta(req, fdf, universes=universes, ref_expr=ref_expr, best_prompt=best_prompt)
+        res = L.MultiLLM(chain).generate_list(meta)
+        text = max(res.expressions, key=len) if res.expressions else ""
+        # Pull the model's chosen universe off the first line, if present.
+        chosen = ""
+        m = re.match(r"\s*UNIVERSE:\s*([A-Za-z0-9_]+)\s*\n?", text)
+        if m:
+            chosen = m.group(1)
+            text = text[m.end():].lstrip()
+        if chosen and universes and chosen not in universes:
+            chosen = ""   # ignore a hallucinated universe
+        return {"prompt": text, "universe": chosen, "provider": res.provider, "model": res.model}
+
+    return {"job_id": jobs.submit("autoprompt", task)}

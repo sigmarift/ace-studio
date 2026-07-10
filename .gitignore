@@ -1,0 +1,29 @@
+# --- Personal / account state (never commit — see studio/reset_for_sharing.py) ---
+session.pkl
+ace.log
+studio/ace_studio.db
+studio/ace_studio.db-wal
+studio/ace_studio.db-shm
+studio/wqb_options.json
+studio/templates.json
+
+# Notebook / run outputs
+alphas_*.py
+simulation_results/
+alphas_pnl/
+yearly_stats/
+
+# Secrets (these live in ~/secrets, but never commit any secrets/ folder)
+secrets/
+
+# Auto-update pointer + private-repo token — live only in the SHARED copy, never in
+# the repo (so the dev tree isn't auto-overwritten and the token is never committed).
+update_url.txt
+update_token.txt
+
+# Python
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+.venv/
+venv/
