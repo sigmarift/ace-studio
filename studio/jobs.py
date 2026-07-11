@@ -27,7 +27,7 @@ class JobManager:
         job = {
             "id": jid, "kind": kind, "status": "running",
             "progress": 0, "total": 0, "message": "",
-            "result": None, "error": None, "created": time.time(),
+            "result": None, "error": None, "trace": None, "created": time.time(),
             "log": [],
         }
         with self._lock:
@@ -63,7 +63,8 @@ class JobManager:
                 with self._lock:
                     job["status"] = "cancelled" if cancel_event.is_set() else "error"
                     if job["status"] == "error":
-                        job["error"] = f"{e}\n{traceback.format_exc()}"
+                        job["error"] = str(e) or e.__class__.__name__   # clean, user-facing
+                        job["trace"] = traceback.format_exc()           # full detail (collapsible in UI)
                 progress(log=f"ERROR: {str(e)[:300]}")
 
         threading.Thread(target=run, daemon=True).start()

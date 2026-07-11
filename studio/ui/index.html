@@ -325,6 +325,8 @@ code{font-family:ui-monospace,Consolas,monospace;font-size:11.5px;color:var(--fg
           </select>
           <label style="margin:0 0 0 6px;align-self:center">Max Alphas</label>
           <input id="t_maxcombos" type="number" value="50" min="1" max="1000" title="Cap on alphas produced per template" style="width:74px;padding:5px 8px">
+          <label style="margin:0 0 0 6px;align-self:center">{field2} From</label>
+          <select id="t_field2ds" title="Draw {field2} from a specific dataset (a different one from {field})"><option value="">Same pool</option></select>
           <select id="t_insertfield" onchange="insertField()" style="margin-left:6px"><option value="">Insert A Field…</option></select>
         </div>
         <div class="filterbar" id="t_manualbar" style="margin-top:6px;display:none">
@@ -356,8 +358,15 @@ code{font-family:ui-monospace,Consolas,monospace;font-size:11.5px;color:var(--fg
       <div class="card" style="margin-bottom:16px">
         <h2>Expressions</h2>
         <p class="sub">One per line — from Generate/Templates, or paste your own.</p>
-        <textarea id="s_expr" style="min-height:440px" oninput="countExpr()"></textarea>
+        <textarea id="s_expr" style="min-height:260px" oninput="countExpr()"></textarea>
         <div class="hint" id="s_count"></div>
+        <h2 style="justify-content:space-between;margin-top:14px">Simulation Log
+          <span style="font-weight:400;font-size:12px">
+            <button class="btn ghost sm" onclick="copyLog()" id="s_logcopy">Copy</button>
+            <button class="btn ghost sm" onclick="document.getElementById('s_log').innerHTML='';LOG_LINES=[]">Clear</button>
+          </span></h2>
+        <p class="sub">Every batch and event streams here so you can debug — failures, rejections, stops, stats fetching.</p>
+        <div id="s_log" class="logbox"><div class="empty">No activity yet. Run a simulation.</div></div>
       </div>
       <div class="card" style="margin-bottom:16px">
         <h2>Simulation Settings</h2>
@@ -403,15 +412,6 @@ code{font-family:ui-monospace,Consolas,monospace;font-size:11.5px;color:var(--fg
       </div>
     </div>
     <div class="card"><div id="s_out"><div class="empty">Run a simulation to see results.</div></div></div>
-    <div class="card">
-      <h2 style="justify-content:space-between">Simulation Log
-        <span style="font-weight:400;font-size:12px">
-          <button class="btn ghost sm" onclick="copyLog()" id="s_logcopy">Copy</button>
-          <button class="btn ghost sm" onclick="document.getElementById('s_log').innerHTML='';LOG_LINES=[]">Clear</button>
-        </span></h2>
-      <p class="sub">Every batch and event is logged here so you can debug errors — batch failures, validator rejections, stop events, and stats fetching.</p>
-      <div id="s_log" class="logbox"><div class="empty">No activity yet. Run a simulation.</div></div>
-    </div>
   </section>
 
   <!-- RESULTS -->
@@ -763,11 +763,29 @@ function selectFields(mode){
 }
 
 // ---- jobs ----
-function setHeaderProg(st){const el=document.getElementById("hdrprog");
-  if(!st||st.status!=="running"){el.style.display="none";return;}
-  const pct=st.total?Math.round(100*st.progress/st.total):0;
-  el.style.display="";el.innerHTML=`<span class="spin"></span> ${esc(st.kind||"job")}${st.total?" "+st.progress+"/"+st.total:""}${pct?" · "+pct+"%":""}`;}
-async function poll(jid,onProg){while(true){const s=await j("/api/jobs/"+jid);setHeaderProg(s);onProg(s);if(s.status!=="running"){setHeaderProg(null);return s;}await new Promise(r=>setTimeout(r,1200));}}
+// Track every RUNNING job by id so two concurrent tasks (e.g. simulate + suggest)
+// both show in the header without fighting over one slot / blinking.
+const HDRJOBS={};
+function setHeaderProg(st){
+  const el=document.getElementById("hdrprog");if(!el)return;
+  if(st&&st.id){
+    if(st.status==="running"){
+      const pct=st.total?Math.round(100*st.progress/st.total):null;
+      HDRJOBS[st.id]={kind:st.kind||"job",label:(st.total?` ${st.progress}/${st.total}`:"")+(pct!=null?` ${pct}%`:"…")};
+    }else{ delete HDRJOBS[st.id]; }
+  }
+  const ids=Object.keys(HDRJOBS);
+  if(!ids.length){el.style.display="none";el.innerHTML="";return;}
+  el.style.display="";
+  el.innerHTML='<span class="spin"></span> '+ids.map(i=>esc(HDRJOBS[i].kind)+HDRJOBS[i].label).join(" · ");
+}
+async function poll(jid,onProg){while(true){const s=await j("/api/jobs/"+jid);setHeaderProg(s);onProg(s);if(s.status!=="running"){setHeaderProg(s);return s;}await new Promise(r=>setTimeout(r,1200));}}
+// Human-readable error banner: shows the clean message; hides the traceback behind a toggle.
+function errHtml(s){
+  const msg=((s&&s.error)||"Something went wrong.").trim();
+  const tr=(s&&s.trace)?`<details style="margin-top:6px"><summary style="cursor:pointer;font-size:11px">technical details</summary><pre style="white-space:pre-wrap;font-size:11px;margin:6px 0 0">${esc(String(s.trace).slice(0,2000))}</pre></details>`:"";
+  return `<div class="banner" style="background:#cf4b4b1a;border-color:var(--bad);color:var(--bad)">${esc(msg).replace(/\n/g,"<br>")}${tr}</div>`;
+}
 function reportStats(rep){return `<div class="stats"><div class="stat"><b>${rep.total??rep.generated}</b><span>total</span></div>
   <div class="stat ok"><b>${rep.valid}</b><span>valid</span></div><div class="stat bad"><b>${rep.rejected}</b><span>rejected</span></div></div>`+
   (rep.by_code&&Object.keys(rep.by_code).length?`<div>${Object.entries(rep.by_code).map(([k,v])=>`<span class="tag">${esc(k)}: ${v}</span>`).join("")}</div>`:"");}
@@ -809,7 +827,7 @@ async function doGenerate(){
   const {job_id}=await post("/api/generate",body);const prog=document.getElementById("g_prog");
   const s=await poll(job_id,st=>prog.innerHTML=`<div class="hint"><span class="spin"></span> ${jlabel(st.status)} — ${esc(st.message||"")}</div>`);
   document.getElementById("g_btn").disabled=false;prog.innerHTML="";
-  if(s.status==="error"){document.getElementById("g_out").innerHTML=`<div class="empty" style="color:var(--bad)">${esc(s.error).slice(0,600)}</div>`;return;}
+  if(s.status==="error"){document.getElementById("g_out").innerHTML=errHtml(s);return;}
   const r=s.result;
   document.getElementById("g_out").innerHTML=`<div class="hint">via <b>${esc(r.provider)}</b> / ${esc(r.model)}</div>`+reportStats(r.report)+
     `<div class="rowbtns"><button class="btn sm" onclick="toSim(${jarr(r.valid)})">Send ${r.valid.length} valid to Simulate →</button></div>
@@ -843,20 +861,31 @@ function renderMultiField(){
   const ta=document.getElementById("t_tmpl");
   if(ta){const cur=ta.value.trim();
     if(cur===""||cur===TPL_SINGLE||cur===TPL_MULTI){ta.value=S.multiField?TPL_MULTI:TPL_SINGLE;}}
+  const chosen=S.fields.filter(f=>S.selFields.includes(String(f.id)));
   const sel=document.getElementById("t_insertfield");
   if(sel&&S.multiField){
-    const chosen=S.fields.filter(f=>S.selFields.includes(String(f.id)));
     sel.innerHTML='<option value="">Insert A Field…</option>'+chosen.map(f=>`<option value="${esc(f.id)}">${esc(f.id)}</option>`).join("");
+  }
+  // Datasets present among the selected fields → offer them as a {field2} source.
+  const f2=document.getElementById("t_field2ds");
+  if(f2&&S.multiField){
+    const dsIds=[...new Set(chosen.map(f=>String(f.dataset_id||"")).filter(Boolean))];
+    const nameOf=id=>{const d=(S.datasets||[]).find(x=>String(x.id)===String(id));return d&&(d.name||d.id)||id;};
+    f2.innerHTML='<option value="">Same pool</option>'+dsIds.map(id=>`<option value="${esc(id)}">${esc(nameOf(id))}</option>`).join("");
   }
 }
 function toggleMultiField(){S.multiField=!S.multiField;save();renderMultiField();}
 function insertField(){
   const sel=document.getElementById("t_insertfield"),ta=document.getElementById("t_tmpl");
   const v=sel.value;if(!v||!ta)return;
-  const s=ta.selectionStart??ta.value.length,e=ta.selectionEnd??ta.value.length;
-  ta.value=ta.value.slice(0,s)+v+ta.value.slice(e);
-  ta.focus();ta.selectionStart=ta.selectionEnd=s+v.length;
-  sel.value="";
+  const slot=/\{field2(?::\w+)?\}/;
+  if(slot.test(ta.value)){
+    ta.value=ta.value.replace(slot, v);           // replace the {field2} slot wherever it is
+  }else{
+    const s=ta.selectionStart??ta.value.length,e=ta.selectionEnd??ta.value.length;
+    ta.value=ta.value.slice(0,s)+v+ta.value.slice(e);   // fallback: no {field2} → insert at cursor
+  }
+  ta.focus();sel.value="";
 }
 async function doExpand(){
   if(!S.selFields.length){document.getElementById("t_out").innerHTML='<div class="empty">Select fields in the Data tab first.</div>';return;}
@@ -864,9 +893,12 @@ async function doExpand(){
   if(!tmpls.length){document.getElementById("t_out").innerHTML='<div class="empty">Add at least one template.</div>';return;}
   let fids=S.selFields.slice();
   if(document.getElementById("t_fieldmode").value==="n"){const n=Math.max(1,+document.getElementById("t_nfields").value||fids.length);fids=fids.slice(0,n);}
+  // {field2} from a specific dataset: selected fields belonging to that dataset.
+  const f2ds=(document.getElementById("t_field2ds")||{}).value||"";
+  const field2=f2ds?S.fields.filter(f=>String(f.dataset_id)===String(f2ds)&&S.selFields.includes(String(f.id))).map(f=>String(f.id)):[];
   const body=Object.assign({templates:tmpls,field_ids:fids,dataset_ids:S.selDatasets,vec_ops:S.vecOps,max_operators:S.maxOpsTemplate,multi_field:!!S.multiField,category:genContext().category,
     combo_mode:(document.getElementById("t_combomode")||{}).value||"all",max_combos:+((document.getElementById("t_maxcombos")||{}).value)||50,
-    manual_fields:((document.getElementById("t_manual")||{}).value||"").split(/[\s,]+/).map(x=>x.trim()).filter(Boolean)},S.ctx);
+    manual_fields:((document.getElementById("t_manual")||{}).value||"").split(/[\s,]+/).map(x=>x.trim()).filter(Boolean),field2_ids:field2},S.ctx);
   const d=await post("/api/templates/expand",body);
   if(d.error){document.getElementById("t_out").innerHTML=`<div class="empty" style="color:var(--bad)">${esc(d.error)}</div>`;return;}
   const valid=d.results.filter(r=>r.ok).map(r=>r.expr);
@@ -950,11 +982,7 @@ async function doSimulate(){
   document.getElementById("s_btn").disabled=false;
   document.getElementById("s_stop").style.display="none";simJob=null;
   S.pending=[];save();   // run finished — clear the queued handoff so the next run is clean
-  if(s.status==="error"){
-    const first=(s.error||"error").split("\n")[0].slice(0,200);
-    prog.innerHTML=`<div class="banner" style="background:#cf4b4b1a;border-color:var(--bad);color:var(--bad)">Simulation failed: ${esc(first)}<details style="margin-top:6px"><summary style="cursor:pointer">details</summary><pre style="white-space:pre-wrap;font-size:11px;margin:6px 0 0">${esc((s.error||"").slice(0,1500))}</pre></details></div>`;
-    return;
-  }
+  if(s.status==="error"){prog.innerHTML="";document.getElementById("s_out").innerHTML=errHtml(s);renderLog(s);return;}
   prog.innerHTML="";const r=s.result||{};
   const rowsData=r.results||[];
   const errs=r.errors||[];

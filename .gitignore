@@ -16,10 +16,13 @@ yearly_stats/
 # Secrets (these live in ~/secrets, but never commit any secrets/ folder)
 secrets/
 
-# Auto-update pointer + private-repo token — live only in the SHARED copy, never in
-# the repo (so the dev tree isn't auto-overwritten and the token is never committed).
-update_url.txt
+# Private-repo token for auto-update — NEVER commit this.
+# (update_url.txt IS committed so recipients get the update URL in the zip; the
+#  launcher skips auto-update on a dev machine because a .git folder is present.)
 update_token.txt
+
+# Editor / tooling config (not part of the app)
+.claude/
 
 # Python
 __pycache__/

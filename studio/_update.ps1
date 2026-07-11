@@ -23,12 +23,24 @@ try {
   Invoke-WebRequest -UseBasicParsing -Uri $Url -OutFile $zip -Headers $headers -TimeoutSec 40
   Expand-Archive -Path $zip -DestinationPath $tmp -Force
 
-  # Find the 'studio' folder inside the extracted archive (GitHub nests it under repo-branch/).
+  # Locate the app files inside the extracted archive. GitHub nests everything under
+  # a "<repo>-<branch>/" folder. Two supported layouts:
+  #   1. the repo CONTAINS a studio/ subfolder  -> use that
+  #   2. the repo root IS the studio contents    -> use the single top-level folder
   $studio = Get-ChildItem -Path $tmp -Directory -Recurse -ErrorAction SilentlyContinue |
-            Where-Object { $_.Name -eq 'studio' } | Select-Object -First 1
-  if (-not $studio) { throw 'studio/ folder not found in the downloaded archive' }
-
-  $base = $studio.FullName
+            Where-Object { $_.Name -eq 'studio' } |
+            Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'app.py') } |
+            Select-Object -First 1
+  if ($studio) {
+    $base = $studio.FullName
+  }
+  else {
+    $top = Get-ChildItem -Path $tmp -Directory |
+           Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'app.py') } |
+           Select-Object -First 1
+    if (-not $top) { throw 'could not find the app (app.py) in the downloaded archive' }
+    $base = $top.FullName
+  }
   $count = 0
   # .NET IO is used for the copies so the '[Master]' brackets in the path are treated
   # literally (PowerShell cmdlets would glob them).

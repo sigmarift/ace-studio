@@ -368,7 +368,7 @@ _SLOT_RE = re.compile(r"\{(field\d*)(?::([A-Za-z]+))?\}")
 
 
 def _expand(template, field_ids, fields_df, vec_ops, params, cap=1000,
-            combo_mode="all", limit=None):
+            combo_mode="all", limit=None, field2_ids=None):
     """Expand a template's field placeholder(s) over the selected fields.
 
     - One placeholder `{field}`  -> one field per expansion; VECTOR fields fan out
@@ -397,14 +397,16 @@ def _expand(template, field_ids, fields_df, vec_ops, params, cap=1000,
     names = sorted(slot_type)
 
     def pool(name):
+        # {field2} can draw from a DIFFERENT set of fields (e.g. a second dataset).
+        src = field2_ids if (name == "field2" and field2_ids) else field_ids
         wt = slot_type[name]
         if wt == "VECTOR":
-            p = [f for f in field_ids if types.get(f, "MATRIX") == "VECTOR"]
+            p = [f for f in src if types.get(f, "MATRIX") == "VECTOR"]
         elif wt == "MATRIX":
-            p = [f for f in field_ids if types.get(f, "MATRIX") != "VECTOR"]
+            p = [f for f in src if types.get(f, "MATRIX") != "VECTOR"]
         else:
-            p = list(field_ids)
-        return p or list(field_ids)
+            p = list(src)
+        return p or list(src) or list(field_ids)
 
     def fill(mapping):
         out = _SLOT_RE.sub(lambda m: mapping[m.group(1)], template)
@@ -500,24 +502,30 @@ class ExpandReq(Ctx):
     combo_mode: str = "all"              # all | unique | sample | sequential | anchor (multi-field)
     max_combos: int = 50                 # cap on alphas produced PER template (multi-field)
     manual_fields: list[str] = []        # extra field ids typed by the user, added to the pool
+    field2_ids: list[str] = []           # {field2} draws from these instead (e.g. a 2nd dataset)
 
 
 @app.post("/api/templates/expand")
 def expand_template(req: ExpandReq):
     tmpls = [t for t in (req.templates or ([req.template] if req.template else [])) if t.strip()]
     if not tmpls:
-        return JSONResponse(status_code=400, content={"error": "no templates provided"})
+        return JSONResponse(status_code=400, content={"error": "Add at least one template line first."})
+    if not req.field_ids and not req.manual_fields:
+        return JSONResponse(status_code=400, content={
+            "error": "No datafields selected. Open the Data tab, fetch fields, and tick some "
+                     "(or type field ids in the multi-field 'Extra Fields' box) before previewing."})
     fdf = _select_fields(req, req.dataset_ids, req.field_ids)
     limit = max(1, min(int(req.max_combos or 50), 1000))
     # Pool the combinations draw from = selected fields + any manual field ids the
     # user typed (so multi-field alphas aren't limited to the selected datasets).
     pool_fields = list(dict.fromkeys((req.field_ids or [])
                                      + [f.strip() for f in (req.manual_fields or []) if f.strip()]))
+    field2 = [f for f in (req.field2_ids or []) if f] or None
     exprs, seen, expr_template = [], set(), {}
     try:
         for t in tmpls:
             for e in _expand(t, pool_fields, fdf, req.vec_ops, req.params,
-                             combo_mode=req.combo_mode, limit=limit):
+                             combo_mode=req.combo_mode, limit=limit, field2_ids=field2):
                 if e not in seen:      # dedup across all templates, preserve order
                     seen.add(e)
                     exprs.append(e)
@@ -628,9 +636,13 @@ def _suggest_templates_prompt(req, fields_df):
 def suggest_templates(req: SuggestReq):
     def task(progress, should_cancel):
         import llm_providers as L
+        if not req.field_ids:
+            raise RuntimeError("No datafields selected. Open the Data tab, fetch fields, and tick "
+                               "some so the model can suggest templates grounded in your data.")
         chain = L.default_chain(keymgr.get_preferred())
         if not chain:
-            raise RuntimeError("No LLM providers available. Set an API key in Settings.")
+            raise RuntimeError("No LLM providers set up. Add an API key in Settings "
+                               "(Claude, Gemini, OpenAI, DeepSeek, Groq, or Hugging Face).")
         fdf = _select_fields(req, req.dataset_ids, req.field_ids) if req.dataset_ids else None
         progress(message="reading data context and suggesting templates…")
         meta = _suggest_templates_prompt(req, fdf)
@@ -776,10 +788,13 @@ class GenerateReq(Ctx):
 def generate(req: GenerateReq):
     def task(progress, should_cancel):
         import llm_providers as L
+        if not req.field_ids:
+            raise RuntimeError("No datafields selected. Open the Data tab, fetch fields for your "
+                               "dataset(s), and tick the ones you want — then generate.")
         chain = L.default_chain(keymgr.get_preferred())
         if not chain:
-            raise RuntimeError("No LLM providers available. Set an API key in Settings "
-                               "(Claude / Gemini / OpenAI / DeepSeek / Groq / Hugging Face).")
+            raise RuntimeError("No LLM providers set up. Add an API key in Settings "
+                               "(Claude, Gemini, OpenAI, DeepSeek, Groq, or Hugging Face).")
         progress(message=f"providers: {', '.join(p.name for p in chain)}")
         fdf = _select_fields(req, req.dataset_ids, req.field_ids) if req.dataset_ids else None
         val = _validator(req.alpha_type, fdf, req.max_operators)
@@ -1380,9 +1395,13 @@ def _autoprompt_meta(req, fields_df, universes=None, ref_expr="", best_prompt=""
 def generate_prompt(req: AutoPromptReq):
     def task(progress, should_cancel):
         import llm_providers as L
+        if not req.field_ids:
+            raise RuntimeError("No datafields selected. Open the Data tab, fetch fields, and tick "
+                               "some — the prompt is written from the fields you choose.")
         chain = L.default_chain(keymgr.get_preferred())
         if not chain:
-            raise RuntimeError("No LLM providers available. Set an API key in Settings.")
+            raise RuntimeError("No LLM providers set up. Add an API key in Settings "
+                               "(Claude, Gemini, OpenAI, DeepSeek, Groq, or Hugging Face).")
         fdf = _select_fields(req, req.dataset_ids, req.field_ids) if req.dataset_ids else None
         progress(message="reading dataset descriptions…")
         ref_expr = ""

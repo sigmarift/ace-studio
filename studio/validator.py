@@ -319,12 +319,14 @@ def _parse_signature(name: str, definition: str) -> OpSig:
 class OperatorRegistry:
     def __init__(self, sigs: dict):
         self._sigs = sigs
+        # case-insensitive lookup: operators typed as TS_RANK / Ts_Rank still resolve
+        self._lower = {k.lower(): v for k, v in sigs.items()}
 
     def __contains__(self, name):
-        return name in self._sigs
+        return name in self._sigs or str(name).lower() in self._lower
 
     def get(self, name):
-        return self._sigs.get(name)
+        return self._sigs.get(name) or self._lower.get(str(name).lower())
 
     def __len__(self):
         return len(self._sigs)
@@ -498,7 +500,9 @@ class Validator:
 
         fields.append(nm)
         ftype = str(self.field_types.get(nm, "")).upper()
-        pname = parent_call.name if parent_call is not None else None
+        # lowercase the parent operator name so prefix rules (ts_/group_/vec_) apply
+        # regardless of how the operator was capitalised.
+        pname = parent_call.name.lower() if parent_call is not None else None
 
         if nm in self.event_fields and pname and pname.startswith(("ts_", "group_")):
             issues.append(Issue(

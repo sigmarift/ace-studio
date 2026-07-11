@@ -12,7 +12,7 @@ echo "============================================"
 # ---- Optional auto-update: pull the latest code before running ------
 # If update_url.txt (a GitHub .zip URL) exists, refresh the code so you never
 # have to re-share a zip. Local state (.venv, database, session) is preserved.
-if [ -f update_url.txt ]; then
+if { [ ! -d .git ] && [ ! -d ../.git ]; } && [ -f update_url.txt ]; then
   URL="$(head -n1 update_url.txt | tr -d '[:space:]')"
   TOKEN=""
   [ -f update_token.txt ] && TOKEN="$(head -n1 update_token.txt | tr -d '[:space:]')"

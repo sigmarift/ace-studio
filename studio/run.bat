@@ -11,6 +11,9 @@ echo.
 REM ---- Optional auto-update: pull the latest code before running -------
 REM If update_url.txt exists (a GitHub .zip URL), refresh the code first so you
 REM never have to re-share a zip. Local state (.venv, database, session) is kept.
+REM Skip auto-update on a development machine (a git clone) so local edits aren't lost.
+if exist ".git" goto :afterupdate
+if exist "..\.git" goto :afterupdate
 set "UPDATE_URL="
 set "UPDATE_TOKEN="
 if exist "update_url.txt" set /p UPDATE_URL=<update_url.txt
@@ -24,6 +27,7 @@ if defined UPDATE_URL (
   )
   echo.
 )
+:afterupdate
 
 REM ---- Reuse an existing, working environment --------------------------
 REM If .venv already has a Python, we DON'T need system Python at all -

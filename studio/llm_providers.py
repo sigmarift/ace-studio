@@ -48,6 +48,38 @@ class LLMError(Exception):
     pass
 
 
+def friendly_error(exc) -> str:
+    """Turn a raw provider exception into a short, plain-English reason."""
+    s = str(exc)
+    low = s.lower()
+    if "402" in s or "insufficient balance" in low or "insufficient_quota" in low or "billing" in low:
+        return "insufficient balance / quota — add credit or switch provider"
+    if ("401" in s or "invalid api key" in low or "unauthorized" in low
+            or "authentication" in low or "invalid_api_key" in low or "no auth" in low):
+        return "invalid or missing API key"
+    if "403" in s or "forbidden" in low or "permission" in low:
+        return "access denied (the key lacks permission)"
+    if "429" in s or "rate limit" in low or "rate_limit" in low or "too many requests" in low:
+        return "rate limited — wait a moment or switch provider"
+    if "timeout" in low or "timed out" in low:
+        return "timed out (slow or unreachable endpoint)"
+    if "404" in s or ("model" in low and ("not found" in low or "does not exist" in low
+                                          or "no longer available" in low)):
+        return "model not available for your key — pick another model in Settings"
+    if "no expressions" in low:
+        return "returned no usable expressions"
+    first = s.strip().splitlines()[0] if s.strip() else exc.__class__.__name__
+    return first[:160]
+
+
+def _is_fatal(exc) -> bool:
+    """Errors where retrying the same provider is pointless (auth / balance)."""
+    low = str(exc).lower()
+    return any(k in low for k in ("402", "insufficient balance", "401", "invalid api key",
+                                  "unauthorized", "authentication", "403", "forbidden",
+                                  "invalid_api_key", "billing"))
+
+
 def _has_module(name: str) -> bool:
     return importlib.util.find_spec(name) is not None
 
@@ -446,21 +478,32 @@ class MultiLLM:
                 "No LLM providers available. Set an API key (ANTHROPIC_API_KEY / "
                 "GEMINI_API_KEY / OPENAI_API_KEY / DEEPSEEK_API_KEY / GROQ_API_KEY / HF_TOKEN)."
             )
-        last = None
+        reasons = {}   # provider name -> friendly reason it failed
         for p in usable:
+            err = None
             for attempt in range(self.retries + 1):
                 try:
                     exprs = p.generate_list(prompt, n=n, max_tokens=max_tokens)
                     if exprs:
                         return LLMResult(exprs, p.name, p.model)
-                    last = LLMError(f"{p.name} returned no expressions")
+                    err = LLMError("returned no expressions")
+                    break
                 except Exception as e:  # noqa: BLE001
-                    last = e
+                    err = e
+                    if _is_fatal(e):
+                        break   # auth/balance errors won't fix themselves — move on
                     delay = min(self.max_delay, self.base_delay * (2 ** attempt)) + random.uniform(0, 0.5)
                     print(f"  [{p.name}] attempt {attempt + 1} failed: {e} (retry in {delay:.1f}s)")
                     time.sleep(delay)
-            print(f"  [{p.name}] exhausted; falling back to next provider")
-        raise LLMError(f"All providers failed. Last error: {last}")
+            reasons[p.name] = friendly_error(err) if err else "unknown error"
+            print(f"  [{p.name}] gave up: {reasons[p.name]}")
+
+        lines = "\n".join(f"  • {name}: {r}" for name, r in reasons.items())
+        raise LLMError(
+            "Alpha generation failed — every configured LLM provider errored:\n" + lines +
+            "\n\nFix one of the above (add credit, correct the API key, or switch the active "
+            "provider/model in Settings) and try again."
+        )
 
 
 # ─────────────────────────────────────────────────────────────────────────────
