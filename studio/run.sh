@@ -22,12 +22,17 @@ if { [ ! -d .git ] && [ ! -d ../.git ]; } && [ -f update_url.txt ]; then
     TMP="$(mktemp -d)"
     if curl -sfL "${AUTH[@]}" "$URL" -o "$TMP/src.zip" 2>/dev/null && unzip -q -o "$TMP/src.zip" -d "$TMP" 2>/dev/null; then
       SRC="$(find "$TMP" -type d -name studio | head -n1)"
-      if [ -n "$SRC" ]; then
+      # fall back to the top-level extracted folder if the repo root IS the studio contents
+      [ -n "$SRC" ] && [ ! -f "$SRC/app.py" ] && SRC=""
+      [ -z "$SRC" ] && SRC="$(dirname "$(find "$TMP" -type f -name app.py | head -n1)")"
+      if [ -n "$SRC" ] && [ -f "$SRC/app.py" ]; then
         ( cd "$SRC" && find . -type f ! -path './.venv/*' \
             ! -name run.bat ! -name run.sh ! -name run.command ! -name _update.ps1 -print0 \
           | while IFS= read -r -d '' f; do
               mkdir -p "$DEST/$(dirname "$f")"; cp -f "$f" "$DEST/$f"
             done )
+        # README lives at the repo root — bring it in too
+        RM="$(dirname "$SRC")/README.md"; [ -f "$RM" ] && cp -f "$RM" "$DEST/README.md"
         echo "  Updated to the latest version."
       fi
     else

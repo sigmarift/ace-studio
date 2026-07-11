@@ -52,13 +52,17 @@ class JobManager:
             return cancel_event.is_set()
 
         def run():
+            import platform_log as plog
             progress(log=f"{kind} started")
+            plog.info("job", f"{kind} started")
             try:
                 res = fn(progress, should_cancel, *args, **kwargs)
                 with self._lock:
                     job["status"] = "cancelled" if cancel_event.is_set() else "done"
                     job["result"] = res
-                progress(log=f"{kind} {'cancelled' if cancel_event.is_set() else 'done'}")
+                st = "cancelled" if cancel_event.is_set() else "done"
+                progress(log=f"{kind} {st}")
+                plog.info("job", f"{kind} {st}")
             except Exception as e:  # noqa: BLE001
                 with self._lock:
                     job["status"] = "cancelled" if cancel_event.is_set() else "error"
@@ -66,6 +70,8 @@ class JobManager:
                         job["error"] = str(e) or e.__class__.__name__   # clean, user-facing
                         job["trace"] = traceback.format_exc()           # full detail (collapsible in UI)
                 progress(log=f"ERROR: {str(e)[:300]}")
+                if not cancel_event.is_set():
+                    plog.error("job", f"{kind} failed: {str(e)[:300]}")
 
         threading.Thread(target=run, daemon=True).start()
         return jid

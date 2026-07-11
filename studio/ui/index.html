@@ -104,7 +104,10 @@ code{font-family:ui-monospace,Consolas,monospace;font-size:11.5px;color:var(--fg
 .listscroll{max-height:calc(100vh - 400px);min-height:230px;overflow:auto;border:1px solid var(--line);border-radius:12px;margin-top:8px}
 .scroll{max-height:440px;overflow:auto;border:1px solid var(--line);border-radius:12px;margin-top:10px}
 .logbox{max-height:260px;overflow:auto;border:1px solid var(--line);border-radius:10px;background:var(--surface2);padding:8px 10px;font-family:ui-monospace,Consolas,monospace;font-size:11.5px;line-height:1.7;margin-top:8px;white-space:pre-wrap;word-break:break-word}
-.logbox .lg-err{color:var(--bad)}.logbox .lg-t{color:var(--mut)}
+.logbox .lg-err{color:var(--bad)}.logbox .lg-warn{color:var(--warn)}.logbox .lg-t{color:var(--mut)}
+#toasts{position:fixed;top:16px;right:16px;z-index:9999;display:flex;flex-direction:column;gap:8px;max-width:360px}
+.toast{background:var(--surface);border:1px solid var(--line);border-left:3px solid var(--acc);border-radius:10px;box-shadow:var(--shadow);padding:10px 12px;font-size:12.5px;color:var(--fg);animation:fade .2s ease}
+.toast.err{border-left-color:var(--bad)}.toast.ok{border-left-color:var(--ok)}.toast.warn{border-left-color:var(--warn)}
 .respanel{display:flex;flex-direction:column;min-height:0;margin-bottom:0}
 .panelscroll{flex:1;min-height:0;overflow:auto;border:1px solid var(--line);border-radius:12px;margin-top:8px}
 .panelscroll table{margin:0}
@@ -138,6 +141,7 @@ code{font-family:ui-monospace,Consolas,monospace;font-size:11.5px;color:var(--fg
 </style>
 </head>
 <body>
+<div id="toasts"></div>
 <aside>
   <div class="brand"><span class="mark"><svg viewBox="0 0 32 32" xmlns="http://www.w3.org/2000/svg"><defs><linearGradient id="brandg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#e08256"/><stop offset="1" stop-color="#c8613a"/></linearGradient></defs><rect width="32" height="32" rx="8" fill="url(#brandg)"/><path d="M16 5.4l2.7 8 8 2.7-8 2.7L16 26.6l-2.7-8-8-2.7 8-2.7z" fill="#fff"/><circle cx="24.5" cy="8" r="1.7" fill="#fff" opacity="0.85"/></svg></span>ACE&nbsp;<small>Studio</small></div>
   <div class="navsec">Pipeline</div>
@@ -411,7 +415,6 @@ code{font-family:ui-monospace,Consolas,monospace;font-size:11.5px;color:var(--fg
         <div id="s_prog" style="margin-top:10px"></div>
       </div>
     </div>
-    <div class="card"><div id="s_out"><div class="empty">Run a simulation to see results.</div></div></div>
   </section>
 
   <!-- RESULTS -->
@@ -439,6 +442,25 @@ code{font-family:ui-monospace,Consolas,monospace;font-size:11.5px;color:var(--fg
       <h2>Operators <span id="opcount" class="mut" style="font-weight:400;font-size:12px"></span></h2>
       <input id="opfilter" placeholder="filter…" style="max-width:320px" oninput="renderOps()">
       <div id="opgrid" class="opgrid" style="margin-top:12px"></div>
+    </div>
+  </section>
+
+  <!-- LOGS -->
+  <section class="page datapage" data-p="logs">
+    <div class="card ctx">
+      <div class="ctxhead"><h2 style="margin:0;font-size:14px">Live Platform Logs</h2>
+        <span class="mut" style="font-size:12px">login, BRAIN API, server &amp; job events — updates live</span>
+        <button class="btn sm" onclick="restartSession()" id="lg_restart" style="margin-left:auto" title="Clear the in-memory session &amp; caches and reload — fixes a stuck session without closing the app">↻ Restart Session</button>
+        <button class="btn ghost sm" onclick="clearLogs()">Clear</button>
+      </div>
+    </div>
+    <div class="split" style="flex:1;min-height:0">
+      <div class="card respanel"><h3 style="margin:0">Session / Login</h3><div id="log_session" class="logbox" style="flex:1;max-height:none"></div></div>
+      <div class="card respanel"><h3 style="margin:0">ACE / BRAIN API</h3><div id="log_ace" class="logbox" style="flex:1;max-height:none"></div></div>
+    </div>
+    <div class="split" style="flex:1;min-height:0;margin-top:12px">
+      <div class="card respanel"><h3 style="margin:0">Web / Server</h3><div id="log_web" class="logbox" style="flex:1;max-height:none"></div></div>
+      <div class="card respanel"><h3 style="margin:0">Jobs</h3><div id="log_job" class="logbox" style="flex:1;max-height:none"></div></div>
     </div>
   </section>
 
@@ -510,10 +532,11 @@ const ICON={
   simulate:'<path d="M5 3l14 9-14 9z"/>',
   results:'<path d="M3 3v18h18M8 14l3-4 3 3 4-6"/>',
   operators:'<path d="M4 7h16M4 12h16M4 17h16"/>',
+  logs:'<path d="M4 4h16v16H4zM7 8h10M7 12h10M7 16h6"/>',
   settings:'<circle cx="12" cy="12" r="3"/><path d="M19 12a7 7 0 0 0-.1-1l2-1.6-2-3.4-2.4 1a7 7 0 0 0-1.7-1L14.5 2h-4l-.3 2.4a7 7 0 0 0-1.7 1l-2.4-1-2 3.4 2 1.6a7 7 0 0 0 0 2l-2 1.6 2 3.4 2.4-1a7 7 0 0 0 1.7 1l.3 2.4h4l.3-2.4a7 7 0 0 0 1.7-1l2.4 1 2-3.4-2-1.6c.1-.3.1-.7.1-1z"/>'
 };
 const TABS=[["overview","Overview"],["data","Data"],["generate","Generate"],["templates","Templates"],
-  ["simulate","Simulate"],["results","Results"],["operators","Operators"],["settings","Settings"]];
+  ["simulate","Simulate"],["results","Results"],["operators","Operators"],["logs","Logs"],["settings","Settings"]];
 const nav=document.getElementById("nav");
 TABS.forEach(([id,label])=>{const a=document.createElement("a");a.dataset.t=id;a.onclick=()=>go(id);
   a.innerHTML=`<svg viewBox="0 0 24 24">${ICON[id]}</svg><span>${label}</span>`;nav.appendChild(a);});
@@ -557,6 +580,7 @@ function go(id){
   if(id==="overview")renderOverview();
   if(id==="simulate")prefillSim();
   if(id==="settings"){loadKeys();refreshLoginStatus();}
+  if(id==="logs")startLogPoll();else stopLogPoll();
   chips();
 }
 function chips(){
@@ -719,10 +743,11 @@ async function fetchFields(){
       data_type:document.getElementById("d_dtype").value,search:document.getElementById("d_search").value.trim()},S.ctx));
     if(d.error){document.getElementById("f_list").innerHTML=`<div class="empty" style="color:var(--bad)">${esc(d.error)}</div>`;b.disabled=false;b.textContent="Fetch fields for selected →";return;}
     // dedup by id as a backstop so the visible count matches what can be selected
-    {const seen=new Set();S.fields=(d.fields||[]).filter(f=>{const k=String(f.id);if(seen.has(k))return false;seen.add(k);return true;});}
+    {const seen=new Set();S.fields=(d.fields||[]).filter(f=>{const k=String(f.id||"").trim();if(!k||seen.has(k))return false;seen.add(k);return true;});}
     const ids=new Set(S.fields.map(x=>String(x.id)));           // drop selections no longer present
     S.selFields=S.selFields.filter(id=>ids.has(id));save();
-    document.getElementById("f_meta").textContent=`— ${S.fields.length} · ${d.vector}V · ${d.matrix}M`;
+    const dup=(d.duplicates||0);
+    document.getElementById("f_meta").textContent=`— ${S.fields.length} fields · ${d.vector}V · ${d.matrix}M`+(dup?` · ${dup} duplicate(s) removed`:"");
     renderFields();
   }catch(e){document.getElementById("f_list").innerHTML=`<div class="empty">error: ${esc(e)}</div>`;}
   b.disabled=false;b.textContent="Fetch fields for selected →";
@@ -785,6 +810,40 @@ function errHtml(s){
   const msg=((s&&s.error)||"Something went wrong.").trim();
   const tr=(s&&s.trace)?`<details style="margin-top:6px"><summary style="cursor:pointer;font-size:11px">technical details</summary><pre style="white-space:pre-wrap;font-size:11px;margin:6px 0 0">${esc(String(s.trace).slice(0,2000))}</pre></details>`:"";
   return `<div class="banner" style="background:#cf4b4b1a;border-color:var(--bad);color:var(--bad)">${esc(msg).replace(/\n/g,"<br>")}${tr}</div>`;
+}
+// ---- toasts ----
+function toast(msg,type){const c=document.getElementById("toasts");if(!c)return;
+  const d=document.createElement("div");d.className="toast"+(type?" "+type:"");d.textContent=msg;
+  c.appendChild(d);setTimeout(()=>{d.style.opacity="0";d.style.transition="opacity .3s";setTimeout(()=>d.remove(),300);},4800);}
+// ---- platform logs ----
+let LOG_SEEN=0, LOG_TIMER=null;
+const CAT_EL={session:"log_session",ace:"log_ace",web:"log_web",job:"log_job"};
+async function loadLogs(reset){
+  if(reset){LOG_SEEN=0;Object.values(CAT_EL).forEach(id=>{const e=document.getElementById(id);if(e)e.innerHTML="";});}
+  let d;try{d=await j("/api/logs?since="+LOG_SEEN+"&limit=400");}catch(e){return;}
+  const rows=d.entries||[];LOG_SEEN=d.last||LOG_SEEN;
+  const byCat={session:[],ace:[],web:[],job:[]};
+  rows.forEach(e=>{(byCat[e.category]||byCat.web).push(e);});
+  Object.keys(CAT_EL).forEach(cat=>{
+    const el=document.getElementById(CAT_EL[cat]);if(!el)return;
+    const add=byCat[cat];
+    if(!add.length){if(!el.innerHTML)el.innerHTML='<div class="empty">No events yet.</div>';return;}
+    if(el.querySelector(".empty"))el.innerHTML="";
+    const atBottom=el.scrollTop+el.clientHeight>=el.scrollHeight-24;
+    el.insertAdjacentHTML("beforeend",add.map(e=>`<div><span class="lg-t">${_lgTime(e.t)}</span> <span class="${e.level==='error'?'lg-err':(e.level==='warn'?'lg-warn':'')}">${esc(e.msg)}</span></div>`).join(""));
+    if(atBottom)el.scrollTop=el.scrollHeight;
+  });
+}
+function startLogPoll(){loadLogs(true);stopLogPoll();LOG_TIMER=setInterval(loadLogs,1500);}
+function stopLogPoll(){if(LOG_TIMER){clearInterval(LOG_TIMER);LOG_TIMER=null;}}
+async function clearLogs(){try{await post("/api/logs/clear",{});}catch(e){}loadLogs(true);}
+async function restartSession(){
+  const b=document.getElementById("lg_restart");if(b){b.disabled=true;b.textContent="restarting…";}
+  try{const r=await post("/api/session/restart",{});
+    if(r&&r.error)toast("Restart failed: "+r.error,"err");else toast("Session restarted — reloaded from disk.","ok");
+    await pollSession();loadLogs();
+  }catch(e){toast("Restart failed — is the server running?","err");}
+  if(b){b.disabled=false;b.textContent="↻ Restart Session";}
 }
 function reportStats(rep){return `<div class="stats"><div class="stat"><b>${rep.total??rep.generated}</b><span>total</span></div>
   <div class="stat ok"><b>${rep.valid}</b><span>valid</span></div><div class="stat bad"><b>${rep.rejected}</b><span>rejected</span></div></div>`+
@@ -878,12 +937,16 @@ function toggleMultiField(){S.multiField=!S.multiField;save();renderMultiField()
 function insertField(){
   const sel=document.getElementById("t_insertfield"),ta=document.getElementById("t_tmpl");
   const v=sel.value;if(!v||!ta)return;
+  // VECTOR fields must be reduced with a vec_* operator or the alpha is rejected.
+  const f=S.fields.find(x=>String(x.id)===String(v));
+  const isVec=f&&String(f.type).toUpperCase()==="VECTOR";
+  const val=isVec?`${(S.vecOps&&S.vecOps[0])||"vec_avg"}(${v})`:v;
   const slot=/\{field2(?::\w+)?\}/;
   if(slot.test(ta.value)){
-    ta.value=ta.value.replace(slot, v);           // replace the {field2} slot wherever it is
+    ta.value=ta.value.replace(slot, val);          // replace the {field2} slot wherever it is
   }else{
     const s=ta.selectionStart??ta.value.length,e=ta.selectionEnd??ta.value.length;
-    ta.value=ta.value.slice(0,s)+v+ta.value.slice(e);   // fallback: no {field2} → insert at cursor
+    ta.value=ta.value.slice(0,s)+val+ta.value.slice(e);   // fallback: no {field2} → insert at cursor
   }
   ta.focus();sel.value="";
 }
@@ -962,7 +1025,7 @@ async function doSimulate(){
   const expressions=document.getElementById("s_expr").value.split("\n").map(s=>s.trim()).filter(Boolean);if(!expressions.length)return;
   const g=id=>document.getElementById(id).value;
   if(!S.simUni.length||!S.simNeut.length){alert("Select at least one universe and one neutralization.");return;}
-  document.getElementById("s_btn").disabled=true;document.getElementById("s_out").innerHTML="";
+  document.getElementById("s_btn").disabled=true;
   const chk={};S.checks.forEach(k=>chk[k]=true);
   const body=Object.assign({expressions,alpha_type:g("s_type"),region:g("s_region"),
     universes:S.simUni.slice(),
@@ -982,34 +1045,12 @@ async function doSimulate(){
   document.getElementById("s_btn").disabled=false;
   document.getElementById("s_stop").style.display="none";simJob=null;
   S.pending=[];save();   // run finished — clear the queued handoff so the next run is clean
-  if(s.status==="error"){prog.innerHTML="";document.getElementById("s_out").innerHTML=errHtml(s);renderLog(s);return;}
-  prog.innerHTML="";const r=s.result||{};
-  const rowsData=r.results||[];
-  const errs=r.errors||[];
-  const errNote=errs.length?`<div class="banner" style="background:#c98a201a;border-color:var(--warn);color:var(--warn)">⚠ ${errs.length} error type(s) hit during simulation — those alphas were skipped, the rest continued.<details style="margin-top:6px"><summary style="cursor:pointer">show errors</summary><ul style="margin:6px 0 0;padding-left:18px">${errs.map(e=>`<li><code>${esc(e)}</code></li>`).join("")}</ul></details></div>`:"";
-  const note=`<div class="banner" ${rowsData.length?'style="background:#3f9d5a1a;border-color:var(--ok);color:var(--ok)"':""}>`
-    +(s.status==="cancelled"?"Stopped — ":"")
-    +`${rowsData.length} promising alpha(s) (|Sharpe| ≥ 1, |fitness| ≥ 0.6) saved. `
-    +`<a onclick="go('results')" style="color:inherit;text-decoration:underline;cursor:pointer">Open Results →</a></div>`;
-  const rows=rowsData.map(x=>`<tr><td><code>${esc(x.expr||"")}</code></td><td>${x.fitness??"—"}</td><td>${x.sharpe??"—"}</td><td>${x.turnover??"—"}</td><td class="mut">${esc(x.alpha_id||"")}</td><td><button class="btn ghost sm" onclick="sweepAlpha(${JSON.stringify(x.expr||"").replace(/"/g,'&quot;')})">⚙ Sweep</button></td></tr>`).join("");
-  document.getElementById("s_out").innerHTML=errNote+note+
-    (rows?`<div class="scroll"><table><thead><tr><th>expression</th><th>fitness</th><th>sharpe</th><th>turnover</th><th>alpha id</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>`
-         :`<div class="empty">No alpha cleared the bar (|Sharpe| ≥ 1 and |fitness| ≥ 0.6). Try different ideas or fields.</div>`);
-}
-async function sweepAlpha(expr){
-  if(!expr||!confirm("Sweep decay / neutralization / truncation for this alpha? Runs a small grid of quick simulations."))return;
-  const body=Object.assign({expression:expr,alpha_type:document.getElementById("s_type").value,universe:S.ctx.universe},S.ctx);
-  const {job_id}=await post("/api/sweep",body);const prog=document.getElementById("s_prog");
-  const s=await poll(job_id,st=>{const pct=st.total?Math.round(100*st.progress/st.total):0;
-    prog.innerHTML=`<div class="hint"><span class="spin"></span> sweeping — ${esc(st.message||"")}</div><div class="bar"><i style="width:${pct}%"></i></div>`;});
+  if(s.status==="error"){prog.innerHTML=errHtml(s);toast("Simulation failed: "+(s.error||"error"),"err");renderLog(s);return;}
   prog.innerHTML="";
-  if(s.status==="error"){alert(s.error.slice(0,300));return;}
-  const r=s.result||{},best=r.best||{};
-  const rows=(r.results||[]).map(x=>`<tr><td>${x.fitness??"—"}</td><td>${x.sharpe??"—"}</td><td>${x.decay??"—"}</td><td>${esc(x.neutralization||"—")}</td><td>${x.truncation??"—"}</td></tr>`).join("");
-  document.getElementById("s_out").innerHTML=
-    `<div class="banner" style="background:#3f9d5a1a;border-color:var(--ok);color:var(--ok)">Best config → decay <b>${best.decay??"—"}</b>, <b>${esc(best.neutralization||"—")}</b>, truncation <b>${best.truncation??"—"}</b> · fitness <b>${best.fitness??"—"}</b> · sharpe <b>${best.sharpe??"—"}</b></div>`
-    +`<div class="hint">Sweep of <code>${esc(expr).slice(0,80)}</code></div>`
-    +`<div class="scroll"><table><thead><tr><th>fitness</th><th>sharpe</th><th>decay</th><th>neutralization</th><th>truncation</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+  const r=s.result||{};const n=(r.results||[]).length, errs=(r.errors||[]).length;
+  if(s.status==="cancelled") toast(`Stopped — ${n} promising alpha(s) saved. See Results.`,"warn");
+  else if(n) toast(`${n} promising alpha(s) saved${errs?`, ${errs} error type(s)`:""} — see Results →`,"ok");
+  else toast(`No alpha cleared the bar (|Sharpe| ≥ 1, |fitness| ≥ 0.6)${errs?`, ${errs} error type(s)`:""}.`,"warn");
 }
 let LOG_LINES=[];
 function _lgTime(t){try{return new Date(t*1000).toTimeString().slice(0,8);}catch(e){return "";}}
@@ -1155,27 +1196,35 @@ async function refreshLoginStatus(){const d=await j("/api/session");
     `<div class="banner" style="background:#3f9d5a1a;border-color:var(--ok);color:var(--ok)">Session valid — ${esc(d.remaining_human)} remaining.</div>`:
     `<div class="banner">No valid session. Begin login below.</div>`;}
 async function beginLogin(){
-  const b=document.getElementById("l_btn");b.disabled=true;b.innerHTML='<span class="spin"></span> starting…';
-  const r=await post("/api/login/begin",{email:document.getElementById("l_email").value.trim()||null,password:document.getElementById("l_pass").value||null});
-  b.disabled=false;b.textContent="Begin login";
+  const b=document.getElementById("l_btn");b.disabled=true;b.innerHTML='<span class="spin"></span> contacting BRAIN…';
   const box=document.getElementById("login_flow");
-  if(r.state==="done"){box.innerHTML=`<div class="banner" style="background:#3f9d5a1a;border-color:var(--ok);color:var(--ok)">Logged in — pkl updated.</div>`;refreshAfterLogin();return;}
-  if(r.state==="error"){box.innerHTML=`<div class="banner">${esc(r.message)}</div>`;return;}
-  if(r.state==="biometrics"){box.innerHTML=
+  box.innerHTML=`<div class="hint"><span class="spin"></span> Contacting BRAIN — this can take up to ~30s. Watch the <b>Logs</b> tab (Session) for progress.</div>`;
+  let r;
+  try{r=await post("/api/login/begin",{email:document.getElementById("l_email").value.trim()||null,password:document.getElementById("l_pass").value||null});}
+  catch(e){r={error:"Network error — is the server running?"};}
+  b.disabled=false;b.textContent="Begin login";
+  if(r.error){box.innerHTML=errHtml(r);toast("Login failed: "+r.error,"err");return;}
+  if(r.state==="done"){box.innerHTML=`<div class="banner" style="background:#3f9d5a1a;border-color:var(--ok);color:var(--ok)">Logged in — session saved.</div>`;toast("Logged in ✓","ok");refreshAfterLogin();return;}
+  if(r.state==="error"){box.innerHTML=`<div class="banner" style="background:#cf4b4b1a;border-color:var(--bad);color:var(--bad)">${esc(r.message)}</div>`;toast(r.message||"Login error","err");return;}
+  if(r.state==="biometrics"){toast("Biometrics required — open the link and finish it","warn");box.innerHTML=
     `<h3>Complete Biometrics</h3>
+     <p class="hint">Most BRAIN accounts require biometrics even with email/password.</p>
      <p class="hint">1 · Open this link and finish biometrics in your browser:</p>
      <div class="linkbox"><a href="${esc(r.url)}" target="_blank" style="color:var(--acc)">${esc(r.url)}</a></div>
-     <p class="hint">2 · Then click Finish (equivalent to pressing Enter in the notebook). Retry if it says not complete.</p>
+     <p class="hint">2 · Then click Finish. Retry if it says not complete.</p>
      <div class="rowbtns"><button class="btn" onclick="completeLogin()" id="lc_btn">Finish login</button>
        <a class="btn ghost sm" href="${esc(r.url)}" target="_blank">Open link ↗</a></div>
-     <div id="lc_out"></div>`;}
+     <div id="lc_out"></div>`;return;}
+  box.innerHTML=`<div class="banner">Unexpected response. Open the <b>Logs</b> tab for details, or click Restart Session.</div>`;
 }
 async function completeLogin(){
   const b=document.getElementById("lc_btn");b.disabled=true;b.innerHTML='<span class="spin"></span> confirming…';
-  const r=await post("/api/login/complete",{});b.disabled=false;b.textContent="Finish login";
+  let r;try{r=await post("/api/login/complete",{});}catch(e){r={error:"Network error"};}
+  b.disabled=false;b.textContent="Finish login";
   const out=document.getElementById("lc_out");
-  if(r.state==="done"){out.innerHTML=`<div class="banner" style="background:#3f9d5a1a;border-color:var(--ok);color:var(--ok)">Logged in — pkl updated (${esc(r.remaining||"")}s). Refreshing…</div>`;refreshAfterLogin();}
-  else out.innerHTML=`<div class="banner">${esc(r.message||r.state)}</div>`;
+  if(r.error){out.innerHTML=errHtml(r);toast("Login failed: "+r.error,"err");return;}
+  if(r.state==="done"){out.innerHTML=`<div class="banner" style="background:#3f9d5a1a;border-color:var(--ok);color:var(--ok)">Logged in — session saved. Refreshing…</div>`;toast("Logged in ✓","ok");refreshAfterLogin();return;}
+  out.innerHTML=`<div class="banner">${esc(r.message||r.state)}</div>`;toast(r.message||"Not complete yet","warn");
 }
 
 // ---- init ----

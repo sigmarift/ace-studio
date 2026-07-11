@@ -298,22 +298,32 @@ def begin_login(email: str = None, password: str = None) -> dict:
       {"state": "biometrics", "url": "<open this in the browser>"}
       {"state": "error", "message": str}
     """
+    import platform_log as plog
     with _login_lock:
         if email and password:
             _write_credentials(email, password)
+            plog.info("session", f"Saved credentials for {email}.")
         if not _have_credentials():
+            plog.warn("session", "Login attempted with no email/password and no stored credentials.")
             return {"state": "error",
-                    "message": "No stored credentials. Provide email and password to log in."}
+                    "message": "Enter your BRAIN email and password, then click Begin login."}
+        plog.info("session", "Authenticating with BRAIN… (this can take 10–30s)")
+        t0 = time.time()
         try:
             s = ace.SingleSession()
             s.auth = ace.get_credentials()
             r = s.post(ace.brain_api_url + "/authentication")
         except Exception as e:  # noqa: BLE001
-            return {"state": "error", "message": f"Authentication request failed: {e}"}
+            plog.error("session", f"Authentication request failed: {e}. Check your internet and try again.")
+            return {"state": "error",
+                    "message": f"Could not reach BRAIN: {e}. Check your internet connection and try again."}
+        dt = time.time() - t0
+        (plog.warn if dt > 20 else plog.info)("session", f"BRAIN responded in {dt:.0f}s (status {r.status_code}).")
 
         if r.status_code == 201 or r.status_code // 100 == 2:
             _save_pkl(s)
             _state["session"] = s
+            plog.info("session", "Logged in directly — session saved.")
             return {"state": "done", "remaining": check_session_timeout(s)}
 
         if r.status_code == 401:
@@ -321,10 +331,13 @@ def begin_login(email: str = None, password: str = None) -> dict:
                 location = urljoin(r.url, r.headers["Location"])
                 _pending["session"] = s
                 _pending["location"] = location
+                plog.info("session", "Biometrics required — open the link, finish it, then click Finish login.")
                 return {"state": "biometrics", "url": location}
+            plog.error("session", "Incorrect email or password.")
             return {"state": "error", "message": "Incorrect email or password."}
 
-        return {"state": "error", "message": f"Unexpected status {r.status_code}"}
+        plog.error("session", f"Unexpected auth status {r.status_code}.")
+        return {"state": "error", "message": f"Unexpected status {r.status_code}. Try again or Restart."}
 
 
 def complete_login() -> dict:
@@ -335,20 +348,38 @@ def complete_login() -> dict:
       {"state": "pending", "message": str}  -> not complete yet, retry
       {"state": "error", "message": str}
     """
+    import platform_log as plog
     with _login_lock:
         s = _pending["session"]
         location = _pending["location"]
         if s is None or location is None:
-            return {"state": "error", "message": "No login in progress. Start login first."}
+            plog.warn("session", "Finish login clicked but no login is in progress — click Begin login first.")
+            return {"state": "error", "message": "No login in progress. Click Begin login first."}
         try:
             r = s.post(location)
         except Exception as e:  # noqa: BLE001
+            plog.error("session", f"Biometrics confirmation failed: {e}")
             return {"state": "error", "message": f"Confirmation request failed: {e}"}
         if r.status_code == 201:
             _save_pkl(s)
             _state["session"] = s
             _pending["session"] = None
             _pending["location"] = None
+            plog.info("session", "Biometrics confirmed — session saved.")
             return {"state": "done", "remaining": check_session_timeout(s)}
+        plog.warn("session", "Biometrics not finished yet — complete it in the browser, then click Finish again.")
         return {"state": "pending",
                 "message": "Biometrics not complete yet. Finish in the browser, then retry."}
+
+
+def soft_reset() -> dict:
+    """Drop the in-memory session and any half-finished login, then reload from the
+    pkl on disk. Fixes a stuck/stale session WITHOUT restarting the process."""
+    import platform_log as plog
+    with _login_lock:
+        _pending["session"] = None
+        _pending["location"] = None
+        _state["session"] = None
+        _state["session"] = _load_pkl()
+    plog.info("session", "Soft restart — in-memory session cleared and reloaded from disk.")
+    return ui_session()

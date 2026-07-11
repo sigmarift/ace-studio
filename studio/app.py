@@ -88,6 +88,11 @@ async def _json_errors(request: Request, exc: Exception):
     """Always return JSON (never an HTML 'Internal Server Error' page) so the UI
     can surface a clean message instead of failing to parse the response."""
     traceback.print_exc()
+    try:
+        import platform_log as plog
+        plog.error("web", f"{request.method} {request.url.path} → {type(exc).__name__}: {exc}")
+    except Exception:
+        pass
     return JSONResponse(status_code=500, content={"error": f"{type(exc).__name__}: {exc}"})
 
 
@@ -135,7 +140,12 @@ def _require_session():
 
 def _operators_df():
     if _cache["ops_df"] is None:
-        _cache["ops_df"] = ace.get_operators(_require_session())
+        try:
+            _cache["ops_df"] = ace.get_operators(_require_session())
+        except Exception as e:  # noqa: BLE001
+            import platform_log as plog
+            plog.error("ace", f"Fetching operators from BRAIN failed: {e}")
+            raise
     return _cache["ops_df"]
 
 
@@ -160,17 +170,34 @@ def _fetch_fields(ids, region="USA", universe="TOP3000", delay=1, instrument_typ
     if key in _cache["fields"]:
         return _cache["fields"][key]
     import wqb_data
-    df = wqb_data.fetch_datafields(
-        ids, s=_require_session(), instrument_type=instrument_type, region=region,
-        delay=delay, universe=universe, data_type=data_type, search=search,
-    )
-    # A field id is globally unique; fetching several datasets can return the same
-    # id more than once. Dedup so the count, the list, and the selection all agree
-    # (otherwise "248 fetched" collapses to fewer when selected).
-    if df is not None and not df.empty and "id" in df.columns:
-        df = df.drop_duplicates(subset="id", keep="first").reset_index(drop=True)
+    try:
+        df = wqb_data.fetch_datafields(
+            ids, s=_require_session(), instrument_type=instrument_type, region=region,
+            delay=delay, universe=universe, data_type=data_type, search=search,
+        )
+    except Exception as e:  # noqa: BLE001
+        import platform_log as plog
+        plog.error("ace", f"Fetching datafields from BRAIN failed: {e}")
+        raise
+    raw_n = 0 if (df is None or getattr(df, "empty", True)) else len(df)
+    df = _dedup_fields(df)          # unique, valid field ids (see helper)
+    try:
+        df.attrs["raw_count"] = raw_n
+    except Exception:
+        pass
     _cache["fields"][key] = df
     return df
+
+
+def _dedup_fields(df):
+    """Keep one row per valid field id. BRAIN can return a field id more than once
+    (pagination overlap / listed per subcategory) and occasionally with a blank id;
+    those are dropped so the visible count equals what can actually be selected."""
+    if df is None or getattr(df, "empty", True) or "id" not in df.columns:
+        return df
+    ids = df["id"].astype(str).str.strip()
+    df = df[ids.ne("") & ids.ne("nan") & df["id"].notna()]
+    return df.drop_duplicates(subset="id", keep="first").reset_index(drop=True)
 
 
 def _select_fields(ctx, dataset_ids, field_ids):
@@ -350,13 +377,15 @@ def datafields(req: FieldsReq):
     df = _fetch_fields(req.dataset_ids, req.region, req.universe, req.delay,
                        req.instrument_type, data_type=req.data_type, search=req.search)
     if df is None or df.empty:
-        return {"count": 0, "vector": 0, "matrix": 0, "fields": []}
+        return {"count": 0, "fetched": 0, "duplicates": 0, "vector": 0, "matrix": 0, "fields": []}
     cols = [c for c in ["id", "description", "type", "alphaCount", "dateCoverage",
                         "competition_tier", "coverage_tier", "is_virgin", "dataset_id"]
             if c in df.columns]
     n_vec = int((df["type"].astype(str).str.upper() == "VECTOR").sum()) if "type" in df.columns else 0
     n_mat = int((df["type"].astype(str).str.upper() == "MATRIX").sum()) if "type" in df.columns else 0
-    return _json_safe({"count": len(df), "vector": n_vec, "matrix": n_mat,
+    fetched = int(df.attrs.get("raw_count", len(df)))
+    return _json_safe({"count": len(df), "fetched": fetched, "duplicates": max(0, fetched - len(df)),
+                       "vector": n_vec, "matrix": n_mat,
                        "fields": df[cols].head(req.limit).to_dict(orient="records")})
 
 
@@ -514,13 +543,15 @@ def expand_template(req: ExpandReq):
         return JSONResponse(status_code=400, content={
             "error": "No datafields selected. Open the Data tab, fetch fields, and tick some "
                      "(or type field ids in the multi-field 'Extra Fields' box) before previewing."})
-    fdf = _select_fields(req, req.dataset_ids, req.field_ids)
+    field2 = [f for f in (req.field2_ids or []) if f] or None
+    # Fetch types for BOTH slots' fields (incl. field2's), so VECTOR field2 fields
+    # get wrapped with a vec_* operator during expansion instead of being rejected.
+    fdf = _select_fields(req, req.dataset_ids, list((req.field_ids or []) + (field2 or [])))
     limit = max(1, min(int(req.max_combos or 50), 1000))
     # Pool the combinations draw from = selected fields + any manual field ids the
     # user typed (so multi-field alphas aren't limited to the selected datasets).
     pool_fields = list(dict.fromkeys((req.field_ids or [])
                                      + [f.strip() for f in (req.manual_fields or []) if f.strip()]))
-    field2 = [f for f in (req.field2_ids or []) if f] or None
     exprs, seen, expr_template = [], set(), {}
     try:
         for t in tmpls:
@@ -1272,6 +1303,40 @@ def login_begin(req: LoginReq):
 @app.post("/api/login/complete")
 def login_complete():
     return sm.complete_login()
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# platform log + soft restart
+# ─────────────────────────────────────────────────────────────────────────────
+
+@app.get("/api/logs")
+def get_logs(category: str | None = None, since: int = 0, limit: int = 400):
+    import platform_log as plog
+    rows = plog.entries(category or None, since=since, limit=limit)
+    return {"entries": rows, "last": plog.last_id()}
+
+
+class LogClearReq(BaseModel):
+    category: str | None = None
+
+
+@app.post("/api/logs/clear")
+def clear_logs(req: LogClearReq):
+    import platform_log as plog
+    plog.clear(req.category or None)
+    return {"ok": True}
+
+
+@app.post("/api/session/restart")
+def session_restart():
+    """Soft restart: drop in-memory session/caches and reload the pkl — no process
+    kill (the window stays open). Fixes a stuck/stale session."""
+    import platform_log as plog
+    _cache["ops_df"] = None
+    _cache["fields"].clear()
+    _cache["registries"].clear()
+    plog.info("session", "Restart requested — clearing cached operators/fields.")
+    return sm.soft_reset()
 
 
 # ─────────────────────────────────────────────────────────────────────────────

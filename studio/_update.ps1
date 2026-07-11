@@ -54,6 +54,14 @@ try {
     $count++
   }
 
+  # The README lives at the repo ROOT (one level above studio/) — copy it in too so
+  # recipients get doc updates as well.
+  $rootReadme = Join-Path (Split-Path $base -Parent) 'README.md'
+  if (Test-Path -LiteralPath $rootReadme) {
+    [System.IO.File]::Copy($rootReadme, (Join-Path $Dest 'README.md'), $true)
+    $count++
+  }
+
   Remove-Item -Recurse -Force -LiteralPath $tmp -ErrorAction SilentlyContinue
   Write-Host "  Updated $count file(s) to the latest version."
 }
