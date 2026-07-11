@@ -31,8 +31,12 @@ if { [ ! -d .git ] && [ ! -d ../.git ]; } && [ -f update_url.txt ]; then
           | while IFS= read -r -d '' f; do
               mkdir -p "$DEST/$(dirname "$f")"; cp -f "$f" "$DEST/$f"
             done )
-        # README lives at the repo root — bring it in too
-        RM="$(dirname "$SRC")/README.md"; [ -f "$RM" ] && cp -f "$RM" "$DEST/README.md"
+        # README + dev docs live at the repo root — put them in the recipient ROOT
+        # (the folder that contains studio/), not inside studio.
+        SRCROOT="$(dirname "$SRC")"; DESTROOT="$(dirname "$DEST")"
+        for doc in README.md DEVELOPERS.md; do
+          [ -f "$SRCROOT/$doc" ] && cp -f "$SRCROOT/$doc" "$DESTROOT/$doc" 2>/dev/null || true
+        done
         echo "  Updated to the latest version."
       fi
     else

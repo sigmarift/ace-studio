@@ -54,13 +54,24 @@ try {
     $count++
   }
 
-  # The README lives at the repo ROOT (one level above studio/) — copy it in too so
-  # recipients get doc updates as well.
-  $rootReadme = Join-Path (Split-Path $base -Parent) 'README.md'
-  if (Test-Path -LiteralPath $rootReadme) {
-    [System.IO.File]::Copy($rootReadme, (Join-Path $Dest 'README.md'), $true)
-    $count++
+  # README + developer docs live at the repo ROOT (one level above studio/). Copy
+  # them into the recipient's ROOT too — the folder that CONTAINS studio — so the
+  # docs sit beside the app folder, not buried inside studio\. Isolated in its own
+  # try so a doc-copy hiccup never aborts the (already-completed) code update.
+  try {
+    $srcRoot  = Split-Path $base -Parent   # repo root inside the extracted archive
+    $destRoot = Split-Path $Dest -Parent   # folder that contains the recipient's studio\
+    if ($destRoot) {
+      foreach ($doc in @('README.md', 'DEVELOPERS.md')) {
+        $srcDoc = Join-Path $srcRoot $doc
+        if (Test-Path -LiteralPath $srcDoc) {
+          [System.IO.File]::Copy($srcDoc, (Join-Path $destRoot $doc), $true)
+          $count++
+        }
+      }
+    }
   }
+  catch { }
 
   Remove-Item -Recurse -Force -LiteralPath $tmp -ErrorAction SilentlyContinue
   Write-Host "  Updated $count file(s) to the latest version."

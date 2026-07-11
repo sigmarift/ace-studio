@@ -324,7 +324,7 @@ def begin_login(email: str = None, password: str = None) -> dict:
             _save_pkl(s)
             _state["session"] = s
             plog.info("session", "Logged in directly — session saved.")
-            return {"state": "done", "remaining": check_session_timeout(s)}
+            return {"state": "done", "remaining": ace.check_session_timeout(s)}
 
         if r.status_code == 401:
             if r.headers.get("WWW-Authenticate") == "persona":
@@ -366,7 +366,7 @@ def complete_login() -> dict:
             _pending["session"] = None
             _pending["location"] = None
             plog.info("session", "Biometrics confirmed — session saved.")
-            return {"state": "done", "remaining": check_session_timeout(s)}
+            return {"state": "done", "remaining": ace.check_session_timeout(s)}
         plog.warn("session", "Biometrics not finished yet — complete it in the browser, then click Finish again.")
         return {"state": "pending",
                 "message": "Biometrics not complete yet. Finish in the browser, then retry."}
