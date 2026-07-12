@@ -547,6 +547,28 @@ class Validator:
             issues.append(Issue(
                 "ARITY", f"{node.name} expects {rng} args, got {n_pos} positional"))
 
+        # HARD RULE (templates + LLM): a vec_* operator reduces a VECTOR datafield to
+        # a scalar, so its data input must be a RAW VECTOR field — never another
+        # operator/expression, a number, a group, or a non-VECTOR field.
+        if node.name.lower().startswith("vec_") and positional:
+            arg0 = positional[0]
+            if isinstance(arg0, Ident):
+                nm = arg0.name
+                ftype = str(self.field_types.get(nm, "")).upper()
+                if nm in self.valid_groups or nm in _NON_FIELD_LITERALS:
+                    issues.append(Issue(
+                        "VEC_BAD_INPUT",
+                        f"vec_* operator {node.name!r} must wrap a VECTOR datafield, not {nm!r}"))
+                elif ftype and ftype != "VECTOR":
+                    issues.append(Issue(
+                        "VEC_BAD_INPUT",
+                        f"vec_* operator {node.name!r} can only wrap a VECTOR field; {nm!r} is {ftype}"))
+            else:
+                issues.append(Issue(
+                    "VEC_BAD_INPUT",
+                    f"vec_* operator {node.name!r} must wrap a raw VECTOR datafield directly, "
+                    f"not an expression/number"))
+
     def _check_arg(self, call, k, arg, pname, issues):
         if pname and pname in INT_PARAM_HINTS and isinstance(arg, Num):
             if (not arg.is_int) or arg.value < 1:

@@ -228,13 +228,18 @@ def _clamp_max_ops(n) -> int:
 
 
 def _validator(alpha_type, datafields_df=None, max_operators=3, require_single_field=True,
-               ignore_vec_in_count=False) -> V.Validator:
+               ignore_vec_in_count=False, check_unknown_fields=True) -> V.Validator:
     known = ftypes = None
     if datafields_df is not None and not getattr(datafields_df, "empty", True) and "id" in datafields_df.columns:
         ids = datafields_df["id"].dropna().astype(str)
-        known = set(ids)
         if "type" in datafields_df.columns:
             ftypes = dict(zip(ids, datafields_df["type"].astype(str)))
+        # Field TYPES are always used (so vec_* → VECTOR-only is enforced), but the
+        # set of KNOWN ids is only enforced when check_unknown_fields is True. Multi-
+        # field templates pass check_unknown_fields=False: any field id is allowed,
+        # yet a VECTOR-typed one still can't be misused by a vec_* operator.
+        if check_unknown_fields:
+            known = set(ids)
     return V.Validator(_registry(alpha_type), known_fields=known, field_types=ftypes,
                        check_unknown_kwargs=True, require_single_field=require_single_field,
                        max_operators=(None if not require_single_field else _clamp_max_ops(max_operators)),
@@ -620,8 +625,11 @@ def expand_template(req: ExpandReq):
     # operator cap, and ANY field id accepted (so users can type their own field
     # directly in the template, not only pick from the selected datasets). Operators
     # are still validated. Single-field templates keep the strict checks.
-    val = _validator(req.alpha_type, (None if req.multi_field else fdf), req.max_operators,
-                     require_single_field=not req.multi_field, ignore_vec_in_count=True)
+    # Pass fdf for TYPES in both modes (so vec_* → VECTOR-only is always enforced);
+    # multi-field just turns off the unknown-field and single-field checks.
+    val = _validator(req.alpha_type, fdf, req.max_operators,
+                     require_single_field=not req.multi_field, ignore_vec_in_count=True,
+                     check_unknown_fields=not req.multi_field)
     results = [{"expr": e, "ok": (r := val.validate(e)).ok, "issues": [i.code for i in r.issues]}
                for e in exprs]
     # Remember which template produced each VALID expansion (best-templates win-rate).
@@ -732,7 +740,9 @@ def _suggest_templates_prompt(req, fields_df):
         "group_zscore({field}, industry), ts_rank({field}, 20); a group is ALWAYS a group identifier "
         "(industry, subindustry, sector, market, exchange, currency), NEVER a number like 0; any other "
         "attribute is keyword=value ONLY if\n"
-        f"the operator's signature defines it; {ops_rule}.\n\n"
+        f"the operator's signature defines it; {ops_rule}. "
+        "vec_* operators may ONLY wrap a RAW VECTOR datafield (never a MATRIX field, a number, or another "
+        "expression — vec_avg(ts_rank({field}, 5)) is INVALID).\n\n"
         f"=== AVAILABLE OPERATORS ===\n{op_summary}\n\n=== DATAFIELDS (type-tagged, for context) ===\n{fs}\n\n"
         "Return ONLY a JSON array of template strings, each containing {field} (and optionally {field2})."
     )
@@ -861,7 +871,10 @@ def _generation_prompt(req, fields_df, ref_expr=""):
         "- Any attribute an operator DOES define is passed as keyword=value (e.g. dense=false, std=4);\n"
         "  include every REQUIRED attribute for that operator.\n"
         "- VECTOR fields MUST be reduced with a vec_* operator before any other operator.\n"
-        "- NEVER use vec_* on MATRIX fields.\n"
+        "- vec_* operators may ONLY wrap a RAW VECTOR datafield — e.g. vec_avg(a_vector_field). NEVER apply\n"
+        "  vec_* to a MATRIX field, to a number, or to another expression/operator (vec_avg(ts_rank(x, 5)) is\n"
+        "  INVALID and will be discarded). If you need a scalar from a vector, reduce the vector field FIRST,\n"
+        "  then apply other operators to the result.\n"
         "- Valid groups: industry, subindustry, sector, market, exchange, currency. Use only operators listed above.\n"
         f"- Use AT MOST {_clamp_max_ops(req.max_operators)} operators per expression "
         "(expressions with more are discarded). Keep them simple.\n"
@@ -1633,7 +1646,8 @@ def _autoprompt_meta(req, fields_df, universes=None, ref_expr="", best_prompt=""
         + ref_instr +
         "4. Instruct that each generated alpha explore a DIFFERENT idea and a DIFFERENT operator family "
         "(time-series, cross-sectional, group-relative, vector, arithmetic/conditional) with NO two alphas "
-        "repeating the same core operator or structure.\n"
+        "repeating the same core operator or structure. State explicitly that vec_* operators may ONLY wrap a "
+        "raw VECTOR datafield — never a MATRIX field, a number, or another expression.\n"
         f"5. Require AT MOST {_clamp_max_ops(req.max_operators)} operators per alpha; EXACTLY ONE datafield per "
         "expression (operators needing 2+ inputs must reuse the SAME field with a different transformation, "
         "never two raw fields); VECTOR fields reduced with a vec_* operator first; windows/lookbacks and "
