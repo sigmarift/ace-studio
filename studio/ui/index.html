@@ -315,7 +315,7 @@ code{font-family:ui-monospace,Consolas,monospace;font-size:11.5px;color:var(--fg
             <option value="n">First N</option>
           </select>
           <input id="t_nfields" type="number" value="20" min="1" style="width:80px;display:none">
-          <span class="pill" id="t_multi" onclick="toggleMultiField()" title="Let a template combine two datafields via {field} and {field2} (e.g. ts_corr({field}, {field2}, 60)). Relaxes validation for templates only — multiple fields allowed, no operator cap, and you may type your own field id.">Multiple Fields</span>
+          <span class="pill" id="t_multi" onclick="toggleMultiField()" title="Let a template combine two datafields via {field} and {field2} (e.g. ts_corr({field}, {field2}, 60)). Relaxes template validation and marks template handoff for multifield simulation.">Multiple Fields</span>
           <label style="margin:0 0 0 6px;align-self:center">Max Ops</label>
           <input id="t_maxops" type="number" value="4" min="1" max="20" title="Max operators per template (vec_* reductions don't count). Separate from Generate." onchange="setMaxOpsTemplate()" style="width:64px;padding:5px 8px">
         </div>
@@ -379,6 +379,9 @@ code{font-family:ui-monospace,Consolas,monospace;font-size:11.5px;color:var(--fg
         <h2>Simulation Settings</h2>
         <input type="hidden" id="s_type" value="REGULAR">
         <input type="hidden" id="s_look" value="20">
+        <div class="filterbar" style="margin-top:2px">
+          <span class="pill" id="s_multifield" onclick="toggleSimMultiField()" title="Allow this simulation to combine multiple raw datafields in one expression. Leave off for single-field alphas.">Multiple Fields</span>
+        </div>
         <div class="grid g2">
           <div><label>Region</label><select id="s_region" onchange="onSimRegion()"></select></div>
           <div><label>Delay</label><input id="s_delay" type="number" value="1" onchange="renderSimPills()"></div>
@@ -599,7 +602,7 @@ const jbadge=s=>s==="done"?"b-ok":s==="error"?"b-bad":s==="cancelled"?"b-warn":"
 
 const DEF={ctx:{region:"USA",universe:"TOP3000",delay:1,instrument_type:"EQUITY"},datasets:[],fields:[],
   selDatasets:[],selFields:[],vecOps:["vec_avg","vec_max","vec_min","vec_norm"],pending:[],ftype:"ALL",fvirgin:false,checks:[],
-  simUni:[],simNeut:[],maxOps:3,maxOpsTemplate:4,multiField:false};
+  simUni:[],simNeut:[],maxOps:3,maxOpsTemplate:4,multiField:false,simMultiField:false};
 let S=Object.assign({},DEF,JSON.parse(localStorage.getItem("ace-studio")||"{}"));
 S.ctx=Object.assign({},DEF.ctx,S.ctx||{});
 let PROV=[];
@@ -958,7 +961,7 @@ async function doGenerate(){
      <h3>Valid (${r.valid.length})</h3><textarea readonly>${esc(r.valid.join("\n"))}</textarea>`+
     (r.rejected.length?`<h3>Still Rejected (${r.rejected.length})</h3><div class="scroll"><table>${r.rejected.map(x=>`<tr><td><code>${esc(x[0])}</code></td><td class="mut">${x[1].map(i=>esc(i.code)).join(", ")}</td></tr>`).join("")}</table></div>`:"");
 }
-function toSim(arr){S.pending=arr;save();go("simulate");}
+function toSim(arr,multiField=false){S.pending=arr;S.simMultiField=!!multiField;save();go("simulate");}
 function setMaxOps(){S.maxOps=Math.max(1,Math.min(12,+document.getElementById("g_maxops").value||3));
   document.getElementById("g_maxops").value=S.maxOps;save();}
 function setMaxOpsTemplate(){S.maxOpsTemplate=Math.max(1,Math.min(20,+document.getElementById("t_maxops").value||4));
@@ -1057,7 +1060,7 @@ async function doExpand(){
   if(d.error){if(d.need_multi_field)alert(d.error);document.getElementById("t_out").innerHTML=`<div class="empty" style="color:var(--bad)">${esc(d.error)}</div>`;return;}
   const valid=d.results.filter(r=>r.ok).map(r=>r.expr);
   document.getElementById("t_out").innerHTML=reportStats(d.report)+
-    `<div class="rowbtns"><button class="btn sm" onclick="toSim(${jarr(valid)})">Send ${valid.length} valid to Simulate →</button></div>
+    `<div class="rowbtns"><button class="btn sm" onclick="toSim(${jarr(valid)},${S.multiField?"true":"false"})">Send ${valid.length} valid to Simulate →</button></div>
      <div class="scroll"><table><thead><tr><th></th><th>expansion</th><th>issues</th></tr></thead><tbody>`+
     d.results.map(r=>`<tr><td><span class="badge ${r.ok?"b-ok":"b-bad"}">${r.ok?"ok":"rej"}</span></td><td><code>${esc(r.expr)}</code></td><td class="mut">${r.issues.join(", ")}</td></tr>`).join("")+`</tbody></table></div>`;
 }
@@ -1098,6 +1101,8 @@ async function clearTemplates(){
 // ---- simulate ----
 function toggleChk(k){S.checks=setSel(S.checks,k,!S.checks.includes(k));save();renderChecks();}
 function renderChecks(){document.querySelectorAll("[data-chk]").forEach(p=>p.classList.toggle("on",S.checks.includes(p.dataset.chk)));}
+function renderSimMultiField(){const p=document.getElementById("s_multifield");if(p)p.classList.toggle("on",!!S.simMultiField);}
+function toggleSimMultiField(){S.simMultiField=!S.simMultiField;save();renderSimMultiField();}
 function toggleUni(u){S.simUni=setSel(S.simUni,u,!S.simUni.includes(u));save();renderSimPills();}
 function toggleNeut(nu){S.simNeut=setSel(S.simNeut,nu,!S.simNeut.includes(nu));save();renderSimPills();}
 function onSimRegion(){renderSimPills();}
@@ -1127,7 +1132,7 @@ function countExpr(){const n=document.getElementById("s_expr").value.split("\n")
 function prefillSim(){if(S.pending&&S.pending.length)document.getElementById("s_expr").value=S.pending.join("\n");
   fillSelect("s_region",optRegions(S.ctx.instrument_type),S.ctx.region);
   document.getElementById("s_delay").value=S.ctx.delay;
-  renderChecks();renderSimPills();}
+  renderChecks();renderSimMultiField();renderSimPills();}
 async function doSimulate(){
   const expressions=document.getElementById("s_expr").value.split("\n").map(s=>s.trim()).filter(Boolean);if(!expressions.length)return;
   const g=id=>document.getElementById(id).value;
@@ -1142,6 +1147,7 @@ async function doSimulate(){
     visualization:g("s_vis")==="true",lookback:+g("s_look"),concurrency:+g("s_conc"),limit_of_multi:+g("s_multi"),
     tag_winners_above:+g("s_win"),dataset_ids:S.selDatasets.length?S.selDatasets:null,field_ids:S.selFields.length?S.selFields:null,
     range_start:+(g("s_from")||0),range_end:(g("s_to").trim()===""?null:+g("s_to")),max_operators:S.maxOps,
+    multi_field:!!S.simMultiField,
     universe:S.ctx.universe,instrument_type:S.ctx.instrument_type},chk);
   const {job_id}=await post("/api/simulate",body);const prog=document.getElementById("s_prog");
   simJob=job_id;document.getElementById("s_stop").style.display="";

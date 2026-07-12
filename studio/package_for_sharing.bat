@@ -5,8 +5,8 @@ REM - drops the private .venv, caches, database, session and __pycache__ (all re
 setlocal
 cd /d "%~dp0"
 
-set "OUTDIR=%USERPROFILE%\Desktop\ACE-Studio-Share"
-set "OUTZIP=%USERPROFILE%\Desktop\ACE-Studio-Share.zip"
+set "OUTDIR=%USERPROFILE%\Desktop\ACE [Studio]"
+set "OUTZIP=%USERPROFILE%\Desktop\ACE [Studio].zip"
 
 echo Building a shareable copy...
 if exist "%OUTDIR%" rmdir /s /q "%OUTDIR%"

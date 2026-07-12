@@ -936,6 +936,7 @@ def generate(req: GenerateReq):
 class SimulateReq(Ctx):
     expressions: list[str]
     alpha_type: str = "REGULAR"
+    multi_field: bool = False           # opt-in: allow expressions with 2+ raw datafields
     universes: list[str] = ["TOP3000"]
     neutralizations: list[str] = ["INDUSTRY"]
     decay: int = 4
@@ -974,7 +975,10 @@ def simulate(req: SimulateReq):
 
         s = _require_session()
         fdf = _select_fields(req, req.dataset_ids, req.field_ids) if req.dataset_ids else None
-        val = _validator(req.alpha_type, fdf, req.max_operators)
+        val = _validator(req.alpha_type, fdf, req.max_operators,
+                         require_single_field=not req.multi_field,
+                         ignore_vec_in_count=req.multi_field,
+                         check_unknown_fields=not req.multi_field)
         valid, rejected = val.partition(req.expressions)
         progress(message=f"{len(valid)} valid · {len(rejected)} rejected by validator")
         progress(log=f"validated {len(req.expressions)} expressions → {len(valid)} valid, {len(rejected)} rejected")
