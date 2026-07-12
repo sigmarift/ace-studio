@@ -140,12 +140,16 @@ def _require_session():
 
 def _operators_df():
     if _cache["ops_df"] is None:
+        s = _require_session()          # raises 409 (clean) when there is no valid session
         try:
-            _cache["ops_df"] = ace.get_operators(_require_session())
+            _cache["ops_df"] = ace.get_operators(s)
+        except HTTPException:
+            raise
         except Exception as e:  # noqa: BLE001
             import platform_log as plog
             plog.error("ace", f"Fetching operators from BRAIN failed: {e}")
-            raise
+            raise HTTPException(503, "Could not load operators from BRAIN — your session may be "
+                                     "stale. Open Settings and Restart Session, or log in again.")
     return _cache["ops_df"]
 
 
@@ -170,15 +174,19 @@ def _fetch_fields(ids, region="USA", universe="TOP3000", delay=1, instrument_typ
     if key in _cache["fields"]:
         return _cache["fields"][key]
     import wqb_data
+    s = _require_session()              # raises 409 (clean) when there is no valid session
     try:
         df = wqb_data.fetch_datafields(
-            ids, s=_require_session(), instrument_type=instrument_type, region=region,
+            ids, s=s, instrument_type=instrument_type, region=region,
             delay=delay, universe=universe, data_type=data_type, search=search,
         )
+    except HTTPException:
+        raise
     except Exception as e:  # noqa: BLE001
         import platform_log as plog
         plog.error("ace", f"Fetching datafields from BRAIN failed: {e}")
-        raise
+        raise HTTPException(503, "Could not load datafields from BRAIN — your session may be "
+                                 "stale. Open Settings and Restart Session, or log in again.")
     raw_n = 0 if (df is None or getattr(df, "empty", True)) else len(df)
     df = _dedup_fields(df)          # unique, valid field ids (see helper)
     try:
@@ -214,12 +222,13 @@ def _select_fields(ctx, dataset_ids, field_ids):
 
 def _clamp_max_ops(n) -> int:
     try:
-        return max(1, min(12, int(n)))
+        return max(1, min(20, int(n)))
     except (TypeError, ValueError):
         return 3
 
 
-def _validator(alpha_type, datafields_df=None, max_operators=3, require_single_field=True) -> V.Validator:
+def _validator(alpha_type, datafields_df=None, max_operators=3, require_single_field=True,
+               ignore_vec_in_count=False) -> V.Validator:
     known = ftypes = None
     if datafields_df is not None and not getattr(datafields_df, "empty", True) and "id" in datafields_df.columns:
         ids = datafields_df["id"].dropna().astype(str)
@@ -228,7 +237,8 @@ def _validator(alpha_type, datafields_df=None, max_operators=3, require_single_f
             ftypes = dict(zip(ids, datafields_df["type"].astype(str)))
     return V.Validator(_registry(alpha_type), known_fields=known, field_types=ftypes,
                        check_unknown_kwargs=True, require_single_field=require_single_field,
-                       max_operators=(None if not require_single_field else _clamp_max_ops(max_operators)))
+                       max_operators=(None if not require_single_field else _clamp_max_ops(max_operators)),
+                       op_count_ignore_prefixes=(("vec_",) if ignore_vec_in_count else ()))
 
 
 def _operators_in(expr: str) -> list:
@@ -302,7 +312,15 @@ def settings_options(refresh: bool = False):
         except Exception:
             pass
     s = _require_session()
-    df = ace.get_instrument_type_region_delay(s)
+    try:
+        df = ace.get_instrument_type_region_delay(s)
+    except HTTPException:
+        raise
+    except Exception as e:  # noqa: BLE001
+        import platform_log as plog
+        plog.error("ace", f"Fetching platform options from BRAIN failed: {e}")
+        raise HTTPException(503, "Could not load options from BRAIN — your session may be "
+                                 "stale. Open Settings and Restart Session, or log in again.")
     records = []
     for _, r in df.iterrows():
         records.append({
@@ -329,6 +347,24 @@ def operators(alpha_type: str = "REGULAR"):
     return {"count": len(out), "operators": out}
 
 
+@app.get("/api/vec_ops")
+def vec_ops(alpha_type: str = "REGULAR"):
+    """The vec_* reduction operators available to THIS user (read from their own
+    operator list — e.g. vec_avg, vec_sum, vec_count). Falls back to a common set if
+    operators can't be fetched (no valid session), so the Templates tab still works."""
+    fallback = ["vec_avg", "vec_sum", "vec_max", "vec_min", "vec_norm",
+                "vec_stddev", "vec_range", "vec_count"]
+    try:
+        reg = _registry(alpha_type)
+        names = sorted({n for n in reg._sigs if str(n).lower().startswith("vec_")})
+        if names:
+            return {"vec_ops": names, "source": "account"}
+    except Exception as e:  # noqa: BLE001 — includes the clean 409/503 when no session
+        import platform_log as plog
+        plog.warn("ace", f"Could not list vec operators ({getattr(e, 'detail', e)}); using defaults.")
+    return {"vec_ops": fallback, "source": "default"}
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # datasets + datafields (mirrors the notebook selection flow)
 # ─────────────────────────────────────────────────────────────────────────────
@@ -338,8 +374,16 @@ def datasets(region="USA", universe="TOP3000", delay: int = 1, instrument_type="
              theme: bool = False, coverage_min: float = 0.0, value_min: float = 0.0,
              category: str = ""):
     s = _require_session()
-    df = ace.get_datasets(s, instrument_type=instrument_type, region=region,
-                          delay=delay, universe=universe, theme=theme)
+    try:
+        df = ace.get_datasets(s, instrument_type=instrument_type, region=region,
+                              delay=delay, universe=universe, theme=theme)
+    except HTTPException:
+        raise
+    except Exception as e:  # noqa: BLE001
+        import platform_log as plog
+        plog.error("ace", f"Fetching datasets from BRAIN failed: {e}")
+        raise HTTPException(503, "Could not load datasets from BRAIN — your session may be "
+                                 "stale. Open Settings and Restart Session, or log in again.")
     if df.empty:
         return {"count": 0, "datasets": []}
     if "coverage" in df.columns and coverage_min > 0:
@@ -543,6 +587,15 @@ def expand_template(req: ExpandReq):
         return JSONResponse(status_code=400, content={
             "error": "No datafields selected. Open the Data tab, fetch fields, and tick some "
                      "(or type field ids in the multi-field 'Extra Fields' box) before previewing."})
+    # Guard: multiple field slots ({field2}, {field3}, …) are only allowed in
+    # multi-field mode. Reject early with a clear, actionable message otherwise.
+    if not req.multi_field:
+        extra = sorted({n for t in tmpls for (n, _typ) in _SLOT_RE.findall(t) if n != "field"})
+        if extra:
+            return JSONResponse(status_code=400, content={
+                "error": "This template uses more than one field slot (" + ", ".join("{" + e + "}" for e in extra)
+                         + "). Turn on ‘Multiple Fields’ first, then preview.",
+                "need_multi_field": True})
     field2 = [f for f in (req.field2_ids or []) if f] or None
     # Fetch types for BOTH slots' fields (incl. field2's), so VECTOR field2 fields
     # get wrapped with a vec_* operator during expansion instead of being rejected.
@@ -568,7 +621,7 @@ def expand_template(req: ExpandReq):
     # directly in the template, not only pick from the selected datasets). Operators
     # are still validated. Single-field templates keep the strict checks.
     val = _validator(req.alpha_type, (None if req.multi_field else fdf), req.max_operators,
-                     require_single_field=not req.multi_field)
+                     require_single_field=not req.multi_field, ignore_vec_in_count=True)
     results = [{"expr": e, "ok": (r := val.validate(e)).ok, "issues": [i.code for i in r.issues]}
                for e in exprs]
     # Remember which template produced each VALID expansion (best-templates win-rate).
@@ -1391,6 +1444,92 @@ def cache_clear():
                      f"operators{', options' if opts else ''}. Session untouched.")
     return {"ok": True, "fields": n_fields, "registries": n_reg,
             "operators": had_ops, "options": opts}
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Support — file a bug/question straight to the project's GitHub issues
+# ─────────────────────────────────────────────────────────────────────────────
+
+class SupportReq(BaseModel):
+    category: str = "bug"          # bug | error | question | feature
+    subject: str = ""
+    message: str = ""
+    contact: str = ""              # optional name / email so the owner can reply
+    include_logs: bool = True
+
+
+def _support_repo():
+    """(owner, repo) parsed from update_url.txt so support issues land in the same repo."""
+    try:
+        url = open(os.path.join(HERE, "update_url.txt")).read().strip()
+        m = re.search(r"/repos/([^/]+)/([^/]+)/", url)
+        if m:
+            return m.group(1), m.group(2)
+    except Exception:
+        pass
+    return None, None
+
+
+@app.get("/api/support/status")
+def support_status():
+    """Whether this copy can file issues (a support token is present)."""
+    owner, repo = _support_repo()
+    tok_path = os.path.join(HERE, "support_token.txt")
+    return {"ready": bool(owner and repo and os.path.exists(tok_path)),
+            "repo": (f"{owner}/{repo}" if owner and repo else None)}
+
+
+@app.post("/api/support")
+def support(req: SupportReq):
+    import urllib.request
+    import platform_log as plog
+    if not (req.message or "").strip():
+        return JSONResponse(status_code=400, content={"error": "Please describe the issue before sending."})
+    subject = (req.subject or "").strip() or "(no subject)"
+    cat = (req.category or "bug").lower()
+    body_lines = [f"**Category:** {cat}", f"**Contact:** {(req.contact or '').strip() or '—'}",
+                  "", (req.message or "").strip()]
+    if req.include_logs:
+        try:
+            rows = plog.entries(None, since=0, limit=40)
+            if rows:
+                tail = "\n".join(f"{r['t']} [{r['category']}/{r['level']}] {r['msg']}" for r in rows[-40:])
+                body_lines += ["", "<details><summary>Recent logs (last 40)</summary>", "",
+                               "```", tail, "```", "</details>"]
+        except Exception:
+            pass
+    body = "\n".join(body_lines)
+
+    owner, repo = _support_repo()
+    tok = ""
+    try:
+        p = os.path.join(HERE, "support_token.txt")
+        if os.path.exists(p):
+            tok = open(p).read().strip()
+    except Exception:
+        tok = ""
+    if not (owner and repo and tok):
+        return JSONResponse(status_code=503, content={
+            "error": "Support isn't connected on this copy yet (no GitHub token). Your message is "
+                     "ready below — please copy it to the app owner.",
+            "fallback": True, "composed": f"{subject}\n\n{body}"})
+
+    payload = json.dumps({"title": f"[{cat}] {subject}", "body": body,
+                          "labels": ["support", cat]}).encode()
+    api = f"https://api.github.com/repos/{owner}/{repo}/issues"
+    request = urllib.request.Request(api, data=payload, method="POST", headers={
+        "Authorization": f"Bearer {tok}", "Accept": "application/vnd.github+json",
+        "User-Agent": "ace-studio-support", "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(request, timeout=25) as resp:
+            data = json.loads(resp.read().decode())
+        plog.info("web", f"Support request filed as issue #{data.get('number')}: {subject!r}")
+        return {"ok": True, "url": data.get("html_url"), "number": data.get("number")}
+    except Exception as e:  # noqa: BLE001
+        plog.error("web", f"Support request failed: {e}")
+        return JSONResponse(status_code=502, content={
+            "error": f"Couldn't reach GitHub to file the report ({e}). Try again, or send the message "
+                     f"to the app owner directly.", "composed": f"{subject}\n\n{body}"})
 
 
 # ─────────────────────────────────────────────────────────────────────────────

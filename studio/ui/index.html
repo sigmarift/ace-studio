@@ -317,7 +317,7 @@ code{font-family:ui-monospace,Consolas,monospace;font-size:11.5px;color:var(--fg
           <input id="t_nfields" type="number" value="20" min="1" style="width:80px;display:none">
           <span class="pill" id="t_multi" onclick="toggleMultiField()" title="Let a template combine two datafields via {field} and {field2} (e.g. ts_corr({field}, {field2}, 60)). Relaxes validation for templates only — multiple fields allowed, no operator cap, and you may type your own field id.">Multiple Fields</span>
           <label style="margin:0 0 0 6px;align-self:center">Max Ops</label>
-          <input id="t_maxops" type="number" value="4" min="1" max="12" title="Max operators per template (separate from Generate)" onchange="setMaxOpsTemplate()" style="width:64px;padding:5px 8px">
+          <input id="t_maxops" type="number" value="4" min="1" max="20" title="Max operators per template (vec_* reductions don't count). Separate from Generate." onchange="setMaxOpsTemplate()" style="width:64px;padding:5px 8px">
         </div>
         <div class="filterbar" id="t_multibar" style="margin-top:8px;display:none">
           <label style="margin:0;align-self:center">Combine</label>
@@ -522,6 +522,41 @@ code{font-family:ui-monospace,Consolas,monospace;font-size:11.5px;color:var(--fg
     </div>
   </section>
 
+  <!-- SUPPORT -->
+  <section class="page" data-p="support">
+    <div class="card" style="max-width:720px">
+      <h2>Get help / report a problem</h2>
+      <p class="sub">Hit a bug or an error? Send it here and it goes straight to the app owner.
+        <span id="sup_status" class="mut"></span></p>
+      <div class="grid g2" style="margin-top:6px">
+        <div><label>Type</label>
+          <select id="sup_cat">
+            <option value="bug">Bug</option>
+            <option value="error">Error message</option>
+            <option value="question">Question</option>
+            <option value="feature">Feature request</option>
+          </select></div>
+        <div><label>Your name or email <span class="mut">(optional, so they can reply)</span></label>
+          <input id="sup_contact" placeholder="e.g. jane@example.com"></div>
+      </div>
+      <label style="margin-top:10px">Subject</label>
+      <input id="sup_subject" placeholder="Short summary (e.g. 'too_many_operators on templates')">
+      <label style="margin-top:10px">What happened?</label>
+      <textarea id="sup_msg" style="min-height:130px" placeholder="Describe the steps, what you expected, and what went wrong. Paste any error text here."></textarea>
+      <label class="chk" style="display:flex;align-items:center;gap:8px;margin-top:10px">
+        <input type="checkbox" id="sup_logs" checked> Attach recent logs (helps diagnose faster)</label>
+      <div class="rowbtns" style="margin-top:12px">
+        <button class="btn" onclick="sendSupport()" id="sup_btn">Send to support</button>
+        <span class="mut" id="sup_out"></span>
+      </div>
+      <div id="sup_fallback" style="display:none;margin-top:12px">
+        <p class="sub" style="margin:0 0 6px">Support isn't connected on this copy — copy the message below and send it to the app owner:</p>
+        <textarea id="sup_composed" style="min-height:120px" readonly></textarea>
+        <div class="rowbtns" style="margin-top:8px"><button class="btn ghost sm" onclick="copySupport()">Copy message</button></div>
+      </div>
+    </div>
+  </section>
+
   </div>
 </main>
 
@@ -535,10 +570,11 @@ const ICON={
   results:'<path d="M3 3v18h18M8 14l3-4 3 3 4-6"/>',
   operators:'<path d="M4 7h16M4 12h16M4 17h16"/>',
   logs:'<path d="M4 4h16v16H4zM7 8h10M7 12h10M7 16h6"/>',
-  settings:'<circle cx="12" cy="12" r="3"/><path d="M19 12a7 7 0 0 0-.1-1l2-1.6-2-3.4-2.4 1a7 7 0 0 0-1.7-1L14.5 2h-4l-.3 2.4a7 7 0 0 0-1.7 1l-2.4-1-2 3.4 2 1.6a7 7 0 0 0 0 2l-2 1.6 2 3.4 2.4-1a7 7 0 0 0 1.7 1l.3 2.4h4l.3-2.4a7 7 0 0 0 1.7-1l2.4 1 2-3.4-2-1.6c.1-.3.1-.7.1-1z"/>'
+  settings:'<circle cx="12" cy="12" r="3"/><path d="M19 12a7 7 0 0 0-.1-1l2-1.6-2-3.4-2.4 1a7 7 0 0 0-1.7-1L14.5 2h-4l-.3 2.4a7 7 0 0 0-1.7 1l-2.4-1-2 3.4 2 1.6a7 7 0 0 0 0 2l-2 1.6 2 3.4 2.4-1a7 7 0 0 0 1.7 1l.3 2.4h4l.3-2.4a7 7 0 0 0 1.7-1l2.4 1 2-3.4-2-1.6c.1-.3.1-.7.1-1z"/>',
+  support:'<circle cx="12" cy="12" r="9"/><path d="M9.2 9.2a2.8 2.8 0 1 1 4.3 2.7c-.9.6-1.5 1-1.5 2.1M12 17h.01"/>'
 };
 const TABS=[["overview","Overview"],["data","Data"],["generate","Generate"],["templates","Templates"],
-  ["simulate","Simulate"],["results","Results"],["operators","Operators"],["logs","Logs"],["settings","Settings"]];
+  ["simulate","Simulate"],["results","Results"],["operators","Operators"],["logs","Logs"],["settings","Settings"],["support","Support"]];
 const nav=document.getElementById("nav");
 TABS.forEach(([id,label])=>{const a=document.createElement("a");a.dataset.t=id;a.onclick=()=>go(id);
   a.innerHTML=`<svg viewBox="0 0 24 24">${ICON[id]}</svg><span>${label}</span>`;nav.appendChild(a);});
@@ -555,7 +591,18 @@ let S=Object.assign({},DEF,JSON.parse(localStorage.getItem("ace-studio")||"{}"))
 S.ctx=Object.assign({},DEF.ctx,S.ctx||{});
 let PROV=[];
 let PREF="";
+let SESS={ok:false};
 let simJob=null;
+// Gate every BRAIN-touching action on a valid session (re-checks live). Prevents
+// requests going out with no session (which otherwise fail deep in the API).
+async function ensureSession(){
+  const s=await j("/api/session");SESS=s||{ok:false};
+  if(!SESS||!SESS.ok){
+    toast("No active BRAIN session — open Settings and log in first.","err");
+    go("settings");return false;
+  }
+  return true;
+}
 let OPTS={records:[]};
 const save=()=>localStorage.setItem("ace-studio",JSON.stringify(S));
 async function j(u,o){
@@ -576,9 +623,10 @@ function go(id){
   document.getElementById("ptitle").textContent=TABS.find(t=>t[0]===id)[1];
   if(id==="operators")loadOps();
   if(id==="data"){if(!OPTS.records.length)loadOptions().then(rebuildDataSelects);else rebuildDataSelects();}
-  if(id==="templates"){renderVecOps();renderMultiField();loadTemplates();loadBestTemplates();syncWS();}
+  if(id==="templates"){loadVecOps();renderMultiField();loadTemplates();loadBestTemplates();syncWS();}
   if(id==="generate"){renderGenContext();genBanner();}
   if(id==="results")loadResults();
+  if(id==="support")loadSupport();
   if(id==="overview")renderOverview();
   if(id==="simulate")prefillSim();
   if(id==="settings"){loadKeys();refreshLoginStatus();}
@@ -620,7 +668,7 @@ function genBanner(){
 
 // session poll
 async function pollSession(){
-  try{const d=await j("/api/session");
+  try{const d=await j("/api/session");SESS=d||{ok:false};
     document.getElementById("sesstime").textContent=d.ok?d.remaining_human:"none — log in";
     document.getElementById("sdot").className="dot "+(d.ok?"ok":"bad");
     const st=await j("/api/store");const si=document.getElementById("storeinfo");
@@ -698,6 +746,7 @@ function readCtx(){S.ctx={region:document.getElementById("d_region").value.trim(
   universe:document.getElementById("d_universe").value.trim()||"TOP3000",delay:+document.getElementById("d_delay").value||1,
   instrument_type:document.getElementById("d_itype").value.trim()||"EQUITY"};save();}
 async function fetchDatasets(){
+  if(!await ensureSession())return;
   readCtx();
   const q=new URLSearchParams({region:S.ctx.region,universe:S.ctx.universe,delay:S.ctx.delay,instrument_type:S.ctx.instrument_type,
     theme:document.getElementById("d_theme").value,coverage_min:document.getElementById("d_cov").value||0,
@@ -740,6 +789,7 @@ function toggleDs(id,on){S.selDatasets=setSel(S.selDatasets,String(id),on);save(
 // ---- data: fields ----
 async function fetchFields(){
   if(!S.selDatasets.length){alert("Select at least one dataset (tick the boxes).");return;}
+  if(!await ensureSession())return;
   const b=document.getElementById("ff_btn");b.disabled=true;b.innerHTML='<span class="spin"></span> fetching…';
   try{const d=await post("/api/datafields",Object.assign({dataset_ids:S.selDatasets,limit:100000,
       data_type:document.getElementById("d_dtype").value,search:document.getElementById("d_search").value.trim()},S.ctx));
@@ -898,7 +948,7 @@ async function doGenerate(){
 function toSim(arr){S.pending=arr;save();go("simulate");}
 function setMaxOps(){S.maxOps=Math.max(1,Math.min(12,+document.getElementById("g_maxops").value||3));
   document.getElementById("g_maxops").value=S.maxOps;save();}
-function setMaxOpsTemplate(){S.maxOpsTemplate=Math.max(1,Math.min(12,+document.getElementById("t_maxops").value||4));
+function setMaxOpsTemplate(){S.maxOpsTemplate=Math.max(1,Math.min(20,+document.getElementById("t_maxops").value||4));
   document.getElementById("t_maxops").value=S.maxOpsTemplate;save();}
 async function loadBestTemplates(){
   const el=document.getElementById("t_best");if(!el)return;
@@ -908,8 +958,24 @@ async function loadBestTemplates(){
 }
 
 // ---- templates ----
-function renderVecOps(){const all=["vec_avg","vec_sum","vec_max","vec_min","vec_norm","vec_stddev","vec_range"];
-  document.getElementById("t_vecops").innerHTML=all.map(o=>`<span class="pill ${S.vecOps.includes(o)?"on":""}" onclick="toggleVec('${o}')">${o}</span>`).join("");}
+const VEC_FALLBACK=["vec_avg","vec_sum","vec_max","vec_min","vec_norm","vec_stddev","vec_range","vec_count"];
+let VECOPS_LOADED=false;
+// Load the vec_* operators THIS user actually has (from their operator list). Falls
+// back to a common set if there's no session. Called when the Templates tab opens.
+async function loadVecOps(force){
+  if(VECOPS_LOADED&&!force){renderVecOps();return;}
+  try{const d=await j("/api/vec_ops");
+    if(d&&Array.isArray(d.vec_ops)&&d.vec_ops.length){
+      S.vecOpsAvail=d.vec_ops;
+      S.vecOps=(S.vecOps||[]).filter(o=>S.vecOpsAvail.includes(o));   // drop ones the user can't use
+      if(!S.vecOps.length)S.vecOps=S.vecOpsAvail.slice(0,Math.min(4,S.vecOpsAvail.length));
+      save();
+    }
+  }catch(e){}
+  VECOPS_LOADED=true;renderVecOps();
+}
+function renderVecOps(){const all=(S.vecOpsAvail&&S.vecOpsAvail.length)?S.vecOpsAvail:VEC_FALLBACK;
+  document.getElementById("t_vecops").innerHTML=all.map(o=>`<span class="pill ${S.vecOps.includes(o)?"on":""}" onclick="toggleVec('${esc(o)}')">${esc(o)}</span>`).join("");}
 function toggleVec(o){S.vecOps=setSel(S.vecOps,o,!S.vecOps.includes(o));save();renderVecOps();}
 const TPL_SINGLE="group_zscore(ts_rank({field}, 60), subindustry)";
 const TPL_MULTI="ts_corr({field}, {field2}, 60)";
@@ -956,16 +1022,26 @@ async function doExpand(){
   if(!S.selFields.length){document.getElementById("t_out").innerHTML='<div class="empty">Select fields in the Data tab first.</div>';return;}
   const tmpls=document.getElementById("t_tmpl").value.split("\n").map(x=>x.trim()).filter(Boolean);
   if(!tmpls.length){document.getElementById("t_out").innerHTML='<div class="empty">Add at least one template.</div>';return;}
+  // Multi-field guard: using {field2}/{field3}/… (or >1 distinct slot) needs the
+  // Multiple Fields toggle ON. Warn with a dialog instead of silently rejecting.
+  if(!S.multiField){
+    const extra=new Set();
+    tmpls.forEach(t=>((t.match(/\{field\d*(?::\w+)?\}/g)||[]).forEach(s=>{const nm=s.replace(/[{}]/g,"").split(":")[0];if(nm!=="field")extra.add(nm);})));
+    if(extra.size){alert("This template uses "+[...extra].map(e=>"{"+e+"}").join(", ")+".\n\nTurn on “Multiple Fields” (the pill above the template box) before previewing, so you can combine several datafields.");return;}
+  }
+  if(!await ensureSession())return;
+  const maxops=Math.max(1,Math.min(20,parseInt((document.getElementById("t_maxops")||{}).value,10)||S.maxOpsTemplate||8));
+  S.maxOpsTemplate=maxops;save();
   let fids=S.selFields.slice();
   if(document.getElementById("t_fieldmode").value==="n"){const n=Math.max(1,+document.getElementById("t_nfields").value||fids.length);fids=fids.slice(0,n);}
   // {field2} from a specific dataset: selected fields belonging to that dataset.
   const f2ds=(document.getElementById("t_field2ds")||{}).value||"";
   const field2=f2ds?S.fields.filter(f=>String(f.dataset_id)===String(f2ds)&&S.selFields.includes(String(f.id))).map(f=>String(f.id)):[];
-  const body=Object.assign({templates:tmpls,field_ids:fids,dataset_ids:S.selDatasets,vec_ops:S.vecOps,max_operators:S.maxOpsTemplate,multi_field:!!S.multiField,category:genContext().category,
+  const body=Object.assign({templates:tmpls,field_ids:fids,dataset_ids:S.selDatasets,vec_ops:S.vecOps,max_operators:maxops,multi_field:!!S.multiField,category:genContext().category,
     combo_mode:(document.getElementById("t_combomode")||{}).value||"all",max_combos:+((document.getElementById("t_maxcombos")||{}).value)||50,
     manual_fields:((document.getElementById("t_manual")||{}).value||"").split(/[\s,]+/).map(x=>x.trim()).filter(Boolean),field2_ids:field2},S.ctx);
   const d=await post("/api/templates/expand",body);
-  if(d.error){document.getElementById("t_out").innerHTML=`<div class="empty" style="color:var(--bad)">${esc(d.error)}</div>`;return;}
+  if(d.error){if(d.need_multi_field)alert(d.error);document.getElementById("t_out").innerHTML=`<div class="empty" style="color:var(--bad)">${esc(d.error)}</div>`;return;}
   const valid=d.results.filter(r=>r.ok).map(r=>r.expr);
   document.getElementById("t_out").innerHTML=reportStats(d.report)+
     `<div class="rowbtns"><button class="btn sm" onclick="toSim(${jarr(valid)})">Send ${valid.length} valid to Simulate →</button></div>
@@ -974,6 +1050,7 @@ async function doExpand(){
 }
 async function suggestTemplates(){
   if(!S.selFields.length){alert("Select some fields in the Data tab first.");return;}
+  if(!await ensureSession())return;
   const b=document.getElementById("st_btn");b.disabled=true;b.innerHTML='<span class="spin"></span> suggesting…';
   const c=genContext();
   const body=Object.assign({dataset_ids:S.selDatasets,field_ids:S.selFields,category:c.category,dataset_names:c.names,n:6,max_operators:S.maxOpsTemplate,multi_field:!!S.multiField},S.ctx);
@@ -1120,7 +1197,7 @@ function applySuggestedCap(n){S.maxOps=n;save();const mo=document.getElementById
 
 // ---- operators ----
 let OPS=[];
-async function loadOps(){if(OPS.length)return;const d=await j("/api/operators");OPS=d.operators;document.getElementById("opcount").textContent="("+d.count+")";renderOps();}
+async function loadOps(){if(OPS.length)return;if(!await ensureSession())return;const d=await j("/api/operators");if(d.error){document.getElementById("opcount").textContent="("+esc(d.error)+")";return;}OPS=d.operators;document.getElementById("opcount").textContent="("+d.count+")";renderOps();}
 function renderOps(){const f=(document.getElementById("opfilter").value||"").toLowerCase();
   document.getElementById("opgrid").innerHTML=OPS.filter(o=>o.name.toLowerCase().includes(f)).map(o=>`<div class="op"><b>${esc(o.name)}</b>(${o.params.map(esc).join(", ")}) <span class="mut">${o.min}${o.max===o.min?"":"–"+(o.max===-1?"∞":o.max)}</span></div>`).join("");}
 
@@ -1185,11 +1262,54 @@ async function resetStore(what){
   await loadProviders();pollSession();loadResults();
 }
 async function clearCache(){
-  if(!confirm("Clear cached datasets, fields & operators? The next fetch will be fresh from BRAIN. You stay logged in."))return;
+  if(!confirm("Clear cached datasets, fields & operators and empty the Data panels? The next fetch will be fresh from BRAIN. You stay logged in."))return;
   const d=await post("/api/cache/clear",{});
   if(d.error){toast(d.error,"err");return;}
+  // Also clear what's shown in the UI so nothing stale lingers on screen.
+  S.datasets=[];S.fields=[];S.selDatasets=[];S.selFields=[];S.pending=[];save();
+  OPS=[];VECOPS_LOADED=false;S.vecOpsAvail=[];
+  try{renderDatasets();renderFields();}catch(e){}
+  const dm=document.getElementById("d_meta");if(dm)dm.textContent="";
+  const fm=document.getElementById("f_meta");if(fm)fm.textContent="";
+  const opc=document.getElementById("opcount");if(opc)opc.textContent="";
+  try{chips();renderOverview();}catch(e){}
   const bits=[];if(d.fields)bits.push(`${d.fields} field set(s)`);if(d.registries)bits.push(`${d.registries} registr${d.registries===1?"y":"ies"}`);if(d.operators)bits.push("operators");if(d.options)bits.push("options");
-  toast("Cache cleared"+(bits.length?" — "+bits.join(", "):" (was already empty)"),"ok");
+  toast("Cache & panels cleared"+(bits.length?" — "+bits.join(", "):""),"ok");
+}
+// ---- support ----
+async function loadSupport(){
+  const el=document.getElementById("sup_status");if(!el)return;
+  try{const d=await j("/api/support/status");
+    el.textContent=d.ready?`Connected → ${d.repo}`:"(not connected on this copy — messages can still be copied to the owner)";
+  }catch(e){el.textContent="";}
+}
+async function sendSupport(){
+  const msg=document.getElementById("sup_msg").value.trim();
+  if(!msg){toast("Please describe the issue first.","warn");return;}
+  const b=document.getElementById("sup_btn"),out=document.getElementById("sup_out");
+  b.disabled=true;b.textContent="Sending…";out.textContent="";
+  const body={category:document.getElementById("sup_cat").value,subject:document.getElementById("sup_subject").value.trim(),
+    message:msg,contact:document.getElementById("sup_contact").value.trim(),include_logs:document.getElementById("sup_logs").checked};
+  const d=await post("/api/support",body);
+  b.disabled=false;b.textContent="Send to support";
+  if(d&&d.ok){
+    out.innerHTML=`sent ✓ <a href="${esc(d.url)}" target="_blank" style="color:var(--acc)">view #${d.number}</a>`;
+    toast("Support request sent — thank you!","ok");
+    document.getElementById("sup_msg").value="";document.getElementById("sup_subject").value="";
+    document.getElementById("sup_fallback").style.display="none";
+    return;
+  }
+  // fallback: show composed message to copy
+  if(d&&d.composed){
+    document.getElementById("sup_fallback").style.display="";
+    document.getElementById("sup_composed").value=d.composed;
+  }
+  out.innerHTML=`<span style="color:var(--bad)">${esc((d&&d.error)||"could not send")}</span>`;
+  toast((d&&d.error)||"Could not send","err");
+}
+function copySupport(){
+  const t=document.getElementById("sup_composed");t.select();
+  try{document.execCommand("copy");toast("Copied — paste it to the app owner","ok");}catch(e){}
 }
 async function loadKeys(){
   const d=await j("/api/keys");const st=d.status||{};

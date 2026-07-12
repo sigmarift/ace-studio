@@ -21,6 +21,11 @@ secrets/
 #  launcher skips auto-update on a dev machine because a .git folder is present.)
 update_token.txt
 
+# Support → GitHub Issues token (Issues:write on the project repo only). Ships in the
+# shared zip so recipients can file bugs, but is NEVER committed. Rotate if leaked.
+support_token.txt
+studio/support_token.txt
+
 # Editor / tooling config (not part of the app)
 .claude/
 

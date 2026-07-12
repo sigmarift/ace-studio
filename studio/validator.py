@@ -226,16 +226,21 @@ def parse(expr: str):
     return _Parser(_tokenize(expr)).parse()
 
 
-def _count_calls(node) -> int:
-    """Number of operator applications (Call nodes) in an expression tree."""
+def _count_calls(node, ignore_prefixes=()) -> int:
+    """Number of operator applications (Call nodes) in an expression tree.
+
+    `ignore_prefixes` (e.g. ('vec_',)) skips operators whose name starts with one of
+    those prefixes when tallying — used so mechanical VECTOR reductions the template
+    engine auto-inserts don't eat into the user's operator budget."""
     if isinstance(node, Call):
-        return 1 + sum(_count_calls(a) for a in node.args)
+        self_count = 0 if (ignore_prefixes and node.name.lower().startswith(ignore_prefixes)) else 1
+        return self_count + sum(_count_calls(a, ignore_prefixes) for a in node.args)
     if isinstance(node, KwArg):
-        return _count_calls(node.value)
+        return _count_calls(node.value, ignore_prefixes)
     if isinstance(node, Unary):
-        return _count_calls(node.operand)
+        return _count_calls(node.operand, ignore_prefixes)
     if isinstance(node, BinOp):
-        return _count_calls(node.left) + _count_calls(node.right)
+        return _count_calls(node.left, ignore_prefixes) + _count_calls(node.right, ignore_prefixes)
     return 0
 
 
@@ -389,6 +394,7 @@ class Validator:
         require_single_field: bool = True,
         check_unknown_kwargs: bool = False,
         max_operators=None,
+        op_count_ignore_prefixes=None,
     ):
         self.reg = registry
         self.known_fields = set(known_fields) if known_fields else None
@@ -397,6 +403,8 @@ class Validator:
         self.valid_groups = set(valid_groups) if valid_groups else set(DEFAULT_GROUPS)
         self.require_single_field = require_single_field
         self.max_operators = max_operators            # cap on operators per expression
+        # operator-name prefixes NOT counted toward max_operators (e.g. ('vec_',))
+        self.op_count_ignore_prefixes = tuple(op_count_ignore_prefixes or ())
         # Off by default: operator definitions don't always enumerate optional
         # keyword attributes, so an unknown-kwarg check risks false positives.
         self.check_unknown_kwargs = check_unknown_kwargs
@@ -413,7 +421,7 @@ class Validator:
         self._walk(ast, issues, fields, parent_call=None)
 
         if self.max_operators is not None:
-            nops = _count_calls(ast)
+            nops = _count_calls(ast, self.op_count_ignore_prefixes)
             if nops > self.max_operators:
                 issues.append(Issue(
                     "TOO_MANY_OPERATORS",
