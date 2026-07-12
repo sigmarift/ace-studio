@@ -46,6 +46,7 @@ os.environ.setdefault("ACE_SESSION_FILE", os.path.join(_ROOT, "session.pkl"))
 import json
 import math
 import re
+import time
 import traceback
 from collections import defaultdict
 
@@ -138,18 +139,33 @@ def _require_session():
     return s
 
 
-def _operators_df():
-    if _cache["ops_df"] is None:
-        s = _require_session()          # raises 409 (clean) when there is no valid session
+def _brain_call(what, fn, *args, tries=3, **kwargs):
+    """Call a BRAIN data function with a few retries. BRAIN intermittently returns a
+    rate-limit / transient error or a non-list body, which makes the vendored helpers
+    throw while building a DataFrame (e.g. 'If using all scalar values…'). A short
+    retry rides over the blip; a persistent failure surfaces as a clean 503 (never a
+    raw pandas traceback)."""
+    import platform_log as plog
+    last = None
+    for attempt in range(tries):
         try:
-            _cache["ops_df"] = ace.get_operators(s)
+            return fn(*args, **kwargs)
         except HTTPException:
             raise
         except Exception as e:  # noqa: BLE001
-            import platform_log as plog
-            plog.error("ace", f"Fetching operators from BRAIN failed: {e}")
-            raise HTTPException(503, "Could not load operators from BRAIN — your session may be "
-                                     "stale. Open Settings and Restart Session, or log in again.")
+            last = e
+            plog.warn("ace", f"{what}: attempt {attempt + 1}/{tries} failed ({e}).")
+            if attempt < tries - 1:
+                time.sleep(1.2 * (attempt + 1))
+    plog.error("ace", f"{what}: failed after {tries} tries — {last}")
+    raise HTTPException(503, f"Could not load {what} from BRAIN — it returned a transient error. "
+                             f"Please try again in a moment (Restart Session in Settings if it persists).")
+
+
+def _operators_df():
+    if _cache["ops_df"] is None:
+        s = _require_session()          # raises 409 (clean) when there is no valid session
+        _cache["ops_df"] = _brain_call("operators", ace.get_operators, s)
     return _cache["ops_df"]
 
 
@@ -175,18 +191,9 @@ def _fetch_fields(ids, region="USA", universe="TOP3000", delay=1, instrument_typ
         return _cache["fields"][key]
     import wqb_data
     s = _require_session()              # raises 409 (clean) when there is no valid session
-    try:
-        df = wqb_data.fetch_datafields(
-            ids, s=s, instrument_type=instrument_type, region=region,
-            delay=delay, universe=universe, data_type=data_type, search=search,
-        )
-    except HTTPException:
-        raise
-    except Exception as e:  # noqa: BLE001
-        import platform_log as plog
-        plog.error("ace", f"Fetching datafields from BRAIN failed: {e}")
-        raise HTTPException(503, "Could not load datafields from BRAIN — your session may be "
-                                 "stale. Open Settings and Restart Session, or log in again.")
+    df = _brain_call("datafields", wqb_data.fetch_datafields, ids, s=s,
+                     instrument_type=instrument_type, region=region, delay=delay,
+                     universe=universe, data_type=data_type, search=search)
     raw_n = 0 if (df is None or getattr(df, "empty", True)) else len(df)
     df = _dedup_fields(df)          # unique, valid field ids (see helper)
     try:
@@ -317,15 +324,7 @@ def settings_options(refresh: bool = False):
         except Exception:
             pass
     s = _require_session()
-    try:
-        df = ace.get_instrument_type_region_delay(s)
-    except HTTPException:
-        raise
-    except Exception as e:  # noqa: BLE001
-        import platform_log as plog
-        plog.error("ace", f"Fetching platform options from BRAIN failed: {e}")
-        raise HTTPException(503, "Could not load options from BRAIN — your session may be "
-                                 "stale. Open Settings and Restart Session, or log in again.")
+    df = _brain_call("options", ace.get_instrument_type_region_delay, s)
     records = []
     for _, r in df.iterrows():
         records.append({
@@ -379,16 +378,8 @@ def datasets(region="USA", universe="TOP3000", delay: int = 1, instrument_type="
              theme: bool = False, coverage_min: float = 0.0, value_min: float = 0.0,
              category: str = ""):
     s = _require_session()
-    try:
-        df = ace.get_datasets(s, instrument_type=instrument_type, region=region,
-                              delay=delay, universe=universe, theme=theme)
-    except HTTPException:
-        raise
-    except Exception as e:  # noqa: BLE001
-        import platform_log as plog
-        plog.error("ace", f"Fetching datasets from BRAIN failed: {e}")
-        raise HTTPException(503, "Could not load datasets from BRAIN — your session may be "
-                                 "stale. Open Settings and Restart Session, or log in again.")
+    df = _brain_call("datasets", ace.get_datasets, s, instrument_type=instrument_type,
+                     region=region, delay=delay, universe=universe, theme=theme)
     if df.empty:
         return {"count": 0, "datasets": []}
     if "coverage" in df.columns and coverage_min > 0:
