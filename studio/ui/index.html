@@ -524,33 +524,46 @@ code{font-family:ui-monospace,Consolas,monospace;font-size:11.5px;color:var(--fg
 
   <!-- SUPPORT -->
   <section class="page" data-p="support">
-    <div class="card" style="max-width:720px">
-      <h2>Get help / report a problem</h2>
-      <p class="sub">Hit a bug or an error? Send it here and it goes straight to the app owner.
-        <span id="sup_status" class="mut"></span></p>
-      <div class="grid g2" style="margin-top:6px">
+    <div class="card" style="max-width:680px">
+      <div style="display:flex;align-items:flex-start;gap:12px;flex-wrap:wrap">
+        <div style="flex:1;min-width:220px">
+          <h2 style="margin:0">Get help &amp; report a problem</h2>
+          <p class="sub" style="margin:6px 0 0">Found a bug or an error? Send it straight to the app owner.
+            Leave a name or email and they can reply.</p>
+        </div>
+        <span id="sup_status" style="white-space:nowrap"></span>
+      </div>
+
+      <div style="height:1px;background:var(--line);margin:16px 0"></div>
+
+      <div class="grid g2">
         <div><label>Type</label>
           <select id="sup_cat">
-            <option value="bug">Bug</option>
-            <option value="error">Error message</option>
-            <option value="question">Question</option>
-            <option value="feature">Feature request</option>
+            <option value="bug">🐞 Bug</option>
+            <option value="error">⚠️ Error message</option>
+            <option value="question">❓ Question</option>
+            <option value="feature">✨ Feature request</option>
           </select></div>
-        <div><label>Your name or email <span class="mut">(optional, so they can reply)</span></label>
+        <div><label>Your name or email <span class="mut">— optional</span></label>
           <input id="sup_contact" placeholder="e.g. jane@example.com"></div>
       </div>
-      <label style="margin-top:10px">Subject</label>
-      <input id="sup_subject" placeholder="Short summary (e.g. 'too_many_operators on templates')">
-      <label style="margin-top:10px">What happened?</label>
-      <textarea id="sup_msg" style="min-height:130px" placeholder="Describe the steps, what you expected, and what went wrong. Paste any error text here."></textarea>
-      <label class="chk" style="display:flex;align-items:center;gap:8px;margin-top:10px">
-        <input type="checkbox" id="sup_logs" checked> Attach recent logs (helps diagnose faster)</label>
-      <div class="rowbtns" style="margin-top:12px">
+      <div style="margin-top:12px"><label>Subject</label>
+        <input id="sup_subject" placeholder="Short summary (e.g. 'too_many_operators on templates')"></div>
+      <div style="margin-top:12px"><label>What happened?</label>
+        <textarea id="sup_msg" style="min-height:140px" placeholder="Describe the steps, what you expected, and what went wrong. Paste any error text here."></textarea></div>
+
+      <label for="sup_logs" style="display:flex;align-items:center;gap:10px;margin:14px 0 0;padding:11px 13px;background:var(--bg);border:1px solid var(--line);border-radius:10px;cursor:pointer;font-size:13px;color:var(--fg);font-weight:400">
+        <input type="checkbox" id="sup_logs" checked style="width:16px;height:16px;flex:none;margin:0;accent-color:var(--acc);cursor:pointer">
+        <span>Attach recent logs <span class="mut">— helps diagnose faster</span></span>
+      </label>
+
+      <div class="rowbtns" style="margin-top:16px">
         <button class="btn" onclick="sendSupport()" id="sup_btn">Send to support</button>
         <span class="mut" id="sup_out"></span>
       </div>
-      <div id="sup_fallback" style="display:none;margin-top:12px">
-        <p class="sub" style="margin:0 0 6px">Support isn't connected on this copy — copy the message below and send it to the app owner:</p>
+
+      <div id="sup_fallback" style="display:none;margin-top:16px;padding-top:16px;border-top:1px solid var(--line)">
+        <p class="sub" style="margin:0 0 8px">Support isn't connected on this copy — copy the message below and send it to the app owner:</p>
         <textarea id="sup_composed" style="min-height:120px" readonly></textarea>
         <div class="rowbtns" style="margin-top:8px"><button class="btn ghost sm" onclick="copySupport()">Copy message</button></div>
       </div>
@@ -1280,8 +1293,12 @@ async function clearCache(){
 async function loadSupport(){
   const el=document.getElementById("sup_status");if(!el)return;
   try{const d=await j("/api/support/status");
-    el.textContent=d.ready?`Connected → ${d.repo}`:"(not connected on this copy — messages can still be copied to the owner)";
-  }catch(e){el.textContent="";}
+    el.innerHTML=d.ready
+      ? '<span class="badge b-ok">● Connected</span>'
+      : '<span class="badge b-warn">not connected</span>';
+    el.title=d.ready?"Reports are delivered to the app owner."
+                    :"No support channel on this copy — you can still copy your message to the owner.";
+  }catch(e){el.innerHTML="";}
 }
 async function sendSupport(){
   const msg=document.getElementById("sup_msg").value.trim();
@@ -1293,7 +1310,7 @@ async function sendSupport(){
   const d=await post("/api/support",body);
   b.disabled=false;b.textContent="Send to support";
   if(d&&d.ok){
-    out.innerHTML=`sent ✓ <a href="${esc(d.url)}" target="_blank" style="color:var(--acc)">view #${d.number}</a>`;
+    out.innerHTML=`<span style="color:var(--ok)">✓ Sent — thank you!</span>${d.number?` <span class="mut">(ref #${d.number})</span>`:""}`;
     toast("Support request sent — thank you!","ok");
     document.getElementById("sup_msg").value="";document.getElementById("sup_subject").value="";
     document.getElementById("sup_fallback").style.display="none";
