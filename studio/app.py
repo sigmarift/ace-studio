@@ -612,6 +612,28 @@ def add_template(t: Template):
     return {"ok": True, "templates": items}
 
 
+class TplName(BaseModel):
+    name: str
+
+
+@app.post("/api/templates/delete")
+def delete_template(req: TplName):
+    """Remove one saved template by name. Note: built-in templates shipped in the
+    app return on the next auto-update; user-added ones stay gone."""
+    items = [x for x in _load_templates() if x.get("name") != req.name]
+    with open(TEMPLATES_FILE, "w") as f:
+        json.dump(items, f, indent=2)
+    return {"ok": True, "templates": items}
+
+
+@app.post("/api/templates/clear")
+def clear_templates():
+    """Delete every saved template (empties templates.json)."""
+    with open(TEMPLATES_FILE, "w") as f:
+        json.dump([], f, indent=2)
+    return {"ok": True, "templates": []}
+
+
 class SuggestReq(Ctx):
     dataset_ids: list[str] | None = None
     field_ids: list[str] | None = None
@@ -1230,6 +1252,13 @@ def post_keys(req: KeysReq):
     return {"status": keymgr.set_keys(req.updates)}
 
 
+@app.post("/api/keys/clear")
+def clear_keys():
+    """Remove every saved API key (from ~/secrets and the process environment)."""
+    updates = {name: keymgr.CLEAR for name in keymgr.PROVIDERS}
+    return {"status": keymgr.set_keys(updates)}
+
+
 @app.get("/api/providers")
 def providers():
     import llm_providers as L
@@ -1337,6 +1366,31 @@ def session_restart():
     _cache["registries"].clear()
     plog.info("session", "Restart requested — clearing cached operators/fields.")
     return sm.soft_reset()
+
+
+@app.post("/api/cache/clear")
+def cache_clear():
+    """Drop cached datasets / fields / operators (and the on-disk options cache) so the
+    next fetch comes fresh from BRAIN. The session (session.pkl) is NEVER touched — you
+    stay logged in."""
+    import platform_log as plog
+    n_fields = len(_cache["fields"])
+    n_reg = len(_cache["registries"])
+    had_ops = _cache["ops_df"] is not None
+    _cache["ops_df"] = None
+    _cache["fields"].clear()
+    _cache["registries"].clear()
+    opts = False
+    try:
+        if os.path.exists(_OPTIONS_FILE):
+            os.remove(_OPTIONS_FILE)
+            opts = True
+    except Exception:
+        pass
+    plog.info("web", f"Cache cleared — {n_fields} field set(s), {n_reg} registr(ies), "
+                     f"operators{', options' if opts else ''}. Session untouched.")
+    return {"ok": True, "fields": n_fields, "registries": n_reg,
+            "operators": had_ops, "options": opts}
 
 
 # ─────────────────────────────────────────────────────────────────────────────

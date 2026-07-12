@@ -201,7 +201,8 @@ code{font-family:ui-monospace,Consolas,monospace;font-size:11.5px;color:var(--fg
     <div class="card ctx">
       <div class="ctxhead"><h2 style="margin:0;font-size:14px">Data Context</h2>
         <span class="mut" style="font-size:12px">flows into every step</span>
-        <button class="btn sm" onclick="fetchDatasets()" id="d_btn" style="margin-left:auto">Fetch datasets</button></div>
+        <button class="btn ghost sm" onclick="clearCache()" id="d_clear" style="margin-left:auto" title="Forget cached datasets, fields &amp; operators so the next fetch is fresh from BRAIN. You stay logged in — the session is not touched.">Clear cache</button>
+        <button class="btn sm" onclick="fetchDatasets()" id="d_btn">Fetch datasets</button></div>
       <div class="ctxgrid">
         <div><label>Instrument</label><select id="d_itype" onchange="onInstrumentChange()"></select></div>
         <div><label>Region</label><select id="d_region" onchange="onRegionChange()"></select></div>
@@ -343,7 +344,9 @@ code{font-family:ui-monospace,Consolas,monospace;font-size:11.5px;color:var(--fg
           <button class="btn" onclick="doExpand()">Preview &amp; validate</button>
           <button class="btn ghost" onclick="saveTemplate()">Save template</button>
         </div>
-        <div class="section">Saved Templates</div><div id="t_list" class="mut">—</div>
+        <div class="section" style="display:flex;align-items:center;gap:8px">Saved Templates
+          <button class="btn ghost sm" style="margin-left:auto;padding:2px 9px" onclick="clearTemplates()" title="Delete all saved templates">Clear all</button>
+        </div><div id="t_list" class="mut">—</div>
         <div class="section">Best Templates <span class="mut" style="font-weight:400;font-size:11px">— by promising alphas produced</span></div>
         <div id="t_best" class="mut">—</div>
       </div>
@@ -422,7 +425,10 @@ code{font-family:ui-monospace,Consolas,monospace;font-size:11.5px;color:var(--fg
     <div class="card ctx">
       <div class="ctxhead"><h2 style="margin:0;font-size:14px">Results &amp; feedback</h2>
         <span class="mut" id="r_count" style="font-size:12px"></span>
-        <button class="btn sm" onclick="loadResults()" style="margin-left:auto">Refresh</button></div>
+        <button class="btn ghost sm" onclick="resetStore('results')" style="margin-left:auto" title="Delete saved promising alphas &amp; fitness — keeps the dedup memory">Clear results</button>
+        <button class="btn ghost sm" onclick="resetStore('seen')" title="Forget which alphas were already simulated so they can run again">Clear dedup</button>
+        <button class="btn ghost sm" onclick="resetStore('all')" style="color:var(--bad)" title="Delete results AND dedup memory">Clear all</button>
+        <button class="btn sm" onclick="loadResults()">Refresh</button></div>
     </div>
     <div class="split" style="flex:1;min-height:0">
       <div class="card respanel">
@@ -455,12 +461,12 @@ code{font-family:ui-monospace,Consolas,monospace;font-size:11.5px;color:var(--fg
       </div>
     </div>
     <div class="split" style="flex:1;min-height:0">
-      <div class="card respanel"><h3 style="margin:0">Session / Login</h3><div id="log_session" class="logbox" style="flex:1;max-height:none"></div></div>
-      <div class="card respanel"><h3 style="margin:0">ACE / BRAIN API</h3><div id="log_ace" class="logbox" style="flex:1;max-height:none"></div></div>
+      <div class="card respanel"><h3 style="margin:0;display:flex;align-items:center">Session / Login<button class="btn ghost sm" style="margin-left:auto;padding:1px 8px" onclick="clearLogs('session')" title="Clear this panel">Clear</button></h3><div id="log_session" class="logbox" style="flex:1;max-height:none"></div></div>
+      <div class="card respanel"><h3 style="margin:0;display:flex;align-items:center">ACE / BRAIN API<button class="btn ghost sm" style="margin-left:auto;padding:1px 8px" onclick="clearLogs('ace')" title="Clear this panel">Clear</button></h3><div id="log_ace" class="logbox" style="flex:1;max-height:none"></div></div>
     </div>
     <div class="split" style="flex:1;min-height:0;margin-top:12px">
-      <div class="card respanel"><h3 style="margin:0">Web / Server</h3><div id="log_web" class="logbox" style="flex:1;max-height:none"></div></div>
-      <div class="card respanel"><h3 style="margin:0">Jobs</h3><div id="log_job" class="logbox" style="flex:1;max-height:none"></div></div>
+      <div class="card respanel"><h3 style="margin:0;display:flex;align-items:center">Web / Server<button class="btn ghost sm" style="margin-left:auto;padding:1px 8px" onclick="clearLogs('web')" title="Clear this panel">Clear</button></h3><div id="log_web" class="logbox" style="flex:1;max-height:none"></div></div>
+      <div class="card respanel"><h3 style="margin:0;display:flex;align-items:center">Jobs<button class="btn ghost sm" style="margin-left:auto;padding:1px 8px" onclick="clearLogs('job')" title="Clear this panel">Clear</button></h3><div id="log_job" class="logbox" style="flex:1;max-height:none"></div></div>
     </div>
   </section>
 
@@ -485,14 +491,14 @@ code{font-family:ui-monospace,Consolas,monospace;font-size:11.5px;color:var(--fg
           changed. Leave a field blank to keep it; type a new value to update.</p>
         <div id="keys_box"></div>
         <div class="rowbtns"><button class="btn" onclick="saveKeys()" id="k_btn">Save keys</button>
+          <button class="btn ghost" onclick="removeAllKeys()">Remove all</button>
           <span class="mut" id="prov_line"></span></div>
       </div>
     </div>
 
     <div class="card">
-      <h2>Active Provider &amp; Data</h2>
-      <p class="sub">Pick which LLM runs first (the rest stay as fallbacks), and reset the dedup / results
-        store when you want to re-simulate or start clean.</p>
+      <h2>Active Provider &amp; Model</h2>
+      <p class="sub">Pick which LLM runs first (the rest stay as fallbacks) and set a model per provider.</p>
       <div class="grid g2">
         <div><label>Active LLM provider</label>
           <select id="prov_select" onchange="setProvider()"></select></div>
@@ -510,13 +516,9 @@ code{font-family:ui-monospace,Consolas,monospace;font-size:11.5px;color:var(--fg
         <button class="btn ghost sm" onclick="loadProviderModels(true)" id="model_refresh">↻ Refresh from my key</button>
         <span class="mut" id="model_hint"></span>
       </div>
-      <div class="section">Reset Databases</div>
-      <div class="rowbtns" style="margin-top:0">
-        <button class="btn ghost" onclick="resetStore('seen')">Reset dedup (seen)</button>
-        <button class="btn ghost" onclick="resetStore('results')">Reset results</button>
-        <button class="btn" onclick="resetStore('all')" style="background:var(--bad)">Reset everything</button>
-        <span class="mut" id="reset_out"></span>
-      </div>
+      <p class="sub" style="margin-top:14px;margin-bottom:0">Clearing / deleting now lives in each tab:
+        <b>Data → Clear cache</b>, <b>Results → Clear</b>, <b>Templates → Clear all / ×</b>,
+        <b>Logs → Clear</b>, and <b>API Keys → Remove</b> above. The session (login) is never affected.</p>
     </div>
   </section>
 
@@ -836,7 +838,7 @@ async function loadLogs(reset){
 }
 function startLogPoll(){loadLogs(true);stopLogPoll();LOG_TIMER=setInterval(loadLogs,1500);}
 function stopLogPoll(){if(LOG_TIMER){clearInterval(LOG_TIMER);LOG_TIMER=null;}}
-async function clearLogs(){try{await post("/api/logs/clear",{});}catch(e){}loadLogs(true);}
+async function clearLogs(cat){try{await post("/api/logs/clear",cat?{category:cat}:{});}catch(e){}loadLogs(true);}
 async function restartSession(){
   const b=document.getElementById("lg_restart");if(b){b.disabled=true;b.textContent="restarting…";}
   try{const r=await post("/api/session/restart",{});
@@ -986,7 +988,22 @@ async function suggestTemplates(){
 }
 async function saveTemplate(){const name=prompt("Template name?");if(!name)return;await post("/api/templates",{name,template:document.getElementById("t_tmpl").value});loadTemplates();}
 async function loadTemplates(){const d=await j("/api/templates");
-  document.getElementById("t_list").innerHTML=(d.templates||[]).length?d.templates.map(t=>`<div class="op" style="cursor:pointer" onclick="document.getElementById('t_tmpl').value=${JSON.stringify(t.template).replace(/"/g,'&quot;')}"><b>${esc(t.name)}</b><br><code>${esc(t.template)}</code></div>`).join(""):"—";}
+  document.getElementById("t_list").innerHTML=(d.templates||[]).length?d.templates.map(t=>{
+    const tv=JSON.stringify(t.template).replace(/"/g,'&quot;'),nm=JSON.stringify(t.name).replace(/"/g,'&quot;');
+    return `<div class="op" style="cursor:pointer" onclick="document.getElementById('t_tmpl').value=${tv}"><button class="btn ghost sm" title="Delete this template" onclick="event.stopPropagation();deleteTemplate(${nm})" style="float:right;padding:0 8px;line-height:1.6">×</button><b>${esc(t.name)}</b><br><code>${esc(t.template)}</code></div>`;
+  }).join(""):"—";}
+async function deleteTemplate(name){
+  if(!confirm(`Delete template “${name}”?`))return;
+  const d=await post("/api/templates/delete",{name});
+  if(d.error){toast(d.error,"err");return;}
+  toast("Template deleted","ok");loadTemplates();
+}
+async function clearTemplates(){
+  if(!confirm("Delete ALL saved templates? (Built-in ones return on the next update.)"))return;
+  const d=await post("/api/templates/clear",{});
+  if(d.error){toast(d.error,"err");return;}
+  toast("All templates cleared","ok");loadTemplates();
+}
 
 // ---- simulate ----
 function toggleChk(k){S.checks=setSel(S.checks,k,!S.checks.includes(k));save();renderChecks();}
@@ -1156,24 +1173,44 @@ async function setProviderModel(){
   genBanner();
 }
 async function resetStore(what){
-  const msg=what==="all"?"Reset EVERYTHING (dedup + results)? This cannot be undone."
-    :what==="seen"?"Reset the dedup store? Previously-simulated alphas can be simulated again."
-    :"Reset the results store? Saved fitness / results will be cleared.";
+  const msg=what==="all"?"Delete EVERYTHING (results + dedup memory)? This cannot be undone."
+    :what==="seen"?"Forget the dedup memory? Previously-simulated alphas can run again."
+    :"Delete saved results? Stored fitness / alphas will be cleared.";
   if(!confirm(msg))return;
-  const out=document.getElementById("reset_out");out.textContent="resetting…";
   const st=await post("/api/store/reset",{seen:what==="seen"||what==="all",results:what==="results"||what==="all"});
-  if(st.error){out.innerHTML=`<span style="color:var(--bad)">${esc(st.error)}</span>`;return;}
-  out.textContent=`done — now ${st.seen} seen · ${st.results} results`;
-  await loadProviders();pollSession();
+  const out=document.getElementById("reset_out");
+  if(st.error){if(out)out.innerHTML=`<span style="color:var(--bad)">${esc(st.error)}</span>`;toast(st.error,"err");return;}
+  if(out)out.textContent=`done — now ${st.seen} seen · ${st.results} results`;
+  toast(`Cleared — now ${st.seen} deduped · ${st.results} results`,"ok");
+  await loadProviders();pollSession();loadResults();
+}
+async function clearCache(){
+  if(!confirm("Clear cached datasets, fields & operators? The next fetch will be fresh from BRAIN. You stay logged in."))return;
+  const d=await post("/api/cache/clear",{});
+  if(d.error){toast(d.error,"err");return;}
+  const bits=[];if(d.fields)bits.push(`${d.fields} field set(s)`);if(d.registries)bits.push(`${d.registries} registr${d.registries===1?"y":"ies"}`);if(d.operators)bits.push("operators");if(d.options)bits.push("options");
+  toast("Cache cleared"+(bits.length?" — "+bits.join(", "):" (was already empty)"),"ok");
 }
 async function loadKeys(){
   const d=await j("/api/keys");const st=d.status||{};
   const names={anthropic:"Claude (Anthropic)",openai:"OpenAI",gemini:"Gemini",deepseek:"DeepSeek",groq:"Groq (free)",huggingface:"Hugging Face"};
   document.getElementById("keys_box").innerHTML=Object.entries(names).map(([k,label])=>{
-    const s=st[k]||{};return `<div class="kv"><span class="name">${label}</span>
+    const s=st[k]||{};
+    const rm=s.set?`<button class="btn ghost sm" title="Remove this key" onclick="removeKey('${k}')" style="padding:2px 8px">Remove</button>`:"";
+    return `<div class="kv"><span class="name">${label}</span>
       <input id="key_${k}" placeholder="${s.set?('saved '+esc(s.hint)):'not set'}" type=password style="flex:1">
-      <span class="st ${s.set?'':''}">${s.set?'<span class="badge b-ok">set</span>':'<span class="badge b-bad">—</span>'}</span></div>`;}).join("");
+      <span class="st">${s.set?'<span class="badge b-ok">set</span>':'<span class="badge b-bad">—</span>'}</span>${rm}</div>`;}).join("");
   loadProviders();
+}
+async function removeKey(k){
+  if(!confirm(`Remove the ${k} key?`))return;
+  await post("/api/keys",{updates:{[k]:"__clear__"}});
+  await loadKeys();genBanner();renderOverview();toast("Key removed","ok");
+}
+async function removeAllKeys(){
+  if(!confirm("Remove ALL saved API keys?"))return;
+  await post("/api/keys/clear",{});
+  await loadKeys();genBanner();renderOverview();toast("All keys removed","ok");
 }
 async function saveKeys(){
   const updates={};["anthropic","openai","gemini","deepseek","groq","huggingface"].forEach(k=>{const v=document.getElementById("key_"+k).value.trim();if(v)updates[k]=v;});
