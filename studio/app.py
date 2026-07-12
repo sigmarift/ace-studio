@@ -1474,7 +1474,8 @@ class SupportReq(BaseModel):
 def _support_repo():
     """(owner, repo) parsed from update_url.txt so support issues land in the same repo."""
     try:
-        url = open(os.path.join(HERE, "update_url.txt")).read().strip()
+        # utf-8-sig so a BOM (Notepad on Windows adds one) doesn't corrupt parsing.
+        url = open(os.path.join(HERE, "update_url.txt"), encoding="utf-8-sig").read().strip()
         m = re.search(r"/repos/([^/]+)/([^/]+)/", url)
         if m:
             return m.group(1), m.group(2)
@@ -1518,7 +1519,9 @@ def support(req: SupportReq):
     try:
         p = os.path.join(HERE, "support_token.txt")
         if os.path.exists(p):
-            tok = open(p).read().strip()
+            # utf-8-sig strips a BOM if the file was saved by Notepad, so the token
+            # (which str.strip() would NOT clean of a leading BOM) stays valid.
+            tok = open(p, encoding="utf-8-sig").read().strip()
     except Exception:
         tok = ""
     if not (owner and repo and tok):
