@@ -235,7 +235,7 @@ def _clamp_max_ops(n) -> int:
 
 
 def _validator(alpha_type, datafields_df=None, max_operators=3, require_single_field=True,
-               ignore_vec_in_count=False, check_unknown_fields=True) -> V.Validator:
+               ignore_vec_in_count=False, check_unknown_fields=True, enforce_op_cap=True) -> V.Validator:
     known = ftypes = None
     if datafields_df is not None and not getattr(datafields_df, "empty", True) and "id" in datafields_df.columns:
         ids = datafields_df["id"].dropna().astype(str)
@@ -247,9 +247,13 @@ def _validator(alpha_type, datafields_df=None, max_operators=3, require_single_f
         # yet a VECTOR-typed one still can't be misused by a vec_* operator.
         if check_unknown_fields:
             known = set(ids)
+    # The operator-count cap steers GENERATION/PREVIEW toward simpler alphas; it is
+    # NOT a correctness rule. enforce_op_cap=False (used at Simulate) keeps every
+    # correctness check but stops re-rejecting already-chosen expressions on count.
+    cap = _clamp_max_ops(max_operators) if (require_single_field and enforce_op_cap) else None
     return V.Validator(_registry(alpha_type), known_fields=known, field_types=ftypes,
                        check_unknown_kwargs=True, require_single_field=require_single_field,
-                       max_operators=(None if not require_single_field else _clamp_max_ops(max_operators)),
+                       max_operators=cap,
                        op_count_ignore_prefixes=(("vec_",) if ignore_vec_in_count else ()))
 
 
@@ -978,7 +982,8 @@ def simulate(req: SimulateReq):
         val = _validator(req.alpha_type, fdf, req.max_operators,
                          require_single_field=not req.multi_field,
                          ignore_vec_in_count=req.multi_field,
-                         check_unknown_fields=not req.multi_field)
+                         check_unknown_fields=not req.multi_field,
+                         enforce_op_cap=False)   # Simulate: keep correctness checks, drop the op-count cap
         valid, rejected = val.partition(req.expressions)
         progress(message=f"{len(valid)} valid · {len(rejected)} rejected by validator")
         progress(log=f"validated {len(req.expressions)} expressions → {len(valid)} valid, {len(rejected)} rejected")
