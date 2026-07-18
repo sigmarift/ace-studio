@@ -404,9 +404,18 @@ def datasets(region="USA", universe="TOP3000", delay: int = 1, instrument_type="
     if "valueScore" in df.columns and value_min > 0:
         df = df[pd.to_numeric(df["valueScore"], errors="coerce").fillna(0) >= value_min]
     if category:
-        cat_col = "category_id" if "category_id" in df.columns else None
-        if cat_col:
-            df = df[df[cat_col].astype(str) == category]
+        # Several categories may be given (comma or space separated, e.g. "pv, model").
+        # Each is matched on its own and the results unioned — never joined into one
+        # string like "pv+model", which matches nothing.
+        cats = {c.strip().lower() for c in re.split(r"[,\s]+", category) if c.strip()}
+        cat_cols = [c for c in ("category_id", "category_name", "category",
+                                "subcategory_id", "subcategory_name") if c in df.columns]
+        if cats and cat_cols:
+            mask = None
+            for col in cat_cols:
+                m = df[col].astype(str).str.lower().isin(cats)
+                mask = m if mask is None else (mask | m)
+            df = df[mask]
     if "valueScore" in df.columns:
         df = df.sort_values("valueScore", ascending=False)
     cols = [c for c in ["id", "name", "description", "coverage", "valueScore", "alphaCount",
@@ -819,12 +828,29 @@ def validate(req: ValidateReq):
 
 def _rich_field_summary(df, max_fields=80):
     """Type-tagged field list enriched with description and crowding, so the model
-    can judge each field's economic role (signal / normalizer / conditioner)."""
+    can judge each field's economic role (signal / normalizer / conditioner).
+
+    Each line carries its dataset, and when several datasets are selected the fields
+    are taken ROUND-ROBIN across them — otherwise a plain head() would spend the whole
+    budget on the first dataset and the model would never see the others.
+    """
     if df is None or getattr(df, "empty", True):
         return "(no specific datafields provided)"
     desc_col = next((c for c in ["description", "desc", "name"] if c in df.columns), None)
+    rows = df
+    if "dataset_id" in df.columns and df["dataset_id"].astype(str).nunique() > 1:
+        groups = [g for _, g in df.groupby(df["dataset_id"].astype(str), sort=False)]
+        picked, i = [], 0
+        while len(picked) < max_fields and any(i < len(g) for g in groups):
+            for g in groups:
+                if i < len(g) and len(picked) < max_fields:
+                    picked.append(g.iloc[i])
+            i += 1
+        rows = pd.DataFrame(picked) if picked else df.head(max_fields)
+    else:
+        rows = df.head(max_fields)
     lines = []
-    for _, r in df.head(max_fields).iterrows():
+    for _, r in rows.iterrows():
         fid = r["id"]
         ftype = str(r.get("type", "MATRIX")).upper()
         desc = (str(r[desc_col])[:70] if desc_col and pd.notna(r.get(desc_col)) else "")
@@ -834,7 +860,8 @@ def _rich_field_summary(df, max_fields=80):
             extra.append("crowded" if n > 500 else ("uncrowded" if n < 50 else f"{n} alphas"))
         if "is_virgin" in df.columns and bool(r.get("is_virgin")):
             extra.append("virgin")
-        tag = "[VECTOR]" if ftype == "VECTOR" else "[MATRIX]"
+        ds = str(r.get("dataset_id") or "").strip() if "dataset_id" in rows.columns else ""
+        tag = f"[{'VECTOR' if ftype == 'VECTOR' else 'MATRIX'}{('|' + ds) if ds else ''}]"
         suffix = (" — " + ", ".join(extra)) if extra else ""
         lines.append(f"  {tag} {fid}: {desc}{suffix}" if desc else f"  {tag} {fid}{suffix}")
     return "\n".join(lines)
@@ -911,6 +938,12 @@ def _generation_prompt(req, fields_df, ref_expr=""):
         "  arithmetic/conditional (if_else, signed_power, ...). NO two expressions may repeat the same core\n"
         "  operator or the same structure. Span ideologies: momentum, mean-reversion, volatility, liquidity,\n"
         "  seasonality, cross-sectional ranking, sector-relative value. Repetitive/near-duplicate alphas are rejected.\n"
+        "- COVER THE WHOLE DATA. The DATAFIELDS list below is the COMPLETE set you may use, and you must\n"
+        "  spread the batch across it. Any field or operator NAMED in the instructions above is only an\n"
+        "  EXAMPLE to illustrate the idea — it is NOT a restriction, and you must NOT build most of the\n"
+        "  alphas from those few. Prefer using as many DIFFERENT datafields as there are expressions.\n"
+        "- If the datafields come from SEVERAL datasets (the dataset is shown per field), every dataset MUST\n"
+        "  contribute at least one alpha — spread them roughly evenly rather than favouring one dataset.\n"
         "Return ONLY a JSON array of expression strings."
     )
     return (f"{head}{ref_block}\n{req.prompt}\n\n=== AVAILABLE OPERATORS ===\n{op_summary}\n\n"
@@ -1703,6 +1736,11 @@ def _autoprompt_meta(req, fields_df, universes=None, ref_expr="", best_prompt=""
         "(time-series, cross-sectional, group-relative, vector, arithmetic/conditional) with NO two alphas "
         "repeating the same core operator or structure. State explicitly that vec_* operators may ONLY wrap a "
         "raw VECTOR datafield — never a MATRIX field, a number, or another expression.\n"
+        "4b. State EXPLICITLY, in the prompt you write, that any datafield or operator you name in the "
+        "descriptions or hypotheses is only an ILLUSTRATIVE EXAMPLE — the generator must explore the FULL "
+        "datafield and operator lists it is given, not just the ones mentioned, and should use as many "
+        "different datafields as there are expressions. Where the fields span SEVERAL datasets, require that "
+        "EVERY dataset contributes at least one alpha, spread roughly evenly.\n"
         f"5. Require AT MOST {_clamp_max_ops(req.max_operators)} operators per alpha; EXACTLY ONE datafield per "
         "expression (operators needing 2+ inputs must reuse the SAME field with a different transformation, "
         "never two raw fields); VECTOR fields reduced with a vec_* operator first; windows/lookbacks and "

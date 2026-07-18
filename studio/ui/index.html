@@ -210,7 +210,8 @@ code{font-family:ui-monospace,Consolas,monospace;font-size:11.5px;color:var(--fg
         <div><label>Universe</label><select id="d_universe" onchange="readCtx()"></select></div>
         <div><label>Min coverage</label><input id="d_cov" type="number" step="0.05" value="0.7"></div>
         <div><label>Min value</label><input id="d_val" type="number" value="0"></div>
-        <div><label>Category</label><input id="d_cat" placeholder="pv, model…"></div>
+        <div><label>Category <span class="mut" style="font-weight:400">— comma separated</span></label>
+          <input id="d_cat" placeholder="e.g. pv, model, analyst" title="One or more categories. Each is matched separately and the results combined."></div>
         <div><label>Theme</label><select id="d_theme"><option value="false">false</option><option value="true">true</option></select></div>
         <div><label>Field type</label><select id="d_dtype"><option>ALL</option><option>MATRIX</option><option>VECTOR</option></select></div>
         <div><label>Field search</label><input id="d_search" placeholder="optional"></div>
@@ -241,8 +242,9 @@ code{font-family:ui-monospace,Consolas,monospace;font-size:11.5px;color:var(--fg
         <div class="filterbar">
           <button class="btn ghost sm" onclick="selectFields('all')">Select shown</button>
           <button class="btn ghost sm" onclick="selectFields('none')">Clear</button>
-          <button class="btn ghost sm" onclick="selectFields('sample')">Sample</button>
+          <button class="btn ghost sm" onclick="selectFields('sample')" title="Randomly pick fields. With 'per dataset' on, it picks this many from EACH selected dataset so every dataset is represented.">Sample</button>
           <input id="f_sampleN" type="number" value="50" min="1" title="how many to sample" style="width:66px;padding:5px 8px">
+          <span class="pill" id="f_perds" onclick="togglePerDs()" title="Sample this many from EACH selected dataset instead of from the whole pool">per dataset</span>
           <span class="mut" id="f_sel" style="margin-left:auto"></span>
         </div>
         <div class="listscroll grow" id="f_list"><div class="empty">Select datasets, then fetch fields.</div></div>
@@ -351,9 +353,16 @@ code{font-family:ui-monospace,Consolas,monospace;font-size:11.5px;color:var(--fg
         </div>
         <div class="section" style="display:flex;align-items:center;gap:8px">Saved Templates
           <button class="btn ghost sm" style="margin-left:auto;padding:2px 9px" onclick="clearTemplates()" title="Delete all saved templates">Clear all</button>
-        </div><div id="t_list" class="mut">—</div>
-        <div class="section">Best Templates <span class="mut" style="font-weight:400;font-size:11px">— by promising alphas produced</span></div>
-        <div id="t_best" class="mut">—</div>
+        </div><div id="t_list" class="mut" style="max-height:190px;overflow:auto">—</div>
+        <div class="section" onclick="toggleBest()" title="Show / hide templates ranked by how many promising alphas they produced"
+             style="display:flex;align-items:center;gap:7px;cursor:pointer;user-select:none">
+          <span id="t_best_caret" style="display:inline-block;width:10px">▸</span>Best Templates
+          <span class="mut" style="font-weight:400;font-size:11px">— click any to reuse</span>
+          <span class="mut" id="t_best_count" style="margin-left:auto;font-weight:400;font-size:11px"></span>
+        </div>
+        <div id="t_best_wrap" style="display:none">
+          <div id="t_best" class="mut" style="max-height:210px;overflow:auto">—</div>
+        </div>
       </div>
       <div class="card" style="margin-bottom:16px">
         <h2>Preview</h2>
@@ -659,7 +668,15 @@ async function ensureSession(){
   return true;
 }
 let OPTS={records:[]};
-const save=()=>localStorage.setItem("ace-studio",JSON.stringify(S));
+// Persist state, but never let it break the app. Fetched datasets/fields can be
+// megabytes (hundreds of rows with descriptions) and blow the ~5MB localStorage
+// quota — so on overflow we retry without those two re-fetchable lists.
+function save(){
+  const write=o=>localStorage.setItem("ace-studio",JSON.stringify(o));
+  try{write(S);return;}catch(e){}
+  try{const {datasets,fields,...slim}=S;write(slim);return;}catch(e){}
+  try{localStorage.removeItem("ace-studio");}catch(e){}
+}
 async function j(u,o){
   let r;
   try{r=await fetch(u,o);}catch(e){return {error:"network error — is the server running?"};}
@@ -689,7 +706,7 @@ function go(id,push){
   document.getElementById("ptitle").textContent=TABS.find(t=>t[0]===id)[1];
   if(id==="operators")loadOps();
   if(id==="data"){if(!OPTS.records.length)loadOptions().then(rebuildDataSelects);else rebuildDataSelects();}
-  if(id==="templates"){loadVecOps();renderMultiField();loadTemplates();loadBestTemplates();syncWS();}
+  if(id==="templates"){loadVecOps();renderMultiField();loadTemplates();renderBestToggle();syncWS();}
   if(id==="generate"){renderGenContext();genBanner();}
   if(id==="results")loadResults();
   if(id==="support")loadSupport();
@@ -893,16 +910,35 @@ function renderFields(){
         <td>${x.alphaCount??"—"}</td></tr>`;}).join("")+`</tbody></table>`;}
   document.getElementById("f_sel").innerHTML=`<b>${S.selFields.length}</b> selected`;
   document.getElementById("f_virgin").classList.toggle("on",S.fvirgin);
+  const pds=document.getElementById("f_perds");if(pds)pds.classList.toggle("on",!!S.perDs);
   document.querySelectorAll("[data-ft]").forEach(p=>p.classList.toggle("on",p.dataset.ft===S.ftype));
   chips();
 }
 function toggleF(id,on){S.selFields=setSel(S.selFields,String(id),on);save();document.getElementById("f_sel").innerHTML=`<b>${S.selFields.length}</b> selected`;chips();}
+function togglePerDs(){S.perDs=!S.perDs;save();
+  const p=document.getElementById("f_perds");if(p)p.classList.toggle("on",!!S.perDs);}
 function selectFields(mode){
-  const shown=filteredFields().map(x=>String(x.id));
+  const shownRows=filteredFields();
+  const shown=shownRows.map(x=>String(x.id));
   if(mode==="all")S.selFields=[...new Set([...S.selFields,...shown])];
   else if(mode==="none")S.selFields=[];
-  else if(mode==="sample"){const n=Math.max(1,+((document.getElementById("f_sampleN")||{}).value)||50);
-    S.selFields=shown.slice().sort(()=>Math.random()-.5).slice(0,n);}
+  else if(mode==="sample"){
+    const n=Math.max(1,+((document.getElementById("f_sampleN")||{}).value)||50);
+    const shuffle=a=>a.slice().sort(()=>Math.random()-.5);
+    if(S.perDs){
+      // N from EACH dataset, so every selected dataset is represented in the sample.
+      const byDs={};
+      shownRows.forEach(f=>{const d=String(f.dataset_id||"?");(byDs[d]=byDs[d]||[]).push(String(f.id));});
+      const picked=[];
+      Object.keys(byDs).forEach(d=>picked.push(...shuffle(byDs[d]).slice(0,n)));
+      S.selFields=[...new Set(picked)];
+      const nds=Object.keys(byDs).length;
+      toast(`Sampled ${S.selFields.length} fields — up to ${n} from each of ${nds} dataset${nds===1?"":"s"}`,"ok");
+    }else{
+      S.selFields=shuffle(shown).slice(0,n);
+      toast(`Sampled ${S.selFields.length} fields from the whole pool`,"ok");
+    }
+  }
   save();renderFields();
 }
 
@@ -1019,10 +1055,38 @@ function setMaxOpsTemplate(){S.maxOpsTemplate=Math.max(1,Math.min(20,+document.g
   document.getElementById("t_maxops").value=S.maxOpsTemplate;save();}
 function setNSuggest(){S.nSuggest=Math.max(1,Math.min(30,+document.getElementById("t_nsuggest").value||6));
   document.getElementById("t_nsuggest").value=S.nSuggest;save();}
+// Best Templates: collapsed by default (keeps the left panel short), state remembered.
+function renderBestToggle(){
+  const w=document.getElementById("t_best_wrap"),c=document.getElementById("t_best_caret");
+  const open=!!S.bestOpen;
+  if(w)w.style.display=open?"":"none";
+  if(c)c.textContent=open?"▾":"▸";
+  if(open)loadBestTemplates();
+}
+function toggleBest(){S.bestOpen=!S.bestOpen;save();renderBestToggle();}
+// A template using {field2}/{field3}… only works with Multiple Fields ON, so reusing
+// one flips that toggle automatically.
+const NEEDS_MULTI=/\{field[2-9]\d*(?::\w+)?\}/;
+function reuseTemplate(tpl){
+  const flip=NEEDS_MULTI.test(tpl)&&!S.multiField;
+  if(flip){S.multiField=true;save();}
+  renderMultiField();                       // may rewrite the example box…
+  const ta=document.getElementById("t_tmpl");
+  if(ta){ta.value=tpl;ta.focus();}          // …so write the real template AFTER it
+  toast(flip?"Loaded — Multiple Fields turned on for this template":"Template loaded","ok");
+}
 async function loadBestTemplates(){
   const el=document.getElementById("t_best");if(!el)return;
-  try{const d=await j("/api/sources/best?kind=template&limit=6");const s=d.sources||[];
-    el.innerHTML=s.length?s.map(x=>`<div class="op"><b>${x.promising}</b> promising <span class="mut">(${Math.round(x.win_rate*100)}% of ${x.total})</span><br><code>${esc(x.label)}</code></div>`).join(""):"— none yet; simulate template alphas to build this.";
+  try{const d=await j("/api/sources/best?kind=template&limit=10");const s=d.sources||[];
+    const cnt=document.getElementById("t_best_count");if(cnt)cnt.textContent=s.length||"";
+    el.innerHTML=s.length?s.map(x=>{
+      const t=JSON.stringify(x.label).replace(/"/g,"&quot;");
+      const multi=NEEDS_MULTI.test(x.label||"");
+      return `<div class="op" style="cursor:pointer" title="Click to reuse this template" onclick="reuseTemplate(${t})">`
+        +`<b>${x.promising}</b> promising <span class="mut">(${Math.round(x.win_rate*100)}% of ${x.total})</span>`
+        +(multi?' <span class="badge b-vec">multi-field</span>':"")
+        +`<br><code>${esc(x.label)}</code></div>`;
+    }).join(""):'<div class="empty">None yet — simulate template alphas to build this.</div>';
   }catch(e){el.textContent="—";}
 }
 
@@ -1138,7 +1202,7 @@ async function saveTemplate(){const name=prompt("Template name?");if(!name)retur
 async function loadTemplates(){const d=await j("/api/templates");
   document.getElementById("t_list").innerHTML=(d.templates||[]).length?d.templates.map(t=>{
     const tv=JSON.stringify(t.template).replace(/"/g,'&quot;'),nm=JSON.stringify(t.name).replace(/"/g,'&quot;');
-    return `<div class="op" style="cursor:pointer" onclick="document.getElementById('t_tmpl').value=${tv}"><button class="btn ghost sm" title="Delete this template" onclick="event.stopPropagation();deleteTemplate(${nm})" style="float:right;padding:0 8px;line-height:1.6">×</button><b>${esc(t.name)}</b><br><code>${esc(t.template)}</code></div>`;
+    return `<div class="op" style="cursor:pointer" title="Click to reuse this template" onclick="reuseTemplate(${tv})"><button class="btn ghost sm" title="Delete this template" onclick="event.stopPropagation();deleteTemplate(${nm})" style="float:right;padding:0 8px;line-height:1.6">×</button><b>${esc(t.name)}</b><br><code>${esc(t.template)}</code></div>`;
   }).join(""):"—";}
 async function deleteTemplate(name){
   if(!confirm(`Delete template “${name}”?`))return;
