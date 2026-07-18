@@ -661,7 +661,7 @@ let simJob=null;
 // requests going out with no session (which otherwise fail deep in the API).
 async function ensureSession(){
   const s=await j("/api/session");SESS=s||{ok:false};
-  if(!SESS||!SESS.ok){
+  if(!sessUsable(SESS)){
     toast("No active BRAIN session — open Settings and log in first.","err");
     go("settings");return false;
   }
@@ -753,8 +753,9 @@ function genBanner(){
 async function pollSession(){
   try{const d=await j("/api/session");SESS=d||{ok:false};
     try{renderSessionPanel(d);}catch(e){}
-    document.getElementById("sesstime").textContent=d.ok?d.remaining_human:"none — log in";
-    document.getElementById("sdot").className="dot "+(d.ok?"ok":"bad");
+    const usable=sessUsable(d);
+    document.getElementById("sesstime").textContent=usable?(d.remaining_human||fmtDur(d.remaining)):"none — log in";
+    document.getElementById("sdot").className="dot "+(usable?"ok":"bad");
     const st=await j("/api/store");const si=document.getElementById("storeinfo");
     si.textContent=`${st.seen} deduped · ${st.results} results`;
     si.title="deduped = alpha configs already simulated (skipped on re-run so you never pay twice); results are browsable in the Results tab";
@@ -1541,15 +1542,38 @@ async function refreshAfterLogin(){
 }
 // Settings → Session panel: when signed in show ONLY the countdown; the email/password
 // form and buttons appear again automatically once the session is gone.
+const fmtDur=s=>{s=Math.max(0,Math.floor(s));const h=Math.floor(s/3600),m=Math.floor(s%3600/60),x=s%60;
+  return (h?h+"h ":"")+(h||m?m+"m ":"")+x+"s";};
+// A session is only usable if it reports ok AND has time left. The server can answer
+// ok:true with remaining:0 (expiry run down, or a network-UNKNOWN probe reusing the
+// last-known value) — treating that as signed in is what hid the login form at 0s.
+const sessUsable=d=>!!(d&&d.ok)&&Math.max(0,+(d.remaining||0))>0;
+let SESS_TICK=null,SESS_REMAIN=0;
+function stopSessTick(){if(SESS_TICK){clearInterval(SESS_TICK);SESS_TICK=null;}}
+function startSessTick(){
+  stopSessTick();
+  SESS_TICK=setInterval(()=>{
+    SESS_REMAIN--;
+    if(SESS_REMAIN<=0){stopSessTick();renderSessionPanel({ok:false,remaining:0});pollSession();return;}
+    const t=document.getElementById("sess_time");if(t)t.textContent=fmtDur(SESS_REMAIN);
+    const h=document.getElementById("sesstime");if(h)h.textContent=fmtDur(SESS_REMAIN);
+  },1000);
+}
 function renderSessionPanel(d){
   const live=document.getElementById("sess_live"),form=document.getElementById("login_form");
   if(!live||!form)return;
-  const ok=!!(d&&d.ok);
+  const ok=sessUsable(d);
   live.style.display=ok?"":"none";
   form.style.display=ok?"none":"";
-  if(ok){const t=document.getElementById("sess_time");if(t)t.textContent=d.remaining_human||"active";}
-  else{const st=document.getElementById("login_status");
-    if(st&&!st.innerHTML.trim())st.innerHTML='<div class="banner">No valid session — sign in below.</div>';}
+  if(ok){
+    SESS_REMAIN=Math.max(0,+(d.remaining||0));
+    const t=document.getElementById("sess_time");if(t)t.textContent=d.remaining_human||fmtDur(SESS_REMAIN);
+    startSessTick();
+  }else{
+    stopSessTick();
+    const st=document.getElementById("login_status");
+    if(st)st.innerHTML='<div class="banner">No valid session — sign in below.</div>';
+  }
 }
 async function refreshLoginStatus(){const d=await j("/api/session");SESS=d||{ok:false};renderSessionPanel(d);}
 async function beginLogin(){
