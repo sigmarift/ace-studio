@@ -306,6 +306,19 @@ def index():
     return FileResponse(UI_FILE)
 
 
+# Deep links: /overview, /generate, … serve the same single-page app so a refresh (or a
+# bookmark) lands back on the right screen. Only known tab names are accepted.
+_PAGES = {"overview", "data", "generate", "templates", "simulate",
+          "results", "operators", "logs", "settings", "support"}
+
+
+@app.get("/{page}")
+def page(page: str):
+    if page not in _PAGES:
+        raise HTTPException(404, "Not found")
+    return FileResponse(UI_FILE)
+
+
 @app.get("/api/session")
 def session_status():
     u = sm.ui_session()
@@ -700,6 +713,25 @@ class SuggestReq(Ctx):
     alpha_type: str = "REGULAR"
 
 
+# Operator-usage rules shared by expression generation AND template suggestion, so an
+# LLM writing templates is held to exactly the same signature discipline as one writing
+# finished alphas. {slot} is "x" for alphas / "{field}" for templates.
+_OPERATOR_RULES = (
+    "- Use each operator STRICTLY according to its signature shown above (correct number of arguments).\n"
+    "- Do NOT attach a keyword attribute to an operator that does not define it. Attributes like\n"
+    "  hump, k, std, constant, dense, factor belong ONLY to the operators whose signature lists them.\n"
+    "- Window / lookback / days are POSITIONAL bare integers: ts_rank({slot}, 20), never ts_rank({slot}, d=20).\n"
+    "- Groups are POSITIONAL too: group_zscore({slot}, industry), NEVER group_zscore({slot}, group=industry).\n"
+    "- A group argument MUST be one of: industry, subindustry, sector, market, exchange, currency — "
+    "NEVER a number. group_zscore({slot}, 0) is INVALID and will be discarded.\n"
+    "- Any attribute an operator DOES define is passed as keyword=value (e.g. dense=false, std=4);\n"
+    "  include every REQUIRED attribute for that operator.\n"
+    "- VECTOR fields MUST be reduced with a vec_* operator before any other operator.\n"
+    "- vec_* operators may ONLY wrap a RAW VECTOR datafield. NEVER apply vec_* to a MATRIX field, a\n"
+    "  number, or another expression — vec_avg(ts_rank({slot}, 5)) is INVALID and will be discarded.\n"
+)
+
+
 def _suggest_templates_prompt(req, fields_df):
     import wqb_llm
     ops = _operators_df()
@@ -735,9 +767,9 @@ def _suggest_templates_prompt(req, fields_df):
         "group_zscore({field}, industry), ts_rank({field}, 20); a group is ALWAYS a group identifier "
         "(industry, subindustry, sector, market, exchange, currency), NEVER a number like 0; any other "
         "attribute is keyword=value ONLY if\n"
-        f"the operator's signature defines it; {ops_rule}. "
-        "vec_* operators may ONLY wrap a RAW VECTOR datafield (never a MATRIX field, a number, or another "
-        "expression — vec_avg(ts_rank({field}, 5)) is INVALID).\n\n"
+        f"the operator's signature defines it; {ops_rule}.\n"
+        "OPERATOR RULES (same discipline as generated alphas — templates violating these are discarded):\n"
+        + _OPERATOR_RULES.replace("{slot}", "{field}") + "\n"
         f"=== AVAILABLE OPERATORS ===\n{op_summary}\n\n=== DATAFIELDS (type-tagged, for context) ===\n{fs}\n\n"
         "Return ONLY a JSON array of template strings, each containing {field} (and optionally {field2})."
     )
@@ -1515,6 +1547,10 @@ def support(req: SupportReq):
     import platform_log as plog
     if not (req.message or "").strip():
         return JSONResponse(status_code=400, content={"error": "Please describe the issue before sending."})
+    words = len((req.message or "").split())
+    if words > 100:
+        return JSONResponse(status_code=400, content={
+            "error": f"Please shorten your description to 100 words or fewer (currently {words})."})
     subject = (req.subject or "").strip() or "(no subject)"
     cat = (req.category or "bug").lower()
     body_lines = [f"**Category:** {cat}", f"**Contact:** {(req.contact or '').strip() or '—'}",

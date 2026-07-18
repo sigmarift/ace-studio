@@ -307,6 +307,8 @@ code{font-family:ui-monospace,Consolas,monospace;font-size:11.5px;color:var(--fg
         <textarea id="t_tmpl" style="min-height:110px">group_zscore(ts_rank({field}, 60), subindustry)</textarea>
         <div class="rowbtns" style="margin-top:8px">
           <button class="btn ghost sm" onclick="suggestTemplates()" id="st_btn">✦ Suggest templates from data</button>
+          <label style="margin:0;align-self:center">How many</label>
+          <input id="t_nsuggest" type="number" value="6" min="1" max="30" title="How many templates the LLM should propose" onchange="setNSuggest()" style="width:64px;padding:5px 8px">
         </div>
         <div class="filterbar" style="margin-top:8px">
           <label style="margin:0;align-self:center">Fields To Use</label>
@@ -527,7 +529,7 @@ code{font-family:ui-monospace,Consolas,monospace;font-size:11.5px;color:var(--fg
 
   <!-- SUPPORT -->
   <section class="page" data-p="support">
-    <div class="card" style="max-width:680px">
+    <div class="card" style="max-width:680px;margin-left:auto;margin-right:auto">
       <div style="display:flex;align-items:flex-start;gap:12px;flex-wrap:wrap">
         <div style="flex:1;min-width:220px">
           <h2 style="margin:0">Get help &amp; report a problem</h2>
@@ -552,8 +554,10 @@ code{font-family:ui-monospace,Consolas,monospace;font-size:11.5px;color:var(--fg
       </div>
       <div style="margin-top:12px"><label>Subject</label>
         <input id="sup_subject" placeholder="Short summary (e.g. 'too_many_operators on templates')"></div>
-      <div style="margin-top:12px"><label>What happened?</label>
-        <textarea id="sup_msg" style="min-height:140px" placeholder="Describe the steps, what you expected, and what went wrong. Paste any error text here."></textarea></div>
+      <div style="margin-top:12px">
+        <label style="display:flex;align-items:center">What happened?
+          <span id="sup_words" class="mut" style="margin-left:auto;font-weight:400">0 / 100 words</span></label>
+        <textarea id="sup_msg" style="min-height:140px" oninput="supWordCount()" placeholder="Describe the steps, what you expected, and what went wrong. Paste any error text here. (max 100 words)"></textarea></div>
 
       <label for="sup_logs" style="display:flex;align-items:center;gap:10px;margin:14px 0 0;padding:11px 13px;background:var(--bg);border:1px solid var(--line);border-radius:10px;cursor:pointer;font-size:13px;color:var(--fg);font-weight:400">
         <input type="checkbox" id="sup_logs" checked style="width:16px;height:16px;flex:none;margin:0;accent-color:var(--acc);cursor:pointer">
@@ -637,7 +641,18 @@ const esc=s=>String(s??"").replace(/[&<>]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt
 const jarr=a=>JSON.stringify(a).replace(/"/g,"&quot;");
 const setSel=(arr,id,on)=>{const s=new Set(arr);on?s.add(id):s.delete(id);return[...s];};
 
-function go(id){
+// ---- routing: each tab has its own URL (/generate, /results…) so a refresh or a
+// bookmark lands back on the same screen. push=false when replaying history.
+function currentTabFromUrl(){
+  const seg=(location.pathname||"/").split("/").filter(Boolean)[0]||"";
+  return TABS.some(t=>t[0]===seg)?seg:"overview";
+}
+function go(id,push){
+  if(!TABS.some(t=>t[0]===id))id="overview";
+  if(push!==false){
+    const url="/"+id;
+    if(location.pathname!==url)history.pushState({tab:id},"",url);
+  }
   document.querySelectorAll(".page").forEach(p=>p.classList.toggle("active",p.dataset.p===id));
   document.querySelectorAll(".nav a").forEach(a=>a.classList.toggle("active",a.dataset.t===id));
   document.getElementById("ptitle").textContent=TABS.find(t=>t[0]===id)[1];
@@ -970,6 +985,8 @@ function setMaxOps(){S.maxOps=Math.max(1,Math.min(12,+document.getElementById("g
   document.getElementById("g_maxops").value=S.maxOps;save();}
 function setMaxOpsTemplate(){S.maxOpsTemplate=Math.max(1,Math.min(20,+document.getElementById("t_maxops").value||4));
   document.getElementById("t_maxops").value=S.maxOpsTemplate;save();}
+function setNSuggest(){S.nSuggest=Math.max(1,Math.min(30,+document.getElementById("t_nsuggest").value||6));
+  document.getElementById("t_nsuggest").value=S.nSuggest;save();}
 async function loadBestTemplates(){
   const el=document.getElementById("t_best");if(!el)return;
   try{const d=await j("/api/sources/best?kind=template&limit=6");const s=d.sources||[];
@@ -1073,7 +1090,9 @@ async function suggestTemplates(){
   if(!await ensureSession())return;
   const b=document.getElementById("st_btn");b.disabled=true;b.innerHTML='<span class="spin"></span> suggesting…';
   const c=genContext();
-  const body=Object.assign({dataset_ids:S.selDatasets,field_ids:S.selFields,category:c.category,dataset_names:c.names,n:6,max_operators:S.maxOpsTemplate,multi_field:!!S.multiField},S.ctx);
+  const nWanted=Math.max(1,Math.min(30,parseInt((document.getElementById("t_nsuggest")||{}).value,10)||S.nSuggest||6));
+  S.nSuggest=nWanted;save();
+  const body=Object.assign({dataset_ids:S.selDatasets,field_ids:S.selFields,category:c.category,dataset_names:c.names,n:nWanted,max_operators:S.maxOpsTemplate,multi_field:!!S.multiField},S.ctx);
   const {job_id}=await post("/api/templates/suggest",body);
   const s=await poll(job_id,()=>{});
   b.disabled=false;b.innerHTML="✦ Suggest templates from data";
@@ -1310,9 +1329,24 @@ async function loadSupport(){
                     :"No support channel on this copy — you can still copy your message to the owner.";
   }catch(e){el.innerHTML="";}
 }
+const SUP_MAX_WORDS=100;
+const supWords=t=>(String(t||"").trim().match(/\S+/g)||[]).length;
+function supWordCount(){
+  const el=document.getElementById("sup_msg"),out=document.getElementById("sup_words");
+  if(!el||!out)return 0;
+  const n=supWords(el.value);
+  out.textContent=`${n} / ${SUP_MAX_WORDS} words`;
+  out.style.color=n>SUP_MAX_WORDS?"var(--bad)":"";
+  return n;
+}
 async function sendSupport(){
   const msg=document.getElementById("sup_msg").value.trim();
   if(!msg){toast("Please describe the issue first.","warn");return;}
+  const n=supWordCount();
+  if(n>SUP_MAX_WORDS){
+    alert(`Please shorten your description to ${SUP_MAX_WORDS} words or fewer (currently ${n}).`);
+    return;
+  }
   const b=document.getElementById("sup_btn"),out=document.getElementById("sup_out");
   b.disabled=true;b.textContent="Sending…";out.textContent="";
   const body={category:document.getElementById("sup_cat").value,subject:document.getElementById("sup_subject").value.trim(),
@@ -1323,6 +1357,7 @@ async function sendSupport(){
     out.innerHTML=`<span style="color:var(--ok)">✓ Sent — thank you!</span>${d.number?` <span class="mut">(ref #${d.number})</span>`:""}`;
     toast("Support request sent — thank you!","ok");
     document.getElementById("sup_msg").value="";document.getElementById("sup_subject").value="";
+    supWordCount();
     document.getElementById("sup_fallback").style.display="none";
     return;
   }
@@ -1417,11 +1452,14 @@ async function init(){
   loadCtxInputs();
   const mo=document.getElementById("g_maxops");if(mo)mo.value=S.maxOps||3;
   const mt=document.getElementById("t_maxops");if(mt)mt.value=S.maxOpsTemplate||4;
+  const ns=document.getElementById("t_nsuggest");if(ns)ns.value=S.nSuggest||6;
   if(S.datasets.length){const cats=[...new Set(S.datasets.map(x=>x.category_id).filter(Boolean))];
     document.getElementById("d_fcat").innerHTML='<option value="">all categories</option>'+cats.map(c=>`<option>${esc(c)}</option>`).join("");renderDatasets();}
   if(S.fields.length)renderFields();
-  go("overview");
+  go(currentTabFromUrl(),false);          // deep link / refresh lands on the right tab
 }
+// Back/forward buttons replay history without pushing a new entry.
+window.addEventListener("popstate",e=>go((e.state&&e.state.tab)||currentTabFromUrl(),false));
 init();
 </script>
 </body>
