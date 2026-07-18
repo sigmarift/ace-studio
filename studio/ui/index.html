@@ -538,12 +538,21 @@ code{font-family:ui-monospace,Consolas,monospace;font-size:11.5px;color:var(--fg
 
         <div style="display:flex;align-items:center;gap:10px">
           <h2 style="margin:0;font-size:15px">API Keys</h2>
-          <button class="btn sm" onclick="saveKeys()" id="k_btn" style="margin-left:auto">Save</button>
-          <button class="btn ghost sm" onclick="removeAllKeys()">Remove all</button>
+          <span class="mut" id="keys_summary" style="margin-left:auto;font-size:12px"></span>
         </div>
-        <p class="sub" style="margin:6px 0 10px">Stored in <code>~/secrets/ace_keys.json</code>. Leave blank to keep;
-          type to update.</p>
-        <div id="keys_box" class="panelscroll" style="max-height:290px"></div>
+        <p class="sub" style="margin:6px 0 10px">Pick a provider, paste its key, Save. Stored in
+          <code>~/secrets/ace_keys.json</code>.</p>
+        <div class="grid g2">
+          <div><label>Provider</label>
+            <select id="key_prov" onchange="onKeyProvChange()"></select></div>
+          <div><label>Key <span id="key_state" class="mut" style="font-weight:400"></span></label>
+            <input id="key_input" type="password" placeholder="paste key…"></div>
+        </div>
+        <div class="rowbtns" style="margin-top:10px">
+          <button class="btn" onclick="saveKey()" id="k_btn">Save key</button>
+          <button class="btn ghost" onclick="removeKey()" id="k_rm">Remove</button>
+          <button class="btn ghost" onclick="removeAllKeys()" style="margin-left:auto">Remove all</button>
+        </div>
         <div class="mut" id="reset_stats" style="display:none"></div>
       </div>
     </div>
@@ -1403,19 +1412,50 @@ function copySupport(){
   const t=document.getElementById("sup_composed");t.select();
   try{document.execCommand("copy");toast("Copied — paste it to the app owner","ok");}catch(e){}
 }
+// API keys: one compact dropdown + one field. Choosing a provider shows whether it
+// already has a key and lets you set or remove just that one.
+let KEYS_STATUS={};
 async function loadKeys(){
-  const d=await j("/api/keys");const st=d.status||{};
-  const names=KEY_PROVIDERS;
-  document.getElementById("keys_box").innerHTML=Object.entries(names).map(([k,label])=>{
-    const s=st[k]||{};
-    const rm=s.set?`<button class="btn ghost sm" title="Remove this key" onclick="removeKey('${k}')" style="padding:2px 8px">Remove</button>`:"";
-    return `<div class="kv"><span class="name">${label}</span>
-      <input id="key_${k}" placeholder="${s.set?('saved '+esc(s.hint)):'not set'}" type=password style="flex:1">
-      <span class="st">${s.set?'<span class="badge b-ok">set</span>':'<span class="badge b-bad">—</span>'}</span>${rm}</div>`;}).join("");
+  const d=await j("/api/keys");KEYS_STATUS=d.status||{};
+  const sel=document.getElementById("key_prov");
+  const all=Object.keys(KEY_PROVIDERS);
+  if(sel){
+    const cur=(sel.value&&KEY_PROVIDERS[sel.value])?sel.value:all[0];
+    sel.innerHTML=all.map(k=>{
+      const s=KEYS_STATUS[k]||{};
+      return `<option value="${esc(k)}">${esc(KEY_PROVIDERS[k])}${s.set?"  ✓ set":"  · not set"}</option>`;
+    }).join("");
+    sel.value=cur;
+  }
+  const n=all.filter(k=>(KEYS_STATUS[k]||{}).set).length;
+  const sum=document.getElementById("keys_summary");
+  if(sum)sum.textContent=`${n} of ${all.length} set`;
+  onKeyProvChange();
   loadProviders();
 }
-async function removeKey(k){
-  if(!confirm(`Remove the ${k} key?`))return;
+function onKeyProvChange(){
+  const sel=document.getElementById("key_prov");if(!sel)return;
+  const k=sel.value,s=KEYS_STATUS[k]||{};
+  const st=document.getElementById("key_state"),inp=document.getElementById("key_input"),rm=document.getElementById("k_rm");
+  if(st)st.innerHTML=s.set?`<span class="badge b-ok">set</span> <span class="mut">${esc(s.hint||"")}</span>`
+                          :'<span class="badge b-bad">not set</span>';
+  if(inp){inp.value="";inp.placeholder=s.set?"saved — type a new key to replace":"paste key…";}
+  if(rm)rm.disabled=!s.set;
+}
+async function saveKey(){
+  const k=document.getElementById("key_prov").value;
+  const inp=document.getElementById("key_input"),v=(inp.value||"").trim();
+  if(!v){toast("Paste a key first.","warn");return;}
+  const b=document.getElementById("k_btn");b.disabled=true;b.textContent="Saving…";
+  await post("/api/keys",{updates:{[k]:v}});
+  b.disabled=false;b.textContent="Save key";
+  await loadKeys();genBanner();renderOverview();
+  toast(`${KEY_PROVIDERS[k]||k} key saved`,"ok");
+}
+async function removeKey(){
+  const k=document.getElementById("key_prov").value;
+  if(!(KEYS_STATUS[k]||{}).set){toast("No key set for that provider.","warn");return;}
+  if(!confirm(`Remove the ${KEY_PROVIDERS[k]||k} key?`))return;
   await post("/api/keys",{updates:{[k]:"__clear__"}});
   await loadKeys();genBanner();renderOverview();toast("Key removed","ok");
 }
@@ -1423,11 +1463,6 @@ async function removeAllKeys(){
   if(!confirm("Remove ALL saved API keys?"))return;
   await post("/api/keys/clear",{});
   await loadKeys();genBanner();renderOverview();toast("All keys removed","ok");
-}
-async function saveKeys(){
-  const updates={};Object.keys(KEY_PROVIDERS).forEach(k=>{const el=document.getElementById("key_"+k);const v=el?el.value.trim():"";if(v)updates[k]=v;});
-  const b=document.getElementById("k_btn");b.disabled=true;b.textContent="Saving…";
-  await post("/api/keys",{updates});await loadKeys();b.disabled=false;b.textContent="Save keys";genBanner();renderOverview();
 }
 
 // ---- settings: login ----
