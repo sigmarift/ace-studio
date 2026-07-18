@@ -283,13 +283,16 @@ code{font-family:ui-monospace,Consolas,monospace;font-size:11.5px;color:var(--fg
           <div class="section">Providers</div>
           <div class="provrow" id="g_prov"></div>
         </div>
-        <div class="rowbtns" style="margin-top:8px"><button class="btn" onclick="doGenerate()" id="g_btn" style="width:100%">Generate</button></div>
       </div>
-      <!-- right: generated alphas -->
+      <!-- right: run the generation + results -->
       <div class="card respanel">
-        <h2 style="margin:0;font-size:14px">Generated Alphas</h2>
-        <div id="g_prog" style="margin-top:6px"></div>
-        <div id="g_out" class="panelscroll"><div class="empty">Generate to see expressions.</div></div>
+        <div style="display:flex;align-items:center;gap:10px">
+          <h2 style="margin:0;font-size:14px">Generated Alphas</h2>
+          <span class="mut" id="g_count" style="font-size:12px"></span>
+          <button class="btn" onclick="doGenerate()" id="g_btn" style="margin-left:auto">✦ Generate</button>
+        </div>
+        <div id="g_prog" style="margin-top:8px"></div>
+        <div id="g_out" class="panelscroll" style="margin-top:8px"><div class="empty">Set up your prompt on the left, then hit <b>Generate</b>.</div></div>
       </div>
     </div>
   </section>
@@ -478,52 +481,71 @@ code{font-family:ui-monospace,Consolas,monospace;font-size:11.5px;color:var(--fg
   <!-- SETTINGS -->
   <section class="page" data-p="settings">
     <div class="split">
-      <div class="card" style="margin-bottom:16px">
-        <h2>Session &amp; Login</h2>
-        <p class="sub">Login is never triggered automatically. If the session is missing or expired, log in
-          here: open the biometrics link, complete it in your browser, then click Finish — the pkl updates.</p>
-        <div id="login_status"></div>
-        <div class="grid g2" style="margin-top:6px">
-          <div><label>Email (only if not stored)</label><input id="l_email" placeholder="leave blank to use saved"></div>
-          <div><label>Password</label><input id="l_pass" type="password" placeholder="leave blank to use saved"></div>
-        </div>
-        <div class="rowbtns"><button class="btn" onclick="beginLogin()" id="l_btn">Begin login</button></div>
-        <div id="login_flow"></div>
-      </div>
-      <div class="card" style="margin-bottom:16px">
-        <h2>API Keys</h2>
-        <p class="sub">Saved to <code>~/secrets/ace_keys.json</code> and applied immediately — they persist until
-          changed. Leave a field blank to keep it; type a new value to update.</p>
-        <div id="keys_box"></div>
-        <div class="rowbtns"><button class="btn" onclick="saveKeys()" id="k_btn">Save keys</button>
-          <button class="btn ghost" onclick="removeAllKeys()">Remove all</button>
-          <span class="mut" id="prov_line"></span></div>
-      </div>
-    </div>
+      <!-- LEFT: session -->
+      <div class="card" style="margin-bottom:0">
+        <h2>Session</h2>
 
-    <div class="card">
-      <h2>Active Provider &amp; Model</h2>
-      <p class="sub">Pick which LLM runs first (the rest stay as fallbacks) and set a model per provider.</p>
-      <div class="grid g2">
-        <div><label>Active LLM provider</label>
-          <select id="prov_select" onchange="setProvider()"></select></div>
-        <div><label>Store contents</label>
-          <div class="mut" id="reset_stats" style="padding-top:9px">—</div></div>
+        <!-- Signed in: just the live countdown, no inputs or buttons -->
+        <div id="sess_live" style="display:none">
+          <div style="display:flex;align-items:center;gap:14px;padding:18px;margin-top:4px;
+                      background:var(--bg);border:1px solid var(--ok);border-radius:12px">
+            <span class="dot ok" style="width:10px;height:10px;flex:none"></span>
+            <div style="flex:1;min-width:0">
+              <div class="mut" style="font-size:11px;letter-spacing:.4px;text-transform:uppercase">Signed in to BRAIN</div>
+              <div id="sess_time" style="font-size:26px;font-weight:600;line-height:1.25;color:var(--ok)">—</div>
+              <div class="mut" style="font-size:12px">remaining on this session</div>
+            </div>
+          </div>
+          <p class="sub" style="margin:12px 0 0">You're all set — nothing to do here. This panel will show the
+            login form again automatically when the session expires.</p>
+        </div>
+
+        <!-- Signed out: the login form -->
+        <div id="login_form" style="display:none">
+          <p class="sub">Login is never triggered automatically. Enter your BRAIN details, open the biometrics
+            link, finish it in your browser, then click Finish.</p>
+          <div id="login_status"></div>
+          <div class="grid g2" style="margin-top:10px">
+            <div><label>Email <span class="mut">— only if not stored</span></label>
+              <input id="l_email" placeholder="leave blank to use saved"></div>
+            <div><label>Password</label>
+              <input id="l_pass" type="password" placeholder="leave blank to use saved"></div>
+          </div>
+          <div class="rowbtns"><button class="btn" onclick="beginLogin()" id="l_btn">Begin login</button></div>
+          <div id="login_flow"></div>
+        </div>
       </div>
-      <div class="section">Model Per Provider</div>
-      <div class="grid g2" style="margin-top:0">
-        <div><label>Set model for</label>
-          <select id="model_prov" onchange="loadProviderModels(true)"></select></div>
-        <div><label>Model <span class="mut" style="font-weight:400">— cheaper / lite first</span></label>
-          <select id="model_sel" onchange="setProviderModel()"></select></div>
+
+      <!-- RIGHT: LLM provider, model, keys -->
+      <div class="card" style="margin-bottom:0">
+        <h2>LLM Provider &amp; Model</h2>
+        <p class="sub">The selected provider is the <b>only</b> one used — no automatic fallback to another vendor.</p>
+
+        <div class="grid g2" style="margin-top:10px">
+          <div><label>Active provider</label>
+            <select id="prov_select" onchange="setProvider()"></select></div>
+          <div><label>Model for <span class="mut" id="model_prov_lbl">—</span></label>
+            <select id="model_sel" onchange="setProviderModel()"></select></div>
+        </div>
+        <div class="rowbtns" style="margin-top:8px">
+          <select id="model_prov" onchange="loadProviderModels(true)" style="max-width:190px" title="Choose which provider's model you're setting"></select>
+          <button class="btn ghost sm" onclick="loadProviderModels(true)" id="model_refresh">↻ Refresh models</button>
+          <span class="mut" id="model_hint"></span>
+        </div>
+        <div class="mut" id="prov_line" style="margin-top:8px;font-size:12px"></div>
+
+        <div style="height:1px;background:var(--line);margin:16px 0"></div>
+
+        <div style="display:flex;align-items:center;gap:10px">
+          <h2 style="margin:0;font-size:15px">API Keys</h2>
+          <button class="btn sm" onclick="saveKeys()" id="k_btn" style="margin-left:auto">Save</button>
+          <button class="btn ghost sm" onclick="removeAllKeys()">Remove all</button>
+        </div>
+        <p class="sub" style="margin:6px 0 10px">Stored in <code>~/secrets/ace_keys.json</code>. Leave blank to keep;
+          type to update.</p>
+        <div id="keys_box" class="panelscroll" style="max-height:290px"></div>
+        <div class="mut" id="reset_stats" style="display:none"></div>
       </div>
-      <div class="rowbtns" style="margin-top:6px">
-        <button class="btn ghost sm" onclick="loadProviderModels(true)" id="model_refresh">↻ Refresh from my key</button>
-        <span class="mut" id="model_hint"></span>
-      </div>
-      <p class="sub" style="margin-top:14px;margin-bottom:0">Clearing / deleting now lives in each tab:
-        <b>Data → Clear cache</b>, <b>Results → Clear</b>, <b>Templates → Clear all / ×</b>,
-        <b>Logs → Clear</b>, and <b>API Keys → Remove</b> above. The session (login) is never affected.</p>
     </div>
   </section>
 
@@ -704,6 +726,7 @@ function genBanner(){
 // session poll
 async function pollSession(){
   try{const d=await j("/api/session");SESS=d||{ok:false};
+    try{renderSessionPanel(d);}catch(e){}
     document.getElementById("sesstime").textContent=d.ok?d.remaining_human:"none — log in";
     document.getElementById("sdot").className="dot "+(d.ok?"ok":"bad");
     const st=await j("/api/store");const si=document.getElementById("storeinfo");
@@ -1245,10 +1268,15 @@ function renderOps(){const f=(document.getElementById("opfilter").value||"").toL
 
 // ---- settings: keys ----
 async function loadProviders(){
-  let d={available:[],preferred:""};try{d=await j("/api/providers");}catch(e){}
+  let d={available:[],preferred:"",used:[]};try{d=await j("/api/providers");}catch(e){}
   PROV=d.available||[];PREF=d.preferred||"";
+  const used=d.used||[];
   const line=document.getElementById("prov_line");
-  if(line)line.textContent=PROV.length?("active: "+PROV.join(", ")):"no providers active";
+  if(line){
+    if(!PROV.length)line.textContent="No providers configured — add an API key below.";
+    else if(PREF&&used.length===1)line.innerHTML=`Generating with <b>${esc(used[0])}</b> only · ${PROV.length} configured`;
+    else line.innerHTML=`Auto — will try: ${used.map(esc).join(" → ")||PROV.map(esc).join(", ")}`;
+  }
   const sel=document.getElementById("prov_select");
   if(sel){sel.innerHTML=['<option value="">auto (first available)</option>']
       .concat(PROV.map(p=>`<option value="${esc(p)}" ${p===PREF?"selected":""}>${esc(p)}</option>`)).join("");
@@ -1276,7 +1304,9 @@ function populateModelProviders(){
 async function loadProviderModels(refresh){
   const psel=document.getElementById("model_prov"),msel=document.getElementById("model_sel"),hint=document.getElementById("model_hint");
   if(!psel||!msel)return;
-  const prov=psel.value;if(!prov){msel.innerHTML="";if(hint)hint.textContent="";return;}
+  const prov=psel.value;
+  const lbl=document.getElementById("model_prov_lbl");if(lbl)lbl.textContent=prov?("— "+prov):"—";
+  if(!prov){msel.innerHTML="";if(hint)hint.textContent="";return;}
   if(refresh&&hint)hint.textContent="checking your key…";
   let d={models:[],current:""};try{d=await j("/api/providers/"+prov+"/models");}catch(e){}
   const models=d.models||[];
@@ -1410,10 +1440,19 @@ async function refreshAfterLogin(){
   try{renderOverview();}catch(e){}
   try{refreshLoginStatus();}catch(e){}
 }
-async function refreshLoginStatus(){const d=await j("/api/session");
-  document.getElementById("login_status").innerHTML=d.ok?
-    `<div class="banner" style="background:#3f9d5a1a;border-color:var(--ok);color:var(--ok)">Session valid — ${esc(d.remaining_human)} remaining.</div>`:
-    `<div class="banner">No valid session. Begin login below.</div>`;}
+// Settings → Session panel: when signed in show ONLY the countdown; the email/password
+// form and buttons appear again automatically once the session is gone.
+function renderSessionPanel(d){
+  const live=document.getElementById("sess_live"),form=document.getElementById("login_form");
+  if(!live||!form)return;
+  const ok=!!(d&&d.ok);
+  live.style.display=ok?"":"none";
+  form.style.display=ok?"none":"";
+  if(ok){const t=document.getElementById("sess_time");if(t)t.textContent=d.remaining_human||"active";}
+  else{const st=document.getElementById("login_status");
+    if(st&&!st.innerHTML.trim())st.innerHTML='<div class="banner">No valid session — sign in below.</div>';}
+}
+async function refreshLoginStatus(){const d=await j("/api/session");SESS=d||{ok:false};renderSessionPanel(d);}
 async function beginLogin(){
   const b=document.getElementById("l_btn");b.disabled=true;b.innerHTML='<span class="spin"></span> contacting BRAIN…';
   const box=document.getElementById("login_flow");
