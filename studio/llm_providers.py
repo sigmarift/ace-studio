@@ -274,9 +274,14 @@ PROVIDER_KEY_ENV = {
     "deepseek": "DEEPSEEK_API_KEY",
     "groq": "GROQ_API_KEY",
     "huggingface": "HF_TOKEN",
+    "openrouter": "OPENROUTER_API_KEY",
+    "mistral": "MISTRAL_API_KEY",
+    "together": "TOGETHER_API_KEY",
+    "xai": "XAI_API_KEY",
 }
 PROVIDER_MODEL_ENV = {p: f"{p.upper()}_MODEL" for p in PROVIDER_KEY_ENV}
-# CLAUDE_MODEL, GEMINI_MODEL, OPENAI_MODEL, DEEPSEEK_MODEL, GROQ_MODEL, HUGGINGFACE_MODEL
+# CLAUDE_MODEL, GEMINI_MODEL, OPENAI_MODEL, DEEPSEEK_MODEL, GROQ_MODEL, HUGGINGFACE_MODEL,
+# OPENROUTER_MODEL, MISTRAL_MODEL, TOGETHER_MODEL, XAI_MODEL
 
 PROVIDER_DEFAULT_MODEL = {
     "claude": "claude-opus-4-8",
@@ -285,20 +290,51 @@ PROVIDER_DEFAULT_MODEL = {
     "deepseek": "deepseek-chat",
     "groq": "llama-3.3-70b-versatile",
     "huggingface": "meta-llama/Llama-3.3-70B-Instruct",
+    "openrouter": "openai/gpt-4o-mini",
+    "mistral": "mistral-large-latest",
+    "together": "meta-llama/Llama-3.3-70B-Instruct-Turbo",
+    "xai": "grok-2-latest",
 }
+# Fallback lists only — used when a live query can't run (no key / offline). The live
+# listing from the user's own key always wins, so newer models appear automatically.
 PROVIDER_KNOWN_MODELS = {
     "claude": ["claude-haiku-4-5-20251001", "claude-sonnet-5", "claude-opus-4-8"],
     "gemini": ["gemini-2.5-flash-lite", "gemini-3.1-flash-lite", "gemini-2.5-flash",
                "gemini-3-flash-preview", "gemini-3.5-flash", "gemini-2.5-pro"],
-    "openai": ["gpt-4o-mini", "gpt-4.1-mini", "gpt-4o", "gpt-4.1", "o4-mini"],
+    "openai": ["gpt-5.1", "gpt-5.1-mini", "gpt-5", "gpt-5-mini", "gpt-4.1", "gpt-4.1-mini",
+               "gpt-4o", "gpt-4o-mini", "o4-mini"],
     "deepseek": ["deepseek-chat", "deepseek-reasoner"],
     "groq": ["llama-3.1-8b-instant", "llama-3.3-70b-versatile"],
     "huggingface": ["meta-llama/Llama-3.3-70B-Instruct", "Qwen/Qwen2.5-72B-Instruct",
                     "deepseek-ai/DeepSeek-V3-0324", "mistralai/Mistral-7B-Instruct-v0.3"],
+    "openrouter": ["openai/gpt-4o-mini", "openai/gpt-4.1-mini", "anthropic/claude-sonnet-4",
+                   "google/gemini-2.5-flash", "deepseek/deepseek-chat",
+                   "meta-llama/llama-3.3-70b-instruct"],
+    "mistral": ["mistral-large-latest", "mistral-small-latest", "open-mistral-nemo"],
+    "together": ["meta-llama/Llama-3.3-70B-Instruct-Turbo", "Qwen/Qwen2.5-72B-Instruct-Turbo",
+                 "deepseek-ai/DeepSeek-V3"],
+    "xai": ["grok-2-latest", "grok-beta"],
 }
 DEEPSEEK_BASE_URL = "https://api.deepseek.com"
 GROQ_BASE_URL = "https://api.groq.com/openai/v1"
 HF_BASE_URL = "https://router.huggingface.co/v1"
+OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
+MISTRAL_BASE_URL = "https://api.mistral.ai/v1"
+TOGETHER_BASE_URL = "https://api.together.xyz/v1"
+XAI_BASE_URL = "https://api.x.ai/v1"
+
+# provider -> OpenAI-compatible base URL (None = real OpenAI). Drives both the live
+# model listing and the provider construction below.
+OPENAI_COMPAT_BASE = {
+    "openai": None,
+    "deepseek": DEEPSEEK_BASE_URL,
+    "groq": GROQ_BASE_URL,
+    "huggingface": HF_BASE_URL,
+    "openrouter": OPENROUTER_BASE_URL,
+    "mistral": MISTRAL_BASE_URL,
+    "together": TOGETHER_BASE_URL,
+    "xai": XAI_BASE_URL,
+}
 
 # Backwards-compatible aliases (used elsewhere / by older callers).
 GEMINI_DEFAULT_MODEL = PROVIDER_DEFAULT_MODEL["gemini"]
@@ -318,20 +354,61 @@ def gemini_model() -> str:            # back-compat
     return provider_model("gemini")
 
 
-def _list_openai_compat(base_url, key, keep=None, cap=80) -> list:
-    if not key or not _has_module("openai"):
+def _filter_model_ids(ids, keep=None, cap=150) -> list:
+    drop = ("embedding", "whisper", "tts", "audio", "image", "moderation", "dall-e",
+            "rerank", "guard", "vision-ocr")
+    out, seen = [], set()
+    for i in ids:
+        i = str(i or "").strip()
+        if not i or i in seen:
+            continue
+        low = i.lower()
+        if any(d in low for d in drop):
+            continue
+        if keep and not any(k in low for k in keep):
+            continue
+        seen.add(i)
+        out.append(i)
+    return out[:cap]
+
+
+def _list_openai_http(base_url, key, cap=200) -> list:
+    """List models straight over HTTP from any OpenAI-compatible /models endpoint.
+    Used when the `openai` SDK isn't installed (or its call fails) so the picker still
+    shows what the user's key can actually reach instead of a stale hardcoded list."""
+    if not key:
         return []
+    import urllib.request
+    url = (base_url or "https://api.openai.com/v1").rstrip("/") + "/models"
+    req = urllib.request.Request(url, headers={"Authorization": f"Bearer {key}",
+                                               "User-Agent": "ace-studio"})
     try:
-        from openai import OpenAI
-        client = OpenAI(base_url=base_url, api_key=key, timeout=15.0, max_retries=1)
-        ids = [m.id for m in client.models.list().data]
+        with urllib.request.urlopen(req, timeout=20) as r:
+            data = json.loads(r.read().decode())
     except Exception:
         return []
-    drop = ("embedding", "whisper", "tts", "audio", "image", "moderation", "dall-e", "rerank")
-    ids = [i for i in ids if not any(d in i.lower() for d in drop)]
-    if keep:
-        ids = [i for i in ids if any(k in i.lower() for k in keep)]
-    return ids[:cap]
+    items = data.get("data") if isinstance(data, dict) else data
+    if not isinstance(items, list):
+        return []
+    return [(m.get("id") if isinstance(m, dict) else str(m)) for m in items][:cap]
+
+
+def _list_openai_compat(base_url, key, keep=None, cap=150) -> list:
+    """Model ids for an OpenAI-compatible provider: SDK first, plain HTTP as a
+    fallback, so a missing `openai` package never hides models the user has."""
+    if not key:
+        return []
+    ids = []
+    if _has_module("openai"):
+        try:
+            from openai import OpenAI
+            client = OpenAI(base_url=base_url, api_key=key, timeout=15.0, max_retries=1)
+            ids = [m.id for m in client.models.list().data]
+        except Exception:
+            ids = []
+    if not ids:
+        ids = _list_openai_http(base_url, key)
+    return _filter_model_ids(ids, keep, cap)
 
 
 def _list_claude(key) -> list:
@@ -375,11 +452,10 @@ def list_models(provider: str, key=None) -> list:
     elif provider == "claude":
         live = _list_claude(key)
     elif provider == "openai":
-        live = _list_openai_compat(None, key, keep=("gpt", "o1", "o3", "o4", "chatgpt"))
-    elif provider == "deepseek":
-        live = _list_openai_compat(DEEPSEEK_BASE_URL, key)
-    elif provider == "groq":
-        live = _list_openai_compat(GROQ_BASE_URL, key)
+        # keep chat-capable families only; 'gpt' matches gpt-4o/4.1/5/5.1/… as they ship
+        live = _list_openai_compat(None, key, keep=("gpt", "o1", "o3", "o4", "o5", "chatgpt"))
+    elif provider in OPENAI_COMPAT_BASE:
+        live = _list_openai_compat(OPENAI_COMPAT_BASE[provider], key)
     else:
         live = []
     if not live:
@@ -440,20 +516,61 @@ def huggingface_provider(model=None):
                         base_url=HF_BASE_URL, key_env="HF_TOKEN", json_mode=False)
 
 
-def default_chain(preferred=None):
-    """Build a fallback chain from whatever is configured. If `preferred` names an
-    available provider, it goes first; the rest remain as fallbacks."""
-    candidates = [
+def openrouter_provider(model=None):
+    # OpenRouter proxies many vendors behind one OpenAI-compatible API.
+    return OpenAICompat("openrouter", model or provider_model("openrouter"),
+                        base_url=OPENROUTER_BASE_URL, key_env="OPENROUTER_API_KEY", json_mode=False)
+
+
+def mistral_provider(model=None):
+    return OpenAICompat("mistral", model or provider_model("mistral"),
+                        base_url=MISTRAL_BASE_URL, key_env="MISTRAL_API_KEY", json_mode=False)
+
+
+def together_provider(model=None):
+    return OpenAICompat("together", model or provider_model("together"),
+                        base_url=TOGETHER_BASE_URL, key_env="TOGETHER_API_KEY", json_mode=False)
+
+
+def xai_provider(model=None):
+    return OpenAICompat("xai", model or provider_model("xai"),
+                        base_url=XAI_BASE_URL, key_env="XAI_API_KEY", json_mode=False)
+
+
+def _all_candidates():
+    return [
         ClaudeProvider(),
         GeminiProvider(),
         openai_provider(),
         deepseek_provider(),
         groq_provider(),
         huggingface_provider(),
+        openrouter_provider(),
+        mistral_provider(),
+        together_provider(),
+        xai_provider(),
     ]
-    avail = [p for p in candidates if p.available()]
+
+
+def all_available():
+    """Every provider that has a key configured. Use this to populate the UI picker —
+    NOT for generation (see default_chain)."""
+    return [p for p in _all_candidates() if p.available()]
+
+
+def default_chain(preferred=None):
+    """Providers used for GENERATION.
+
+    When the user has pinned a provider, ONLY that provider is used — no silent
+    fallback to another vendor (which would spend a different key than intended).
+    If the pinned provider has no key configured, fall back to whatever is available
+    so the app still works.
+    """
+    avail = all_available()
     if preferred:
-        avail.sort(key=lambda p: 0 if p.name == preferred else 1)  # stable: preferred first
+        only = [p for p in avail if p.name == preferred]
+        if only:
+            return only
     return avail
 
 

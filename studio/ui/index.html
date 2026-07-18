@@ -605,6 +605,10 @@ const DEF={ctx:{region:"USA",universe:"TOP3000",delay:1,instrument_type:"EQUITY"
   simUni:[],simNeut:[],maxOps:3,maxOpsTemplate:4,multiField:false,simMultiField:false};
 let S=Object.assign({},DEF,JSON.parse(localStorage.getItem("ace-studio")||"{}"));
 S.ctx=Object.assign({},DEF.ctx,S.ctx||{});
+// API-key providers shown in Settings (key name → label). Must match keys.py PROVIDERS.
+const KEY_PROVIDERS={anthropic:"Claude (Anthropic)",openai:"OpenAI",gemini:"Gemini",
+  deepseek:"DeepSeek",groq:"Groq (free)",huggingface:"Hugging Face",
+  openrouter:"OpenRouter (many models)",mistral:"Mistral",together:"Together AI",xai:"xAI (Grok)"};
 let PROV=[];
 let PREF="";
 let SESS={ok:false};
@@ -1336,7 +1340,7 @@ function copySupport(){
 }
 async function loadKeys(){
   const d=await j("/api/keys");const st=d.status||{};
-  const names={anthropic:"Claude (Anthropic)",openai:"OpenAI",gemini:"Gemini",deepseek:"DeepSeek",groq:"Groq (free)",huggingface:"Hugging Face"};
+  const names=KEY_PROVIDERS;
   document.getElementById("keys_box").innerHTML=Object.entries(names).map(([k,label])=>{
     const s=st[k]||{};
     const rm=s.set?`<button class="btn ghost sm" title="Remove this key" onclick="removeKey('${k}')" style="padding:2px 8px">Remove</button>`:"";
@@ -1356,7 +1360,7 @@ async function removeAllKeys(){
   await loadKeys();genBanner();renderOverview();toast("All keys removed","ok");
 }
 async function saveKeys(){
-  const updates={};["anthropic","openai","gemini","deepseek","groq","huggingface"].forEach(k=>{const v=document.getElementById("key_"+k).value.trim();if(v)updates[k]=v;});
+  const updates={};Object.keys(KEY_PROVIDERS).forEach(k=>{const el=document.getElementById("key_"+k);const v=el?el.value.trim():"";if(v)updates[k]=v;});
   const b=document.getElementById("k_btn");b.disabled=true;b.textContent="Saving…";
   await post("/api/keys",{updates});await loadKeys();b.disabled=false;b.textContent="Save keys";genBanner();renderOverview();
 }

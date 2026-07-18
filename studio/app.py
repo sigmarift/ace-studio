@@ -959,8 +959,9 @@ class SimulateReq(Ctx):
     range_end: int | None = None       # (lets you run e.g. the 100th–200th, then resume)
     # Only PROMISING alphas are saved/shown: |sharpe| and |fitness| above these
     # (magnitudes — a negative alpha is just the negated positive one).
-    min_sharpe: float = 1.0
-    min_abs_fitness: float = 0.6
+    min_sharpe: float = 1.58
+    min_abs_fitness: float = 1.0
+    max_turnover: float = 0.70          # keep only alphas that turn over < 70%
     # simulation_config toggles (passed to get_specified_alpha_stats)
     get_pnl: bool = False
     get_stats: bool = False
@@ -1119,19 +1120,28 @@ def simulate(req: SimulateReq):
             stats = r.get("is_stats")
             row = {"alpha_id": aid, "expr": cfg.get("regular")}
 
+            turnover = None
             if isinstance(stats, pd.DataFrame) and not stats.empty:
                 d = stats.iloc[0].to_dict()
                 fitness = _num(d.get("fitness"))
                 sharpe = _num(d.get("sharpe"))
+                turnover = _num(d.get("turnover"))
                 for k in ("fitness", "sharpe", "turnover", "returns"):
                     if k in d:
                         row[k] = _num(d[k])
 
             # Promising = strong on magnitude (a negative alpha is just the negated
-            # positive one). Only these are saved and returned — weak alphas are dropped.
+            # positive one) AND tradeable (turnover under the cap). Only these are
+            # saved and returned — weak / high-churn alphas are dropped.
+            # Turnover from BRAIN may be a fraction (0.42) or a percent (42) — accept both.
+            turn_ok = True
+            if turnover is not None:
+                t = abs(turnover)
+                turn_ok = (t / 100.0 if t > 1.5 else t) < req.max_turnover
             promising = (fitness is not None and sharpe is not None
                          and abs(fitness) >= req.min_abs_fitness
-                         and abs(sharpe) >= req.min_sharpe)
+                         and abs(sharpe) >= req.min_sharpe
+                         and turn_ok)
             if not promising:
                 continue
 
@@ -1151,7 +1161,8 @@ def simulate(req: SimulateReq):
         # Best first, by |fitness|.
         rows.sort(key=lambda x: -abs(x.get("fitness") or 0))
         progress(log=f"finished: {len(flat)} simulated · {kept} promising (|Sharpe|≥{req.min_sharpe}, "
-                     f"|fitness|≥{req.min_abs_fitness}) · {winners} tagged · {len(errors)} error type(s)")
+                     f"|fitness|≥{req.min_abs_fitness}, turnover<{req.max_turnover:.0%}) · "
+                     f"{winners} tagged · {len(errors)} error type(s)")
         return _json_safe(_base(winners=winners, kept=kept, results=rows))
 
     return {"job_id": jobs.submit("simulate", task)}
@@ -1327,10 +1338,13 @@ def clear_keys():
 
 @app.get("/api/providers")
 def providers():
+    # all_available() (not default_chain) so the picker lists EVERY provider with a
+    # key — default_chain now narrows to just the pinned one for generation.
     import llm_providers as L
     preferred = keymgr.get_preferred()
-    chain = L.default_chain(preferred)
-    return {"available": [p.name for p in chain], "preferred": preferred}
+    return {"available": [p.name for p in L.all_available()],
+            "preferred": preferred,
+            "used": [p.name for p in L.default_chain(preferred)]}
 
 
 class PreferReq(BaseModel):
@@ -1341,8 +1355,10 @@ class PreferReq(BaseModel):
 def set_provider(req: PreferReq):
     keymgr.set_preferred(req.preferred)
     import llm_providers as L
-    return {"available": [p.name for p in L.default_chain(req.preferred)],
-            "preferred": keymgr.get_preferred()}
+    pref = keymgr.get_preferred()
+    return {"available": [p.name for p in L.all_available()],
+            "preferred": pref,
+            "used": [p.name for p in L.default_chain(pref)]}
 
 
 @app.get("/api/providers/{provider}/models")

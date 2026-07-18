@@ -21,6 +21,10 @@ PROVIDERS = {
     "deepseek": "DEEPSEEK_API_KEY",
     "groq": "GROQ_API_KEY",
     "huggingface": "HF_TOKEN",
+    "openrouter": "OPENROUTER_API_KEY",
+    "mistral": "MISTRAL_API_KEY",
+    "together": "TOGETHER_API_KEY",
+    "xai": "XAI_API_KEY",
 }
 EXTRA = {}
 CLEAR = "__clear__"
@@ -33,6 +37,10 @@ MODEL_ENV = {
     "deepseek": "DEEPSEEK_MODEL",
     "groq": "GROQ_MODEL",
     "huggingface": "HUGGINGFACE_MODEL",
+    "openrouter": "OPENROUTER_MODEL",
+    "mistral": "MISTRAL_MODEL",
+    "together": "TOGETHER_MODEL",
+    "xai": "XAI_MODEL",
 }
 
 
