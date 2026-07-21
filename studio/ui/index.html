@@ -110,6 +110,11 @@ code{font-family:ui-monospace,Consolas,monospace;font-size:11.5px;color:var(--fg
 .toast.err{border-left-color:var(--bad)}.toast.ok{border-left-color:var(--ok)}.toast.warn{border-left-color:var(--warn)}
 .respanel{display:flex;flex-direction:column;min-height:0;margin-bottom:0}
 .panelscroll{flex:1;min-height:0;overflow:auto;border:1px solid var(--line);border-radius:12px;margin-top:8px}
+/* SuperAlpha panels: the results/counts areas must never be flex-squeezed to nothing
+   by the controls above them. Give them a floor and let the CARD scroll internally on
+   short viewports — the page itself still never scrolls. */
+[data-p="super"] .respanel{overflow:auto}
+[data-p="super"] .panelscroll{min-height:132px}
 .panelscroll table{margin:0}
 .opgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:7px;max-height:calc(100vh - 260px);overflow:auto;padding-right:4px}
 .op{background:var(--surface2);border:1px solid var(--line);border-radius:10px;padding:7px 10px;font-size:12px}.op b{color:var(--acc)}
@@ -377,10 +382,19 @@ code{font-family:ui-monospace,Consolas,monospace;font-size:11.5px;color:var(--fg
   <section class="page" data-p="simulate">
     <div class="split">
       <div class="card" style="margin-bottom:16px">
-        <h2>Expressions</h2>
-        <p class="sub">One per line — from Generate/Templates, or paste your own.</p>
-        <textarea id="s_expr" style="min-height:260px" oninput="countExpr()"></textarea>
+        <h2 id="s_exprhead">Expressions</h2>
+        <p class="sub" id="s_exprsub">One per line — from Generate/Templates, or paste your own.</p>
+        <textarea id="s_expr" style="min-height:200px" oninput="countExpr()"></textarea>
         <div class="hint" id="s_count"></div>
+        <div id="s_combowrap" style="display:none;margin-top:12px">
+          <h2>Combo <span class="mut" style="font-weight:400;font-size:12px">— how the selected alphas are weighted</span></h2>
+          <p class="sub"><code>1</code> is equal weight; the second line weights each by its info ratio. One per line.</p>
+          <textarea id="s_combo" style="min-height:70px" oninput="countExpr()">1
+stats = generate_stats(alpha); ts_ir(stats.returns, 500)</textarea>
+          <div class="rowbtns" style="margin-top:6px">
+            <button class="btn ghost sm" onclick="comboSuggest()" id="s_sugcombo">✦ Suggest combos with LLM</button>
+          </div>
+        </div>
         <h2 style="justify-content:space-between;margin-top:14px">Simulation Log
           <span style="font-weight:400;font-size:12px">
             <button class="btn ghost sm" onclick="copyLog()" id="s_logcopy">Copy</button>
@@ -393,29 +407,51 @@ code{font-family:ui-monospace,Consolas,monospace;font-size:11.5px;color:var(--fg
         <h2>Simulation Settings</h2>
         <input type="hidden" id="s_type" value="REGULAR">
         <input type="hidden" id="s_look" value="20">
-        <div class="filterbar" style="margin-top:2px">
-          <span class="pill" id="s_multifield" onclick="toggleSimMultiField()" title="Allow this simulation to combine multiple raw datafields in one expression. Leave off for single-field alphas.">Multiple Fields</span>
+        <label>Alpha type <span class="mut" style="font-weight:400">— what you are simulating</span></label>
+        <div class="filterbar" id="s_modebar" style="margin:2px 0 4px">
+          <span class="pill" id="s_mode_regular" onclick="setSimMode('REGULAR')" title="Ordinary FastExpr alphas over datafields.">Regular</span>
+          <span class="pill" id="s_mode_super" onclick="setSimMode('SUPER')" title="SuperAlphas — combine your existing alphas. Build &amp; count selections in the SuperAlpha tab first.">SuperAlpha</span>
+        </div>
+        <!-- REGULAR-only: multiple datafields per alpha -->
+        <div id="s_regular">
+          <div class="filterbar" style="margin-top:2px">
+            <span class="pill" id="s_multifield" onclick="toggleSimMultiField()" title="Allow this simulation to combine multiple raw datafields in one expression. Leave off for single-field alphas.">Multiple Fields</span>
+          </div>
         </div>
         <div class="grid g2">
           <div><label>Region</label><select id="s_region" onchange="onSimRegion()"></select></div>
           <div><label>Delay</label><input id="s_delay" type="number" value="1" onchange="renderSimPills()"></div>
         </div>
-        <label style="margin-top:10px">Universes <span class="mut" style="font-weight:400">— click to toggle</span></label>
+        <!-- Universes & Neutralizations — multi-select in BOTH modes -->
+        <label style="margin-top:10px">Universes <span class="mut" style="font-weight:400">— click to toggle (each is simulated)</span></label>
         <div class="filterbar" id="s_unipills"></div>
         <label>Neutralizations</label>
         <div class="filterbar" id="s_neutpills"></div>
+        <!-- SUPER-only: selection settings -->
+        <div id="s_super" style="display:none">
+          <div class="grid g2" style="margin-top:10px">
+            <div><label>Selection limit</label><input id="s_sellimit" type="number" value="1000"></div>
+            <div><label>Selection handling</label><select id="s_selhandling"><option>POSITIVE</option></select></div>
+          </div>
+        </div>
         <div class="grid g3" style="margin-top:10px">
           <div><label>Decay</label><input id="s_decay" type="number" value="4"></div>
           <div><label>Truncation</label><input id="s_trunc" type="number" step="0.01" value="0.08"></div>
           <div><label>Test period</label><input id="s_test" value="P0Y"></div>
+          <div><label>Concurrency <span class="mut" style="font-weight:400" id="s_conchint"></span></label><input id="s_conc" type="number" value="3" min="1" max="8"></div>
+          <div><label>Tag winners ≥ <span class="mut" style="font-weight:400" id="s_winhint"></span></label><input id="s_win" type="number" step="0.1" value="1.0"></div>
+          <div id="s_multiwrap"><label>Multi-batch</label><input id="s_multi" type="number" value="10" min="2" max="10"></div>
+        </div>
+        <!-- Extra platform settings — both modes -->
+        <div class="grid g3" style="margin-top:10px">
           <div><label>Pasteurization</label><select id="s_past"><option>ON</option><option>OFF</option></select></div>
           <div><label>Max trade</label><select id="s_maxt"><option>OFF</option><option>ON</option></select></div>
           <div><label>Unit handling</label><select id="s_unit"><option>VERIFY</option><option>OFF</option></select></div>
           <div><label>NaN handling</label><select id="s_nan"><option>OFF</option><option>ON</option></select></div>
           <div><label>Visualization</label><select id="s_vis"><option value="false">False</option><option value="true">True</option></select></div>
-          <div><label>Concurrency</label><input id="s_conc" type="number" value="3" min="1" max="8"></div>
-          <div><label>Multi-batch</label><input id="s_multi" type="number" value="10" min="2" max="10"></div>
-          <div><label>Tag winners ≥</label><input id="s_win" type="number" step="0.1" value="1.0"></div>
+        </div>
+        <!-- REGULAR-only: run a slice of a large config list -->
+        <div class="grid g3" id="s_rangewrap" style="margin-top:10px">
           <div><label>Range from</label><input id="s_from" type="number" min="0" placeholder="0" oninput="countExpr()"></div>
           <div><label>Range to</label><input id="s_to" type="number" min="0" placeholder="end" oninput="countExpr()"></div>
         </div>
@@ -425,7 +461,7 @@ code{font-family:ui-monospace,Consolas,monospace;font-size:11.5px;color:var(--fg
           <span class="pill" data-chk="get_stats" onclick="toggleChk('get_stats')">yearly stats</span>
           <span class="pill" data-chk="check_self_corr" onclick="toggleChk('check_self_corr')">self-corr</span>
           <span class="pill" data-chk="check_prod_corr" onclick="toggleChk('check_prod_corr')">prod-corr</span>
-          <span class="pill" data-chk="check_submission" onclick="toggleChk('check_submission')" title="Runs BRAIN's pre-submission checks (correlations, IS tests) so you can see if an alpha WOULD pass. It does NOT submit the alpha.">submission check</span>
+          <span class="pill" id="s_chk_submission" data-chk="check_submission" onclick="toggleChk('check_submission')" title="Runs BRAIN's pre-submission checks (correlations, IS tests) so you can see if an alpha WOULD pass. It does NOT submit the alpha.">submission check</span>
         </div>
         <div class="hint" id="s_est"></div>
         <div class="rowbtns">
@@ -434,6 +470,66 @@ code{font-family:ui-monospace,Consolas,monospace;font-size:11.5px;color:var(--fg
         </div>
         <div id="s_prog" style="margin-top:10px"></div>
       </div>
+    </div>
+  </section>
+
+  <!-- SUPER (build & count selections — the "which of my alphas take part" screen) -->
+  <section class="page datapage" data-p="super">
+    <div class="card ctx">
+      <div class="ctxhead">
+        <h2 style="margin:0;font-size:14px">SuperAlpha · Selections</h2>
+        <span class="mut" style="font-size:12px">build &amp; count which of your alphas take part, then send them to Simulate</span>
+        <span class="pill on" id="u_ownpill" onclick="toggleOwn()" style="margin-left:auto"
+          title="Prefix every selection with `own &&` so only YOUR alphas are selected. Applied to the expressions immediately — what you see is what runs.">own — only my alphas</span>
+        <a href="#" onclick="showSelVars();return false" style="font-size:12px">Which attributes?</a>
+      </div>
+    </div>
+    <div class="split" style="flex:1;min-height:0">
+
+      <div class="card respanel">
+        <h3 style="margin:0">Build selections
+          <span class="mut" style="font-weight:400;font-size:11px">— filter your alpha pool by attributes, not datafields</span></h3>
+
+        <div class="grid g2" style="margin-top:8px">
+          <div><label>Region <span class="mut" style="font-weight:400">— counts &amp; simulates here</span></label><select id="u_region" onchange="onSuperRegion()"></select></div>
+          <div><label>Delay</label><input id="u_delay" type="number" value="1" onchange="superSettingsChanged()"></div>
+          <div><label>Selection limit</label><input id="u_sellimit" type="number" value="1000" onchange="superSettingsChanged()"></div>
+          <div><label>Selection handling</label><select id="u_selhandling" onchange="superSettingsChanged()"><option>POSITIVE</option></select></div>
+        </div>
+
+        <label style="margin-top:8px">Template <span class="mut" style="font-weight:400">— optional sweep, use {name} placeholders</span></label>
+        <input id="u_tpl" placeholder='in(datacategories, "{category}") &amp;&amp; turnover&lt;{turnover_r}'>
+        <div class="grid g2" style="margin-top:6px">
+          <div><label>Variables <span class="mut" style="font-weight:400">— <code>name = a, b, c</code></span></label>
+            <textarea id="u_vars" style="min-height:60px" placeholder="category = news, analyst&#10;turnover_r = 0.2, 0.3"></textarea></div>
+          <div><label>Step together <span class="mut" style="font-weight:400">— <code>a+b</code></span></label>
+            <input id="u_paired" placeholder="turnover_l+turnover_r">
+            <div class="rowbtns" style="margin-top:6px">
+              <button class="btn ghost sm" onclick="superExpand()">Expand</button>
+              <button class="btn ghost sm" onclick="superSuggest('selection')" id="u_sugsel">Suggest</button>
+              <input id="u_nsug" type="number" value="8" min="1" max="30" style="max-width:58px" title="How many the model proposes">
+            </div></div>
+        </div>
+        <div class="hint" id="u_tplout" style="margin-top:4px"></div>
+
+        <label style="margin-top:8px">Selection expressions <span class="mut" style="font-weight:400" id="u_selcount"></span></label>
+        <textarea id="u_sel" class="grow" style="flex:1;min-height:120px" oninput="superCount()" placeholder='own &amp;&amp; turnover &lt; 0.2 &amp;&amp; datafield_count &lt;= 3'></textarea>
+        <div class="rowbtns" style="margin-top:8px">
+          <button class="btn" onclick="doSelectionCount()" id="u_cntbtn" style="flex:1">Count selections</button>
+          <button class="btn" onclick="stopSuperCount()" id="u_cntstop" style="background:var(--bad);display:none">Stop</button>
+        </div>
+        <div id="u_cntprog" style="margin-top:6px"></div>
+      </div>
+
+      <div class="card respanel">
+        <div style="display:flex;align-items:center;gap:10px">
+          <h3 style="margin:0">Selection counts
+            <span class="mut" style="font-weight:400;font-size:11px">— a SuperAlpha needs ≥10 components</span></h3>
+          <button class="btn sm" id="u_sendbtn" onclick="sendUsableToSim()" style="margin-left:auto;display:none">Send usable → Simulate</button>
+        </div>
+        <div id="u_cntout" class="panelscroll"><div class="empty">Counts appear here. A selection matching fewer than 10 alphas cannot build a SuperAlpha — broaden it, then send the usable ones to the Simulate tab (SuperAlpha mode).</div></div>
+      </div>
+
     </div>
   </section>
 
@@ -505,8 +601,8 @@ code{font-family:ui-monospace,Consolas,monospace;font-size:11.5px;color:var(--fg
               <div class="mut" style="font-size:12px">remaining on this session</div>
             </div>
           </div>
-          <p class="sub" style="margin:12px 0 0">You're all set — nothing to do here. This panel will show the
-            login form again automatically when the session expires.</p>
+          <p class="sub" style="margin:12px 0 0" id="sess_note">You're all set — nothing to do here. The login form
+            appears here automatically once the session has an hour or less left.</p>
         </div>
 
         <!-- Signed out: the login form -->
@@ -539,8 +635,10 @@ code{font-family:ui-monospace,Consolas,monospace;font-size:11.5px;color:var(--fg
         <div class="rowbtns" style="margin-top:8px">
           <select id="model_prov" onchange="loadProviderModels(true)" style="max-width:190px" title="Choose which provider's model you're setting"></select>
           <button class="btn ghost sm" onclick="loadProviderModels(true)" id="model_refresh">↻ Refresh models</button>
+          <button class="btn ghost sm" onclick="testProvider()" id="prov_test" title="Make one tiny real call to this provider and show its exact response — proves whether an 'invalid API key' comes from the vendor or from this app.">✓ Test key</button>
           <span class="mut" id="model_hint"></span>
         </div>
+        <div id="prov_test_out" style="margin-top:8px"></div>
         <div class="mut" id="prov_line" style="margin-top:8px;font-size:12px"></div>
 
         <div style="height:1px;background:var(--line);margin:16px 0"></div>
@@ -627,6 +725,7 @@ const ICON={
   generate:'<path d="M13 3l2.5 6.5L22 12l-6.5 2.5L13 21l-2.5-6.5L4 12l6.5-2.5zM5 3v4M3 5h4"/>',
   templates:'<path d="M4 4h16v4H4zM4 12h7v8H4zM15 12h5v8h-5z"/>',
   simulate:'<path d="M5 3l14 9-14 9z"/>',
+  super:'<path d="M12 2l2.6 6.3L21 9l-5 4.3L17.5 20 12 16.7 6.5 20 8 13.3 3 9l6.4-.7z"/>',
   results:'<path d="M3 3v18h18M8 14l3-4 3 3 4-6"/>',
   operators:'<path d="M4 7h16M4 12h16M4 17h16"/>',
   logs:'<path d="M4 4h16v16H4zM7 8h10M7 12h10M7 16h6"/>',
@@ -634,7 +733,7 @@ const ICON={
   support:'<circle cx="12" cy="12" r="9"/><path d="M9.2 9.2a2.8 2.8 0 1 1 4.3 2.7c-.9.6-1.5 1-1.5 2.1M12 17h.01"/>'
 };
 const TABS=[["overview","Overview"],["data","Data"],["generate","Generate"],["templates","Templates"],
-  ["simulate","Simulate"],["results","Results"],["operators","Operators"],["logs","Logs"],["settings","Settings"],["support","Support"]];
+  ["simulate","Simulate"],["super","SuperAlpha"],["results","Results"],["operators","Operators"],["logs","Logs"],["settings","Settings"],["support","Support"]];
 const nav=document.getElementById("nav");
 TABS.forEach(([id,label])=>{const a=document.createElement("a");a.dataset.t=id;a.onclick=()=>go(id);
   a.innerHTML=`<svg viewBox="0 0 24 24">${ICON[id]}</svg><span>${label}</span>`;nav.appendChild(a);});
@@ -646,7 +745,11 @@ const jbadge=s=>s==="done"?"b-ok":s==="error"?"b-bad":s==="cancelled"?"b-warn":"
 
 const DEF={ctx:{region:"USA",universe:"TOP3000",delay:1,instrument_type:"EQUITY"},datasets:[],fields:[],
   selDatasets:[],selFields:[],vecOps:["vec_avg","vec_max","vec_min","vec_norm"],pending:[],ftype:"ALL",fvirgin:false,checks:[],
-  simUni:[],simNeut:[],maxOps:3,maxOpsTemplate:4,multiField:false,simMultiField:false};
+  simUni:[],simNeut:[],maxOps:3,maxOpsTemplate:4,multiField:false,simMultiField:false,
+  // SuperAlpha tab: expressions are worth persisting (a selection sweep is real work),
+  // the resulting alpha ids are not — they live on the platform.
+  uChecks:[],superSel:"",superCombo:"",superTpl:"",superVars:"",superPaired:"",superOwn:true,
+  simMode:"REGULAR",superRegion:"",superDelay:1,superSelLimit:1000,superSelHandling:"POSITIVE"};
 let S=Object.assign({},DEF,JSON.parse(localStorage.getItem("ace-studio")||"{}"));
 S.ctx=Object.assign({},DEF.ctx,S.ctx||{});
 // API-key providers shown in Settings (key name → label). Must match keys.py PROVIDERS.
@@ -712,6 +815,7 @@ function go(id,push){
   if(id==="support")loadSupport();
   if(id==="overview")renderOverview();
   if(id==="simulate")prefillSim();
+  if(id==="super")prefillSuper();
   if(id==="settings"){loadKeys();refreshLoginStatus();}
   if(id==="logs")startLogPoll();else stopLogPoll();
   chips();
@@ -1237,10 +1341,57 @@ function renderSimPills(){
   if(np)np.innerHTML=neuts.length?neuts.map(n=>`<span class="pill ${S.simNeut.includes(n)?"on":""}" onclick="toggleNeut('${esc(n)}')">${esc(n)}</span>`).join(""):'<span class="mut">—</span>';
   countExpr();
 }
+const isSuper=()=>S.simMode==="SUPER";
+// Switch the Simulate tab between ordinary alphas and SuperAlphas. Everything the
+// two modes don't share is shown/hidden here, so the single Run button and the
+// single settings card serve both without leaking irrelevant controls.
+function setSimMode(mode){
+  S.simMode=(mode==="SUPER")?"SUPER":"REGULAR";save();
+  const sup=isSuper();
+  document.getElementById("s_type").value=sup?"SUPER":"REGULAR";
+  document.getElementById("s_mode_regular").classList.toggle("on",!sup);
+  document.getElementById("s_mode_super").classList.toggle("on",sup);
+  const show=(id,on)=>{const el=document.getElementById(id);if(el)el.style.display=on?"":"none";};
+  // Regular-only bits (multi-field, multi-batch, config range); Super-only bits
+  // (selection settings, combo box). Universe/neutralization pills and the extra
+  // platform settings are shared, so they are never toggled here.
+  ["s_regular","s_multiwrap","s_rangewrap"].forEach(id=>show(id,!sup));
+  show("s_super",sup);show("s_combowrap",sup);show("s_chk_submission",!sup);
+  // Expressions box means different things in each mode.
+  document.getElementById("s_exprhead").textContent=sup?"Selection expressions":"Expressions";
+  document.getElementById("s_exprsub").innerHTML=sup
+    ? 'One per line — from the SuperAlpha tab, or paste your own. Each filters which of your alphas take part.'
+    : 'One per line — from Generate/Templates, or paste your own.';
+  document.getElementById("s_btn").textContent=sup?"Run SuperAlpha simulation":"Run simulation";
+  // SuperAlphas can't be multi-simulated; BRAIN caps concurrency at 3.
+  const conc=document.getElementById("s_conc");
+  conc.max=sup?3:8;if(sup&&+conc.value>3)conc.value=3;
+  document.getElementById("s_conchint").textContent=sup?"(max 3 for SUPER)":"";
+  // SuperAlphas are only tagged when |fitness| exceeds 5 — seed that default on entry.
+  const win=document.getElementById("s_win");
+  document.getElementById("s_winhint").textContent=sup?"|fitness|":"|fitness|";
+  if(sup&&(+win.value||0)<5)win.value=5;
+  if(!sup&&+win.value===5)win.value=1;
+  if(sup){
+    if(S.checks.includes("check_submission")){S.checks=S.checks.filter(k=>k!=="check_submission");save();}
+    renderChecks();
+    if(!document.getElementById("s_combo").value.trim())
+      document.getElementById("s_combo").value="1\nstats = generate_stats(alpha); ts_ir(stats.returns, 500)";
+  }
+  renderSimPills();
+  countExpr();
+}
 function countExpr(){const n=document.getElementById("s_expr").value.split("\n").map(s=>s.trim()).filter(Boolean).length;
+  const est=document.getElementById("s_est");
+  if(isSuper()){
+    document.getElementById("s_count").textContent=n?`${n} selection(s)`:"";
+    const nc=uLines("s_combo").length;S.superCombo=(document.getElementById("s_combo")||{}).value||"";save();
+    const nu=(S.simUni&&S.simUni.length)||1,nn=(S.simNeut&&S.simNeut.length)||1;
+    if(est)est.textContent=(n&&nc)?`≈ ${n*nc*nu*nn} SuperAlpha(s) — ${n} selection(s) × ${nc} combo(s) × ${nu} universe(s) × ${nn} neutralization(s) · run one at a time`:"";
+    return;
+  }
   document.getElementById("s_count").textContent=n?`${n} expression(s)`:"";
   const nu=(S.simUni&&S.simUni.length)||1,nn=(S.simNeut&&S.simNeut.length)||1;
-  const est=document.getElementById("s_est");
   const total=n*nu*nn;
   const from=+((document.getElementById("s_from")||{}).value||0);
   const toRaw=((document.getElementById("s_to")||{}).value||"").trim();
@@ -1252,8 +1403,11 @@ function countExpr(){const n=document.getElementById("s_expr").value.split("\n")
 function prefillSim(){if(S.pending&&S.pending.length)document.getElementById("s_expr").value=S.pending.join("\n");
   fillSelect("s_region",optRegions(S.ctx.instrument_type),S.ctx.region);
   document.getElementById("s_delay").value=S.ctx.delay;
-  renderChecks();renderSimMultiField();renderSimPills();}
+  if(isSuper()&&S.superCombo)document.getElementById("s_combo").value=S.superCombo;
+  if(S.superSelLimit)document.getElementById("s_sellimit").value=S.superSelLimit;
+  renderChecks();renderSimMultiField();renderSimPills();setSimMode(S.simMode);}
 async function doSimulate(){
+  if(isSuper())return runSuper();
   const expressions=document.getElementById("s_expr").value.split("\n").map(s=>s.trim()).filter(Boolean);if(!expressions.length)return;
   const g=id=>document.getElementById(id).value;
   if(!S.simUni.length||!S.simNeut.length){alert("Select at least one universe and one neutralization.");return;}
@@ -1285,6 +1439,96 @@ async function doSimulate(){
   else if(n) toast(`${n} promising alpha(s) saved${errs?`, ${errs} error type(s)`:""} — see Results →`,"ok");
   else toast(`No alpha cleared the bar (|Sharpe| ≥ 1, |fitness| ≥ 0.6)${errs?`, ${errs} error type(s)`:""}.`,"warn");
 }
+
+// SuperAlpha run (Simulate tab, SUPER mode). Shares the Run/Stop buttons, the log,
+// and the progress area with the regular path, but posts to /api/super/simulate and
+// renders a richer results table (per-alpha stats + why any failed).
+async function runSuper(){
+  if(!await ensureSession())return;
+  const selections=uLines("s_expr"),combos=uLines("s_combo");
+  if(!selections.length){toast("Add at least one selection expression (build them in the SuperAlpha tab).","warn");return;}
+  if(!combos.length){toast("Add at least one combo expression — '1' is equal weight.","warn");return;}
+  if(!S.simUni.length||!S.simNeut.length){toast("Pick at least one universe and one neutralization.","warn");return;}
+  S.superSelLimit=+uVal("s_sellimit")||1000;save();
+  const chk={};S.checks.forEach(k=>chk[k]=true);delete chk.check_submission;
+  const btn=document.getElementById("s_btn"),prog=document.getElementById("s_prog");
+  btn.disabled=true;
+  try{
+    const body=Object.assign({selections,combos,region:uVal("s_region")||S.ctx.region,
+      universes:S.simUni.slice(),neutralizations:S.simNeut.slice(),delay:+uVal("s_delay")||1,
+      decay:+uVal("s_decay"),truncation:+uVal("s_trunc"),test_period:uVal("s_test"),
+      pasteurization:uVal("s_past"),max_trade:uVal("s_maxt"),unit_handling:uVal("s_unit"),
+      nan_handling:uVal("s_nan"),visualization:uVal("s_vis")==="true",
+      selection_limit:+uVal("s_sellimit")||1000,selection_handling:uVal("s_selhandling")||"POSITIVE",
+      concurrency:+uVal("s_conc")||3,
+      tag_winners_above:+uVal("s_win")||5.0,instrument_type:S.ctx.instrument_type},chk);
+    const {job_id,error}=await post("/api/super/simulate",body);
+    if(error||!job_id){toast(error||"Could not start.","err");return;}
+    simJob=job_id;document.getElementById("s_stop").style.display="";
+    const s=await poll(job_id,st=>{const pct=st.total?Math.round(100*st.progress/st.total):0;
+      prog.innerHTML=`<div class="hint"><span class="spin"></span> ${jlabel(st.status)} — ${esc(st.message||"")}</div><div class="bar"><i style="width:${pct}%"></i></div><div class="hint">${st.progress}/${st.total||"?"} completed</div>`;
+      renderLog(st);});
+    renderLog(s);
+    if(s.status==="error"){prog.innerHTML=errHtml(s);toast("SuperAlpha simulation failed: "+(s.error||"error"),"err");return;}
+    renderSuperResults(s.result||{},prog);
+    const n=((s.result||{}).results||[]).length;
+    if(s.status==="cancelled")toast(`Stopped — ${n} promising SuperAlpha(s) saved.`,"warn");
+    else if(n)toast(`${n} promising SuperAlpha(s) saved — see below & Results.`,"ok");
+    else toast("No SuperAlpha cleared the promising bar.","warn");
+  }catch(e){
+    prog.innerHTML=`<div class="banner" style="background:#cf4b4b1a;border-color:var(--bad);color:var(--bad)">${esc(e.message||e)}</div>`;
+    toast("SuperAlpha run failed: "+(e.message||e),"err");
+  }finally{
+    btn.disabled=false;document.getElementById("s_stop").style.display="none";simJob=null;
+  }
+}
+function renderSuperResults(r,el){
+  const rows=r.results||[];
+  const num=v=>v==null?"—":(+v).toFixed(3);
+  el.innerHTML=`<div class="stats">
+      <div class="stat"><b>${r.configs||0}</b><span>configs</span></div>
+      <div class="stat"><b>${r.simulated||0}</b><span>simulated</span></div>
+      <div class="stat ok"><b>${r.kept||0}</b><span>promising</span></div>
+      <div class="stat bad"><b>${r.failed||0}</b><span>failed</span></div></div>`
+    // Why each one failed is the actionable part — a bad selection attribute is
+    // fixable in seconds, but only if the platform's message is visible.
+    +((r.errors||[]).length?`<div class="banner" style="background:#cf4b4b1a;border-color:var(--bad);color:var(--bad)">
+        <b>${r.failed||0} failed:</b><br>${r.errors.map(e=>esc(e)).join("<br>")}</div>`:"")
+    +((r.failed_configs||[]).length?`<div class="rowbtns"><button class="btn ghost sm" onclick="retryFailedSuper()">Retry ${r.failed_configs.length} failed config(s)</button></div>`:"")
+    +(rows.length?`<div class="scroll" style="max-height:260px"><table><thead><tr><th>Alpha</th><th>Universe</th><th>Neut</th><th>Sharpe</th><th>Fitness</th><th>Turnover</th><th>IS fails</th></tr></thead><tbody>`
+      +rows.map(x=>`<tr><td><a href="${ALPHA_URL(x.alpha_id)}" target="_blank" rel="noopener"><code>${esc(x.alpha_id)}</code></a></td>
+        <td class="mut">${esc(x.universe||"—")}</td><td class="mut">${esc(x.neutralization||"—")}</td>
+        <td>${num(x.sharpe)}</td><td>${num(x.fitness)}</td><td>${num(x.turnover)}</td>
+        <td>${x.tests_failed==null?"—":`<b style="color:var(--${x.tests_failed?"bad":"ok"})">${x.tests_failed}</b>`}</td></tr>`).join("")
+      +`</tbody></table></div>`:"");
+  window._failedSuper=r.failed_configs||[];
+}
+async function comboSuggest(){
+  if(!await ensureSession())return;
+  const btn=document.getElementById("s_sugcombo"),label=btn.textContent;
+  btn.disabled=true;btn.textContent="thinking…";
+  try{
+    const {job_id,error}=await post("/api/super/suggest",{kind:"combo",region:uVal("s_region")||S.ctx.region,
+      delay:+uVal("s_delay")||1,instrument_type:S.ctx.instrument_type,universe:(S.simUni&&S.simUni[0])||S.ctx.universe,n:6});
+    if(error||!job_id){toast(error||"Could not start.","err");return;}
+    const s=await poll(job_id,()=>{});
+    if(s.status!=="done"){toast("Suggestion failed: "+(s.error||s.status),"err");return;}
+    const r=s.result||{};
+    if(!(r.expressions||[]).length){toast("The model returned nothing valid — try again.","warn");return;}
+    const el=document.getElementById("s_combo");
+    el.value=[...new Set(uLines("s_combo").concat(r.expressions))].join("\n");countExpr();
+    toast(`${r.expressions.length} combo(s) added via ${r.provider}`,"ok");
+  }catch(e){toast("Suggestion failed: "+(e.message||e),"err");}
+  finally{btn.disabled=false;btn.textContent=label;}
+}
+function retryFailedSuper(){
+  const f=window._failedSuper||[];if(!f.length)return;
+  document.getElementById("s_expr").value=[...new Set(f.map(x=>x.selection).filter(Boolean))].join("\n");
+  document.getElementById("s_combo").value=[...new Set(f.map(x=>x.combo).filter(Boolean))].join("\n");
+  document.getElementById("s_conc").value=1;
+  countExpr();
+  toast("Failed configs loaded, concurrency set to 1 — press Run to retry.","ok");
+}
 let LOG_LINES=[];
 function _lgTime(t){try{return new Date(t*1000).toTimeString().slice(0,8);}catch(e){return "";}}
 function renderLog(st){
@@ -1305,6 +1549,205 @@ async function stopSimulation(){
   try{await post("/api/jobs/"+simJob+"/cancel",{});}catch(e){}
   b.disabled=false;b.textContent="Stop";   // the poll loop will pick up the cancelled status
 }
+
+// ---- SuperAlpha ------------------------------------------------------------
+// A SuperAlpha combines existing alphas, so nothing here touches datasets/fields.
+// The flow mirrors the platform's constraints: selections must be COUNTED (>=10
+// components) before they can simulate, and SUPER simulations run one at a time.
+// Counting and simulating are independent, cancellable, and can be in flight at
+// the same time — so they get SEPARATE job handles. Sharing one would make the
+// count panel's Stop button cancel a running simulation (and vice versa).
+let superCntJob=null;   // the selection-count job (super simulation reuses simJob)
+const ALPHA_URL=id=>`https://platform.worldquantbrain.com/alpha/${id}`;
+const uLines=id=>((document.getElementById(id)||{}).value||"").split("\n").map(s=>s.trim()).filter(Boolean);
+// Safe field read. A renamed/removed input must never throw mid-run: the throw
+// would land after the Run button is disabled, leaving it permanently dead with
+// no toast and no log — the failure looks like "the button does nothing".
+const uVal=id=>{const el=document.getElementById(id);return el?el.value:"";};
+
+// `own` restricts a selection to the user's OWN alphas. It is a bare condition
+// token, so these two helpers add/strip it as the leading `own &&` — matching
+// only a standalone `own` (never `owner`, `my_own_x`, or "own" inside a string).
+const OWN_RE=/(?<![\w."'])own(?![\w."'])/;
+const addOwn=e=>OWN_RE.test(e)?e:`own && ${e}`;
+const stripOwn=e=>e.replace(/^\s*own\s*&&\s*/,"").replace(/\s*&&\s*own\s*(?=&&|$)/g,"").trim()||e;
+// Every path that puts expressions in the box goes through here, so the toggle
+// state always matches what will actually run (what you see is what runs).
+function applyOwn(list){return (S.superOwn?list.map(addOwn):list.map(stripOwn));}
+
+// The SuperAlpha tab now ONLY builds & counts selections (the "which of my alphas
+// take part" screen). Combos, settings and the actual run live in the Simulate tab
+// under SuperAlpha mode — reached via the "Send usable → Simulate" button here.
+function prefillSuper(){
+  const set=(id,v)=>{const el=document.getElementById(id);if(el&&v!=null)el.value=v;};
+  set("u_sel",S.superSel);set("u_tpl",S.superTpl);set("u_vars",S.superVars);set("u_paired",S.superPaired);
+  set("u_delay",S.superDelay||S.ctx.delay);set("u_sellimit",S.superSelLimit||1000);
+  set("u_selhandling",S.superSelHandling||"POSITIVE");
+  const go=()=>fillSelect("u_region",optRegions(S.ctx.instrument_type),S.superRegion||S.ctx.region);
+  if(!OPTS.records.length)loadOptions().then(go);else go();
+  renderOwn();superCount();
+}
+// Region for a SuperAlpha selection must match the region it will simulate in, so it
+// is chosen here and carried through to the Simulate tab on hand-off.
+function onSuperRegion(){S.superRegion=uVal("u_region");save();}
+function superSettingsChanged(){
+  S.superRegion=uVal("u_region");S.superDelay=+uVal("u_delay")||1;
+  S.superSelLimit=+uVal("u_sellimit")||1000;S.superSelHandling=uVal("u_selhandling")||"POSITIVE";save();
+}
+function renderOwn(){const p=document.getElementById("u_ownpill");if(p)p.classList.toggle("on",!!S.superOwn);}
+// The selection vocabulary is small, non-obvious, and NOT guessable — BRAIN rejects
+// sharpe/fitness/returns outright — so it is shown on demand rather than left to trial
+// and error. Rendered into the counts panel, which is empty before the first count.
+let SELVARS=null;
+async function showSelVars(){
+  if(!SELVARS)SELVARS=await j("/api/super/vocab");
+  const v=SELVARS.selection_variables||{},no=SELVARS.selection_non_variables||[];
+  document.getElementById("u_cntout").innerHTML=
+    `<div style="padding:10px 12px">
+      <h3 style="margin:0 0 6px">Selection attributes <span class="mut" style="font-weight:400;font-size:11px">— verified against the platform</span></h3>
+      <table><tbody>${Object.entries(v).map(([k,u])=>
+        `<tr><td><code>${esc(k)}</code></td><td class="mut">${esc(u)}</td></tr>`).join("")}</tbody></table>
+      <p class="sub" style="margin:10px 0 0">These do <b>not</b> exist and are rejected by the platform, however
+        natural they look: ${no.map(x=>`<code>${esc(x)}</code>`).join(", ")}. There is no way to filter a
+        selection on an alpha's performance.</p>
+    </div>`;
+}
+function toggleOwn(){
+  S.superOwn=!S.superOwn;save();renderOwn();
+  // Rewrite the existing expressions immediately rather than applying `own`
+  // invisibly at run time — the box must show exactly what gets simulated.
+  const el=document.getElementById("u_sel"),cur=uLines("u_sel");
+  if(cur.length){el.value=[...new Set(applyOwn(cur))].join("\n");superCount();}
+  toast(S.superOwn?"Selections restricted to your own alphas.":"`own` removed — selections span all platform alphas.",
+    S.superOwn?"ok":"warn");
+}
+function superCount(){
+  const n=uLines("u_sel").length;
+  const el=document.getElementById("u_selcount");if(el)el.textContent=n?`— ${n} expression(s)`:"";
+  S.superSel=(document.getElementById("u_sel")||{}).value||"";save();
+}
+
+// Variables textarea → {name:[values]}; "a+b" groups step together instead of crossing.
+function parseSuperVars(){
+  const out={};
+  (document.getElementById("u_vars").value||"").split("\n").forEach(line=>{
+    const i=line.indexOf("=");if(i<1)return;
+    const name=line.slice(0,i).trim();
+    const vals=line.slice(i+1).split(",").map(s=>s.trim()).filter(s=>s!=="");
+    if(name&&vals.length)out[name]=vals;
+  });
+  return out;
+}
+async function superExpand(){
+  const template=document.getElementById("u_tpl").value.trim();
+  if(!template){toast("Write a selection template first (use {name} placeholders).","warn");return;}
+  S.superTpl=template;S.superVars=document.getElementById("u_vars").value;
+  S.superPaired=document.getElementById("u_paired").value;save();
+  const paired=(S.superPaired||"").split(",").map(g=>g.split("+").map(s=>s.trim()).filter(Boolean)).filter(g=>g.length>1);
+  const r=await post("/api/super/expand",{template,variables:parseSuperVars(),paired});
+  const out=document.getElementById("u_tplout");
+  if(r.error){out.innerHTML=`<span style="color:var(--bad)">${esc(r.error)}</span>`;return;}
+  const el=document.getElementById("u_sel");
+  // Append rather than replace: expanding a second template should add to the sweep.
+  el.value=[...new Set(uLines("u_sel").concat(applyOwn(r.expressions)))].join("\n");
+  superCount();
+  const bad=(r.results||[]).filter(x=>!x.ok).length;
+  out.innerHTML=`Added ${r.expressions.length} selection(s)`+(r.truncated?" (capped)":"")
+    +(r.validated===false?" — not validated (no session yet)":(bad?` — <span style="color:var(--bad)">${bad} invalid</span>`:" — all valid"));
+}
+// Selection suggestion (SuperAlpha tab). Combo suggestion lives in the Simulate
+// tab's SuperAlpha mode (comboSuggest), so `kind` here is always "selection".
+async function superSuggest(kind){
+  if(!await ensureSession())return;
+  const btn=document.getElementById("u_sugsel");
+  const label=btn.textContent;
+  btn.disabled=true;btn.textContent="thinking…";
+  try{
+    const {job_id,error}=await post("/api/super/suggest",{kind:"selection",region:S.ctx.region,
+      delay:+S.ctx.delay||1,instrument_type:S.ctx.instrument_type,universe:S.ctx.universe,
+      n:Math.max(1,Math.min(30,+uVal("u_nsug")||8)),own:!!S.superOwn});
+    if(error||!job_id){toast(error||"Could not start.","err");return;}
+    const s=await poll(job_id,()=>{});
+    if(s.status!=="done"){toast("Suggestion failed: "+(s.error||s.status),"err");return;}
+    const r=s.result||{},el=document.getElementById("u_sel");
+    if(!(r.expressions||[]).length){toast("The model returned nothing valid — try again.","warn");return;}
+    el.value=[...new Set(uLines("u_sel").concat(applyOwn(r.expressions)))].join("\n");
+    superCount();
+    toast(`${r.expressions.length} selection(s) added via ${r.provider}`
+      +((r.rejected||[]).length?` · ${r.rejected.length} rejected by the validator`:""),"ok");
+  }catch(e){
+    toast("Suggestion failed: "+(e.message||e),"err");
+  }finally{
+    btn.disabled=false;btn.textContent=label;
+  }
+}
+
+async function doSelectionCount(){
+  if(!await ensureSession())return;
+  const selections=uLines("u_sel");
+  if(!selections.length){toast("Write at least one selection expression first.","warn");return;}
+  const btn=document.getElementById("u_cntbtn"),prog=document.getElementById("u_cntprog");
+  btn.disabled=true;
+  try{
+  superSettingsChanged();
+  const {job_id,error}=await post("/api/super/selection/preview",{selections,
+    region:uVal("u_region")||S.ctx.region,delay:+uVal("u_delay")||1,instrument_type:S.ctx.instrument_type,
+    selection_limit:+uVal("u_sellimit")||1000,selection_handling:uVal("u_selhandling")||"POSITIVE"});
+  if(error||!job_id){toast(error||"Could not start.","err");return;}
+  superCntJob=job_id;document.getElementById("u_cntstop").style.display="";
+  const s=await poll(job_id,st=>{const pct=st.total?Math.round(100*st.progress/st.total):0;
+    prog.innerHTML=`<div class="hint"><span class="spin"></span> ${jlabel(st.status)} — ${esc(st.message||"")}</div><div class="bar"><i style="width:${pct}%"></i></div>`;});
+  prog.innerHTML="";
+  if(s.status==="error"){document.getElementById("u_cntout").innerHTML=errHtml(s);return;}
+  const r=s.result||{},rows=r.results||[];
+  document.getElementById("u_cntout").innerHTML=
+    `<div class="stats"><div class="stat"><b>${r.checked||0}</b><span>checked</span></div>
+     <div class="stat ok"><b>${r.usable||0}</b><span>usable (≥${r.min_count})</span></div>
+     <div class="stat bad"><b>${(r.checked||0)-(r.usable||0)}</b><span>too few</span></div></div>`
+    +(rows.length?`<div class="rowbtns"><button class="btn sm ghost" onclick="keepUsable()">Keep only the ${r.usable||0} usable</button></div>
+      <table><thead><tr><th>#</th><th>Selection</th><th>Message</th></tr></thead><tbody>`
+      +rows.map(x=>`<tr><td><b style="color:var(--${x.usable?"ok":"bad"})">${x.count==null?"—":x.count}</b></td>
+        <td><code>${esc(x.selection)}</code></td><td class="mut">${esc(x.message||"")}</td></tr>`).join("")
+      +`</tbody></table>`:"");
+  window._usableSel=rows.filter(x=>x.usable).map(x=>x.selection);
+  // Reveal the hand-off button only when there's something worth simulating.
+  document.getElementById("u_sendbtn").style.display=(r.usable>0)?"":"none";
+  if(!r.usable)toast(`No selection matched ${r.min_count}+ alphas — broaden the conditions.`,"warn");
+  else toast(`${r.usable} selection(s) can build a SuperAlpha — send them to Simulate.`,"ok");
+  }catch(e){
+    prog.innerHTML="";
+    document.getElementById("u_cntout").innerHTML=`<div class="banner" style="background:#cf4b4b1a;border-color:var(--bad);color:var(--bad)">${esc(e.message||e)}</div>`;
+    toast("Count failed: "+(e.message||e),"err");
+  }finally{
+    btn.disabled=false;document.getElementById("u_cntstop").style.display="none";superCntJob=null;
+  }
+}
+function keepUsable(){
+  const keep=window._usableSel||[];
+  if(!keep.length){toast("Nothing usable to keep.","warn");return;}
+  document.getElementById("u_sel").value=keep.join("\n");superCount();
+  document.getElementById("u_sendbtn").style.display="";
+  toast(`Kept ${keep.length} usable selection(s).`,"ok");
+}
+// Hand off the counted selections to the Simulate tab in SuperAlpha mode. Prefer the
+// verified-usable set; fall back to whatever is in the box if a count wasn't run.
+function sendUsableToSim(){
+  const sels=(window._usableSel&&window._usableSel.length)?window._usableSel:uLines("u_sel");
+  if(!sels.length){toast("No selections to send — write and count some first.","warn");return;}
+  superSettingsChanged();
+  // The selection region/delay MUST be the region/delay the SuperAlpha simulates in,
+  // so carry them (plus selection limit) into the Simulate tab's context.
+  S.pending=sels.slice();S.simMode="SUPER";
+  S.ctx.region=S.superRegion||S.ctx.region;S.ctx.delay=S.superDelay||S.ctx.delay;
+  save();
+  go("simulate");
+  toast(`${sels.length} selection(s) sent to Simulate (SuperAlpha mode).`,"ok");
+}
+async function stopSuperCount(){
+  if(!superCntJob)return;
+  try{await post("/api/jobs/"+superCntJob+"/cancel",{});}catch(e){}
+}
+
 
 // ---- results ----
 async function loadResults(){
@@ -1387,6 +1830,29 @@ async function loadProviderModels(refresh){
   msel.innerHTML=models.map(m=>`<option value="${esc(m)}" ${m===d.current?"selected":""}>${esc(m)}${m===d.default?" (default)":""}</option>`).join("");
   if(d.current)msel.value=d.current;
   if(hint)hint.textContent=models.length?`${models.length} available for ${esc(prov)}`:"add a key to list models";
+}
+// One real call to the selected provider so a user can SEE whether an 'invalid API
+// key' comes from the vendor (their key) or from this app. Shows the provider's own
+// error verbatim.
+async function testProvider(){
+  const prov=(document.getElementById("model_prov")||{}).value;
+  const out=document.getElementById("prov_test_out"),btn=document.getElementById("prov_test");
+  if(!prov){if(out)out.innerHTML='<span class="mut">No provider selected — add a key first.</span>';return;}
+  const label=btn.textContent;btn.disabled=true;btn.textContent="testing…";
+  out.innerHTML=`<span class="mut"><span class="spin"></span> calling ${esc(prov)}…</span>`;
+  try{
+    const r=await post("/api/providers/"+prov+"/test",{});
+    if(r.ok){
+      out.innerHTML=`<div class="banner" style="background:#3ba55d1a;border-color:var(--ok);color:var(--ok)">
+        ✓ <b>${esc(prov)}</b> works — model <code>${esc(r.model||"")}</code> replied${r.sample?` (“${esc(r.sample)}”)`:""}.</div>`;
+    }else{
+      const raw=r.raw?`<div class="mut" style="margin-top:4px;font-size:11px">Provider said: ${esc(r.raw)}</div>`:"";
+      out.innerHTML=`<div class="banner" style="background:#cf4b4b1a;border-color:var(--bad);color:var(--bad)">
+        ✗ <b>${esc(prov)}</b>: ${esc(r.error||"failed")}.${raw}
+        <div class="mut" style="margin-top:4px;font-size:11px">This response is straight from the provider — if it says the key is invalid, the key (or its project/billing) is the cause, not ACE Studio.</div></div>`;
+    }
+  }catch(e){out.innerHTML=`<span style="color:var(--bad)">${esc(e.message||e)}</span>`;}
+  finally{btn.disabled=false;btn.textContent=label;}
 }
 async function setProviderModel(){
   const prov=document.getElementById("model_prov").value,m=document.getElementById("model_sel").value;
@@ -1548,6 +2014,14 @@ const fmtDur=s=>{s=Math.max(0,Math.floor(s));const h=Math.floor(s/3600),m=Math.f
 // ok:true with remaining:0 (expiry run down, or a network-UNKNOWN probe reusing the
 // last-known value) — treating that as signed in is what hid the login form at 0s.
 const sessUsable=d=>!!(d&&d.ok)&&Math.max(0,+(d.remaining||0))>0;
+// The Settings panel offers the login form once the session has an HOUR OR LESS left,
+// rather than only after it has expired: a BRAIN session can't be extended in place,
+// so surfacing the form early lets you start a fresh one before a long simulation dies
+// mid-run. This threshold is deliberately panel-only — `sessUsable` still governs the
+// sidebar clock and the BRAIN-call gate, so a session with 50 minutes left keeps working.
+const SESS_RENEW_AT=3600;
+const sessNeedsLogin=d=>!sessUsable(d)||Math.max(0,+((d&&d.remaining)||0))<=SESS_RENEW_AT;
+const RENEW_MSG='<div class="banner">This session expires within the hour — sign in again to start a fresh one.</div>';
 let SESS_TICK=null,SESS_REMAIN=0;
 function stopSessTick(){if(SESS_TICK){clearInterval(SESS_TICK);SESS_TICK=null;}}
 function startSessTick(){
@@ -1557,23 +2031,39 @@ function startSessTick(){
     if(SESS_REMAIN<=0){stopSessTick();renderSessionPanel({ok:false,remaining:0});pollSession();return;}
     const t=document.getElementById("sess_time");if(t)t.textContent=fmtDur(SESS_REMAIN);
     const h=document.getElementById("sesstime");if(h)h.textContent=fmtDur(SESS_REMAIN);
+    // Reveal the form the second we cross into the final hour, instead of waiting up
+    // to 30s for the next poll. Done inline (not via renderSessionPanel) so the tick
+    // isn't restarted underneath itself.
+    if(SESS_REMAIN<=SESS_RENEW_AT){
+      const form=document.getElementById("login_form");
+      if(form&&form.style.display==="none"){
+        form.style.display="";
+        const st=document.getElementById("login_status");if(st)st.innerHTML=RENEW_MSG;
+        const note=document.getElementById("sess_note");if(note)note.style.display="none";
+      }
+    }
   },1000);
 }
 function renderSessionPanel(d){
   const live=document.getElementById("sess_live"),form=document.getElementById("login_form");
   if(!live||!form)return;
-  const ok=sessUsable(d);
-  live.style.display=ok?"":"none";
-  form.style.display=ok?"none":"";
-  if(ok){
+  // Countdown and form are NOT mutually exclusive: in the final hour both are shown,
+  // so you can see the time left and renew from the same place.
+  const alive=sessUsable(d),needs=sessNeedsLogin(d);
+  live.style.display=alive?"":"none";
+  form.style.display=needs?"":"none";
+  // "nothing to do here" is only true while the form is hidden.
+  const note=document.getElementById("sess_note");if(note)note.style.display=needs?"none":"";
+  if(alive){
     SESS_REMAIN=Math.max(0,+(d.remaining||0));
     const t=document.getElementById("sess_time");if(t)t.textContent=d.remaining_human||fmtDur(SESS_REMAIN);
     startSessTick();
   }else{
     stopSessTick();
-    const st=document.getElementById("login_status");
-    if(st)st.innerHTML='<div class="banner">No valid session — sign in below.</div>';
   }
+  const st=document.getElementById("login_status");
+  if(st)st.innerHTML=!alive?'<div class="banner">No valid session — sign in below.</div>'
+                           :(needs?RENEW_MSG:"");
 }
 async function refreshLoginStatus(){const d=await j("/api/session");SESS=d||{ok:false};renderSessionPanel(d);}
 async function beginLogin(){

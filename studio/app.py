@@ -309,7 +309,7 @@ def index():
 # Deep links: /overview, /generate, … serve the same single-page app so a refresh (or a
 # bookmark) lands back on the right screen. Only known tab names are accepted.
 _PAGES = {"overview", "data", "generate", "templates", "simulate",
-          "results", "operators", "logs", "settings", "support"}
+          "results", "operators", "logs", "settings", "support", "super"}
 
 
 @app.get("/{page}")
@@ -1183,7 +1183,7 @@ def simulate(req: SimulateReq):
             cfg = r.get("simulate_data", {}) or {}
             fitness = sharpe = None
             stats = r.get("is_stats")
-            row = {"alpha_id": aid, "expr": cfg.get("regular")}
+            row = {"alpha_id": aid, "expr": store_mod.display_expr(cfg)}
 
             turnover = None
             if isinstance(stats, pd.DataFrame) and not stats.empty:
@@ -1424,6 +1424,15 @@ def set_provider(req: PreferReq):
     return {"available": [p.name for p in L.all_available()],
             "preferred": pref,
             "used": [p.name for p in L.default_chain(pref)]}
+
+
+@app.post("/api/providers/{provider}/test")
+def provider_test(provider: str):
+    """Live connectivity check for one provider — makes a single tiny call and reports
+    whether it succeeded, surfacing the provider's OWN error verbatim. Lets a user with
+    an 'invalid API key' complaint confirm the 401 comes from the vendor, not this app."""
+    import llm_providers as L
+    return _json_safe(L.test_provider(provider))
 
 
 @app.get("/api/providers/{provider}/models")
@@ -1791,3 +1800,669 @@ def generate_prompt(req: AutoPromptReq):
         return {"prompt": text, "universe": chosen, "provider": res.provider, "model": res.model}
 
     return {"job_id": jobs.submit("autoprompt", task)}
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# SuperAlpha — selection + combo (notebook §5–7)
+#
+# A SuperAlpha combines alphas you ALREADY have on the platform. It is defined by
+# two expressions, neither of which is FastExpr over datafields:
+#   selection  which of your alphas take part   (filters on alpha attributes)
+#   combo      how they are weighted            (1 = equal weight, or a stats expr)
+# So this whole section deliberately bypasses the datafield machinery (dataset
+# picking, VECTOR reduction, single-field rule) that the REGULAR pipeline is built
+# around — see validator.build_super_validator.
+#
+# Two platform constraints shape the code below:
+#   - SUPER alphas CANNOT be multi-simulated; each runs on its own, and BRAIN
+#     rejects more than 3 concurrent super simulations.
+#   - A SuperAlpha needs >= 10 component alphas, so selections are counted with
+#     run_selection BEFORE anything is simulated (the expensive mistake to avoid).
+# ─────────────────────────────────────────────────────────────────────────────
+
+SUPER_MAX_CONCURRENCY = 3       # platform limit for super simulations
+SUPER_MIN_COMPONENTS = 10       # platform minimum for a SuperAlpha
+
+# `own` as a standalone condition token (not part of a longer word like "owner",
+# and not inside a quoted string). Used to tell whether a selection is already
+# restricted to the user's own alphas.
+_HAS_OWN = re.compile(r'(?<![\w."\'])own(?![\w."\'])')
+
+
+def _simulate_super_one(s, cfg: dict) -> dict:
+    """Simulate ONE SuperAlpha, keeping the platform's failure message.
+
+    ace.simulate_single_alpha collapses every failure to {'alpha_id': None} and
+    sends the reason only to ace.log, which leaves the UI able to say nothing
+    beyond "it failed" — useless when the cause is a fixable expression error
+    like 'Attempted to use unknown variable "sharpe"'. This mirrors that
+    function's polling but returns the message alongside the id.
+    """
+    try:
+        resp = ace.start_simulation(s, cfg)
+    except Exception as e:  # noqa: BLE001
+        return {"alpha_id": None, "simulate_data": cfg, "error": str(e).splitlines()[0][:200]}
+
+    if resp.status_code // 100 != 2:
+        detail = (resp.text or "").strip()[:200]
+        if resp.status_code == 429 and "CONCURRENT_SIMULATION_LIMIT" in detail:
+            detail = ("BRAIN's concurrent-simulation limit was hit. Lower Concurrency, or wait for "
+                      "your other simulations to finish.")
+        return {"alpha_id": None, "simulate_data": cfg, "error": detail or f"HTTP {resp.status_code}"}
+
+    try:
+        url = resp.headers["Location"]
+    except KeyError:
+        return {"alpha_id": None, "simulate_data": cfg, "error": "platform did not return a progress URL"}
+
+    last = {}
+    while True:
+        pr = s.get(url)
+        if pr.status_code // 100 != 2:
+            return {"alpha_id": None, "simulate_data": cfg,
+                    "error": f"progress check failed (HTTP {pr.status_code})"}
+        if not float(pr.headers.get("Retry-After", 0) or 0):
+            last = pr.json()
+            break
+        time.sleep(float(pr.headers["Retry-After"]))
+
+    if last.get("status", "ERROR") == "ERROR" or not last.get("alpha"):
+        # BRAIN puts the useful part in `message`, and `location.property` says
+        # WHICH expression is at fault (selection vs combo) — both worth keeping.
+        msg = re.sub(r"<[^>]+>", "", str(last.get("message") or "simulation failed")).strip()
+        where = (last.get("location") or {}).get("property")
+        return {"alpha_id": None, "simulate_data": cfg,
+                "error": f"{where}: {msg}" if where else msg}
+
+    result = ace.get_simulation_result_json(s, last["alpha"])
+    if not result:
+        return {"alpha_id": None, "simulate_data": cfg, "error": "no result returned for the alpha"}
+    return {"alpha_id": result["id"], "simulate_data": cfg}
+
+
+def _super_validator(kind: str) -> V.Validator:
+    """Validator for SELECTION / COMBO, built from the user's live operator list
+    narrowed to that scope (`_registry` already filters on the `scope` column)."""
+    return V.build_super_validator(_registry(kind.upper()))
+
+
+def _super_validator_or_none(kind: str):
+    """As above, but None when the operator list can't be fetched (no session).
+
+    Expanding a selection template is pure string work, so it must not require a
+    live session just to show the user what their template produces — the
+    expressions come back unvalidated instead of the whole call failing."""
+    try:
+        return _super_validator(kind)
+    except Exception as e:  # noqa: BLE001 — includes the clean 409/503
+        import platform_log as plog
+        plog.warn("ace", f"No {kind} operator list ({getattr(e, 'detail', e)}); skipping validation.")
+        return None
+
+
+@app.get("/api/super/vocab")
+def super_vocab():
+    """Everything the Super tab needs to offer real choices instead of free text:
+    the SELECTION and COMBO operators available to THIS account, plus the alpha
+    attributes a selection can filter on. Degrades to the documented attribute
+    list when there is no session, so the tab still renders."""
+    out = {"selection_variables": V.SELECTION_VARIABLES,
+           "selection_non_variables": V.SELECTION_NON_VARIABLES,
+           "combo_variables": V.COMBO_VARIABLES,
+           "min_components": SUPER_MIN_COMPONENTS,
+           "max_concurrency": SUPER_MAX_CONCURRENCY,
+           "selection_ops": [], "combo_ops": [], "source": "default"}
+    try:
+        for kind, key in (("SELECTION", "selection_ops"), ("COMBO", "combo_ops")):
+            reg = _registry(kind)
+            out[key] = sorted(reg._sigs.keys())
+        out["source"] = "account"
+    except Exception as e:  # noqa: BLE001 — clean 409/503 when no session
+        import platform_log as plog
+        plog.warn("ace", f"Could not list super operators ({getattr(e, 'detail', e)}).")
+    return out
+
+
+# ---- selection templates ----------------------------------------------------
+
+_VAR_RE = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
+
+
+class SuperExpandReq(BaseModel):
+    """Expand a selection TEMPLATE over named variable lists — the notebook's
+    category × turnover-range sweep, generalised."""
+    template: str = ""
+    templates: list[str] = []
+    variables: dict[str, list] = {}      # {"category": ["news", ...], "turnover_l": [0.5, ...]}
+    paired: list[list[str]] = []         # groups of vars stepped TOGETHER, not crossed
+    max_expressions: int = 500
+
+
+@app.post("/api/super/expand")
+def super_expand(req: SuperExpandReq):
+    """Cartesian product of the template's {variables}, with support for PAIRED
+    variables — the notebook zips turnover_l with turnover_r so bands come out as
+    [0.50,0.51), [0.51,0.52)… rather than every left bound against every right
+    bound (which would emit nonsense like turnover>=0.60 && turnover<0.51).
+    """
+    from itertools import product
+
+    tmpls = [t.strip() for t in (req.templates or ([req.template] if req.template else [])) if t.strip()]
+    if not tmpls:
+        return JSONResponse(status_code=400, content={"error": "Add at least one selection template first."})
+
+    cap = max(1, min(int(req.max_expressions or 500), 5000))
+    # Variables named in a `paired` group advance in lockstep; every other variable
+    # is crossed with everything else.
+    paired_groups = [[v for v in g if v in req.variables] for g in (req.paired or [])]
+    paired_groups = [g for g in paired_groups if len(g) > 1]
+    grouped = {v for g in paired_groups for v in g}
+
+    exprs, seen, truncated = [], set(), False
+    for t in tmpls:
+        used = set(_VAR_RE.findall(t))
+        if not used:
+            if t not in seen:
+                seen.add(t)
+                exprs.append(t)
+            continue
+        missing = sorted(u for u in used if u not in req.variables)
+        if missing:
+            return JSONResponse(status_code=400, content={
+                "error": f"Template uses {{{missing[0]}}} but no values were given for it. "
+                         f"Add a value list for: {', '.join(missing)}."})
+
+        # axes: one per paired group (zipped) + one per free variable
+        axes, axis_vars = [], []
+        for g in paired_groups:
+            g = [v for v in g if v in used]
+            if len(g) < 2:
+                continue
+            n = min(len(req.variables[v]) for v in g)
+            axes.append([tuple(req.variables[v][i] for v in g) for i in range(n)])
+            axis_vars.append(g)
+        for v in sorted(used - grouped):
+            axes.append([(x,) for x in req.variables[v]])
+            axis_vars.append([v])
+
+        for combo in product(*axes) if axes else [()]:
+            mapping = {}
+            for names, vals in zip(axis_vars, combo):
+                mapping.update(dict(zip(names, vals)))
+            e = _VAR_RE.sub(lambda m: str(mapping.get(m.group(1), m.group(0))), t)
+            if e not in seen:
+                seen.add(e)
+                exprs.append(e)
+            if len(exprs) >= cap:
+                truncated = True
+                break
+        if truncated:
+            break
+
+    val = _super_validator_or_none("SELECTION")
+    if val is None:
+        return {"expressions": exprs, "results": [{"expr": e, "ok": True, "issues": []} for e in exprs],
+                "report": {"total": len(exprs), "valid": len(exprs), "rejected": 0, "by_code": {}},
+                "validated": False, "truncated": truncated, "templates": len(tmpls)}
+    results = [{"expr": e, "ok": (r := val.validate(e)).ok, "issues": [i.code for i in r.issues]}
+               for e in exprs]
+    return {"expressions": exprs, "results": results, "report": val.report(exprs),
+            "validated": True, "truncated": truncated, "templates": len(tmpls)}
+
+
+class SuperValidateReq(BaseModel):
+    selections: list[str] = []
+    combos: list[str] = []
+
+
+@app.post("/api/super/validate")
+def super_validate(req: SuperValidateReq):
+    """Static check of selection/combo expressions against the live operator list
+    for their own scope — catches invented operators and wrong arity without
+    spending a simulation."""
+    def check(exprs, kind):
+        val = _super_validator(kind)
+        return {"report": val.report(exprs),
+                "results": [{"expr": e, "ok": (r := val.validate(e)).ok,
+                             "issues": [{"code": i.code, "message": i.message} for i in r.issues]}
+                            for e in exprs]}
+    return {"selection": check(req.selections, "SELECTION"),
+            "combo": check(req.combos, "COMBO")}
+
+
+# ---- selection preflight (how many alphas does each selection actually pick?) ----
+
+class SelectionPreviewReq(BaseModel):
+    selections: list[str]
+    region: str = "USA"
+    delay: int = 1
+    instrument_type: str = "EQUITY"
+    selection_limit: int = 1000
+    selection_handling: str = "POSITIVE"
+    min_count: int = SUPER_MIN_COMPONENTS
+
+
+@app.post("/api/super/selection/preview")
+def selection_preview(req: SelectionPreviewReq):
+    """Count the alphas each selection expression would pick, via run_selection.
+
+    This is the single most valuable step in the SuperAlpha flow: a selection that
+    matches fewer than 10 alphas cannot become a SuperAlpha, and finding that out
+    from a failed simulation is expensive. run_selection sleeps ~2s per call, so
+    this runs as a cancellable job with per-selection progress.
+    """
+    def task(progress, should_cancel):
+        s = _require_session()
+        sels = [e.strip() for e in req.selections if e.strip()]
+        if not sels:
+            raise RuntimeError("No selection expressions given.")
+        val = _super_validator("SELECTION")
+        valid, rejected = val.partition(sels)
+        progress(total=len(valid),
+                 message=f"checking {len(valid)} selection(s)"
+                         + (f" · {len(rejected)} rejected by validator" if rejected else ""),
+                 log=f"validated {len(sels)} selection(s) → {len(valid)} valid, {len(rejected)} rejected")
+        for e, issues in rejected[:20]:
+            progress(log=f"  rejected: {e[:90]} [{', '.join(i.code for i in issues)}]")
+
+        rows = []
+        for i, sel in enumerate(valid):
+            if should_cancel():
+                progress(log="STOP requested — returning the counts gathered so far")
+                break
+            data = ace.construct_selection_expression(
+                sel, instrument_type=req.instrument_type, region=req.region, delay=req.delay,
+                selection_limit=req.selection_limit, selection_handling=req.selection_handling)
+            try:
+                res = ace.run_selection(s, data)
+                count, msg = res.get("selected_alphas_count"), res.get("message") or ""
+            except Exception as e:  # noqa: BLE001 — one bad selection must not kill the sweep
+                count, msg = None, f"error: {str(e).splitlines()[0][:140]}"
+            usable = isinstance(count, int) and count >= req.min_count
+            rows.append({"selection": sel, "count": count, "message": msg, "usable": usable})
+            progress(done=i + 1,
+                     message=f"{i + 1}/{len(valid)} checked · "
+                             f"{sum(1 for r in rows if r['usable'])} usable",
+                     log=f"{count if count is not None else '?'} alphas · {sel[:80]}"
+                         + (f" — {msg[:60]}" if msg else ""))
+
+        rows.sort(key=lambda r: -(r["count"] or 0))
+        usable = [r for r in rows if r["usable"]]
+        progress(log=f"finished: {len(usable)}/{len(rows)} selection(s) match ≥{req.min_count} alphas")
+        return {"checked": len(rows), "usable": len(usable), "min_count": req.min_count,
+                "rejected": [{"expr": e, "issues": [i.code for i in iss]} for e, iss in rejected],
+                "results": rows}
+
+    return {"job_id": jobs.submit("selection", task)}
+
+
+# ---- LLM suggestion of selections / combos ----------------------------------
+
+_SUPER_RULES = (
+    "- Use ONLY the operators listed above, each STRICTLY per its signature (right number of args).\n"
+    "- These are NOT FastExpr alpha expressions: they do NOT reference datafields, and vec_*/ts_* "
+    "alpha operators do not apply unless they appear in the operator list above.\n"
+)
+
+
+def _scoped_ops_df(scope: str):
+    """The operator DataFrame narrowed to one scope (REGULAR / SELECTION / COMBO),
+    falling back to the full list when the account's operator table has no `scope`
+    column or no rows for that scope."""
+    ops = _operators_df()
+    if "scope" in ops.columns and (ops["scope"] == scope).any():
+        return ops[ops["scope"] == scope]
+    return ops
+
+
+def _selection_prompt(req, categories):
+    import wqb_llm
+    op_summary = wqb_llm._build_operator_summary(_scoped_ops_df("SELECTION"))
+    cats = ", ".join(categories) if categories else "(unknown — do not filter on category)"
+    own_rule = (
+        "EVERY selection MUST begin with the bare token `own &&` so that ONLY the user's own alphas are "
+        "selected — e.g. own && turnover < 0.2 && sharpe > 1. `own` takes no arguments and no comparison; "
+        "it is written on its own as a condition.\n"
+        if req.own else "")
+    return (
+        "You are writing SELECTION expressions for a WorldQuant BRAIN SuperAlpha. A selection expression "
+        "filters the user's EXISTING alpha pool down to the components a SuperAlpha will combine. It is a "
+        "boolean expression over ALPHA ATTRIBUTES — not over datafields.\n\n"
+        f"Market context: region {req.region}, delay {req.delay}, {req.instrument_type}.\n"
+        f"Available data categories for this region: {cats}.\n"
+        # Spelling out the exact syntax per attribute — and naming the plausible
+        # ones BRAIN rejects — is what stops the model reaching for `sharpe`.
+        "The ONLY attributes that exist, with the syntax each one takes:\n"
+        + "".join(f"  {k} — {u}\n" for k, u in V.SELECTION_VARIABLES.items())
+        + "These do NOT exist and will be rejected by the platform, however natural they look: "
+        + ", ".join(V.SELECTION_NON_VARIABLES)
+        + ". There is NO way to filter on an alpha's performance (sharpe, fitness, returns) "
+          "in a selection expression — do not try.\n\n"
+        f"Propose {req.n} DIVERSE selection expressions.\n"
+        + own_rule +
+        f"CRITICAL: a SuperAlpha needs AT LEAST {SUPER_MIN_COMPONENTS} component alphas, so each selection "
+        "must be BROAD enough to match a reasonable number of alphas — do not over-constrain. Prefer two or "
+        "three conditions, not six.\n"
+        "Each selection must slice the pool along a DIFFERENT axis: data category, turnover band, "
+        "complexity (datafield_count / operator_count), out-of-sample age (os_start_date), quality "
+        "(sharpe / fitness), or neutralization. No two may be near-duplicates.\n"
+        "Syntax: conditions joined with && ; string values in DOUBLE quotes "
+        '(e.g. in(datacategories, "news"), os_start_date > "2020-01-01"); numeric comparisons bare '
+        "(turnover >= 0.3, datafield_count <= 3).\n"
+        + _SUPER_RULES +
+        f"\n=== AVAILABLE SELECTION OPERATORS ===\n{op_summary}\n\n"
+        "Return ONLY a JSON array of selection expression strings."
+    )
+
+
+def _combo_prompt(req):
+    import wqb_llm
+    op_summary = wqb_llm._build_operator_summary(_scoped_ops_df("COMBO"))
+    return (
+        "You are writing COMBO expressions for a WorldQuant BRAIN SuperAlpha. A combo expression decides "
+        "HOW the selected component alphas are WEIGHTED when combined. It is evaluated per component alpha; "
+        "the value it returns is that alpha's weight.\n\n"
+        f"Propose {req.n} DIVERSE combo expressions.\n"
+        "Reference forms:\n"
+        "  1                                                  — equal weight\n"
+        "  stats = generate_stats(alpha); ts_ir(stats.returns, 500)   — weight by information ratio "
+        "over the last 500 trading days\n"
+        "`alpha` is the component alpha; `generate_stats(alpha)` returns a stats object whose members "
+        "(.returns, .pnl, .sharpe, .turnover) you can read with a dot. Several statements may be chained "
+        "with `;`, the LAST one being the weight.\n"
+        "Span DIFFERENT weighting ideologies: equal weight, risk/volatility weighting, "
+        "performance weighting over various horizons, drawdown- or turnover-aware weighting.\n"
+        + _SUPER_RULES +
+        f"\n=== AVAILABLE COMBO OPERATORS ===\n{op_summary}\n\n"
+        "Return ONLY a JSON array of combo expression strings."
+    )
+
+
+class SuperSuggestReq(BaseModel):
+    kind: str = "selection"          # selection | combo
+    region: str = "USA"
+    delay: int = 1
+    instrument_type: str = "EQUITY"
+    universe: str = "TOP3000"
+    n: int = 8
+    own: bool = True             # restrict selections to the user's own alphas
+
+
+@app.post("/api/super/suggest")
+def super_suggest(req: SuperSuggestReq):
+    """LLM-written selection or combo expressions, validated against the live
+    operator list for that scope before being returned (same discipline the
+    REGULAR generator is held to)."""
+    kind = (req.kind or "selection").lower()
+    if kind not in ("selection", "combo"):
+        raise HTTPException(400, "kind must be 'selection' or 'combo'")
+
+    def task(progress, should_cancel):
+        import llm_providers as L
+        chain = L.default_chain(keymgr.get_preferred())
+        if not chain:
+            raise RuntimeError("No LLM providers set up. Add an API key in Settings "
+                               "(Claude, Gemini, OpenAI, DeepSeek, Groq, or Hugging Face).")
+        progress(message=f"providers: {', '.join(p.name for p in chain)}")
+        if kind == "selection":
+            # Ground the model in the categories that actually exist for this region.
+            cats = []
+            try:
+                s = _require_session()
+                df = _brain_call("datasets", ace.get_datasets, s, instrument_type=req.instrument_type,
+                                 region=req.region, delay=req.delay, universe=req.universe)
+                if "category_id" in df.columns:
+                    cats = sorted({str(c) for c in df["category_id"].dropna()})
+            except Exception:  # noqa: BLE001 — suggestion still works without them
+                pass
+            progress(message="writing selection expressions…")
+            meta = _selection_prompt(req, cats)
+        else:
+            progress(message="writing combo expressions…")
+            meta = _combo_prompt(req)
+
+        res = L.MultiLLM(chain).generate_list(meta, n=req.n)
+        exprs = [e.strip() for e in res.expressions if e.strip()]
+        if kind == "selection" and req.own:
+            # Belt and braces: the prompt demands `own &&`, but a model that drops it
+            # would silently select from the WHOLE platform's alphas instead of the
+            # user's, so it is enforced here rather than trusted.
+            exprs = [e if _HAS_OWN.search(e) else f"own && {e}" for e in exprs]
+        val = _super_validator(kind.upper())
+        valid, rejected = val.partition(exprs)
+        progress(log=f"{len(valid)} valid, {len(rejected)} rejected by the {kind} validator")
+        return {"kind": kind, "expressions": valid,
+                "rejected": [{"expr": e, "issues": [i.code for i in iss]} for e, iss in rejected],
+                "provider": res.provider, "model": res.model}
+
+    return {"job_id": jobs.submit("super_suggest", task)}
+
+
+# ---- super simulation -------------------------------------------------------
+
+class SuperSimulateReq(BaseModel):
+    selections: list[str]
+    combos: list[str] = ["1"]
+    region: str = "USA"
+    # Like the REGULAR path, SuperAlphas sweep several universes AND neutralizations:
+    # every selection × combo × universe × neutralization becomes one SuperAlpha.
+    # `universe`/`neutralization` (singular) are kept as fallbacks for older callers.
+    universes: list[str] = ["TOP3000"]
+    neutralizations: list[str] = ["FAST"]
+    universe: str = "TOP3000"
+    neutralization: str = "FAST"
+    delay: int = 1
+    instrument_type: str = "EQUITY"
+    decay: int = 10
+    truncation: float = 0.08
+    pasteurization: str = "ON"
+    unit_handling: str = "VERIFY"
+    nan_handling: str = "OFF"
+    max_trade: str = "OFF"
+    test_period: str = "P0Y"
+    visualization: bool = False
+    selection_limit: int = 1000
+    selection_handling: str = "POSITIVE"
+    concurrency: int = SUPER_MAX_CONCURRENCY
+    # SuperAlphas are only tagged/coloured when |fitness| exceeds this — 5 by
+    # default, so only genuinely strong SuperAlphas are marked on the platform.
+    tag_winners_above: float = 5.0
+    min_sharpe: float = 1.58
+    min_abs_fitness: float = 1.0
+    max_turnover: float = 0.70
+    get_pnl: bool = False
+    get_stats: bool = False
+    check_self_corr: bool = False
+    check_prod_corr: bool = False
+    check_submission: bool = False
+
+
+@app.post("/api/super/simulate")
+def super_simulate(req: SuperSimulateReq):
+    """Simulate selection × combo as SuperAlphas.
+
+    Unlike /api/simulate this never batches: the platform forbids multi-simulation
+    for SUPER, so each config goes through simulate_single_alpha, capped at 3
+    concurrent. Everything else mirrors the REGULAR path — validate, dedup against
+    the store, stream progress, and keep only promising results.
+    """
+    def task(progress, should_cancel):
+        from functools import partial
+        from multiprocessing.pool import ThreadPool
+        import multiprocessing
+
+        s = _require_session()
+        sel_val, combo_val = _super_validator("SELECTION"), _super_validator("COMBO")
+        sels = [e.strip() for e in req.selections if e.strip()]
+        combos = [e.strip() for e in req.combos if e.strip()] or ["1"]
+        good_sel, bad_sel = sel_val.partition(sels)
+        good_combo, bad_combo = combo_val.partition(combos)
+        for e, issues in (bad_sel + bad_combo)[:20]:
+            progress(log=f"  rejected: {e[:90]} [{', '.join(i.code for i in issues)}]")
+        def _why(rejected):
+            """The validator's own messages — far more actionable than 'invalid'."""
+            seen, out = set(), []
+            for _e, issues in rejected:
+                for i in issues:
+                    if i.message not in seen:
+                        seen.add(i.message)
+                        out.append(i.message)
+            return " ".join(out[:3])
+
+        if not good_sel:
+            raise RuntimeError("No valid selection expression. " + (_why(bad_sel) or
+                               "Check the Selection box (and run Count selections first)."))
+        if not good_combo:
+            raise RuntimeError("No valid combo expression. " + (_why(bad_combo) or
+                               "'1' (equal weight) always works."))
+        universes = [u for u in (req.universes or []) if u] or [req.universe]
+        neutralizations = [n for n in (req.neutralizations or []) if n] or [req.neutralization]
+        progress(message=f"{len(good_sel)} selection(s) × {len(good_combo)} combo(s) × "
+                         f"{len(universes)} universe(s) × {len(neutralizations)} neutralization(s) "
+                         f"· {len(bad_sel) + len(bad_combo)} rejected")
+
+        alpha_list = [
+            ace.generate_alpha(
+                alpha_type="SUPER", selection=sel, combo=combo,
+                region=req.region, universe=u, delay=req.delay,
+                decay=req.decay, neutralization=n, truncation=req.truncation,
+                pasteurization=req.pasteurization, test_period=req.test_period,
+                unit_handling=req.unit_handling, nan_handling=req.nan_handling,
+                max_trade=req.max_trade, visualization=req.visualization,
+                selection_limit=req.selection_limit, selection_handling=req.selection_handling,
+            )
+            for sel in good_sel for combo in good_combo
+            for u in universes for n in neutralizations
+        ]
+        # SUPER never dedups. A SuperAlpha is cheap to iterate and the whole point of
+        # the tab is to try the same selection under new combos/settings and re-run it
+        # freely — silently skipping a config because an identical one ran before (which
+        # is what filter_new did) made the Run button look broken. Every valid config is
+        # always simulated; results are still recorded so Results/insights stay populated.
+        fresh = alpha_list
+
+        # Hard cap at 3: BRAIN errors on more concurrent SUPER simulations.
+        conc = max(1, min(SUPER_MAX_CONCURRENCY, req.concurrency))
+        progress(total=len(fresh),
+                 message=f"{len(fresh)} SuperAlpha(s) · concurrency {conc} (no multi-simulation for SUPER)",
+                 log=f"{len(alpha_list)} configs, {len(fresh)} fresh (rest deduped) → "
+                     f"single simulations, concurrency {conc}, region {req.region}")
+
+        flat, done, cancelled, errors = [], 0, False, []
+        with ThreadPool(conc) as pool:
+            it = pool.imap_unordered(partial(_simulate_super_one, s), fresh)
+            while True:
+                if should_cancel():
+                    cancelled = True
+                    progress(log="STOP requested — terminating remaining simulations")
+                    pool.terminate()
+                    break
+                try:
+                    res = it.next(timeout=1)
+                except StopIteration:
+                    break
+                except multiprocessing.TimeoutError:
+                    continue
+                except Exception as e:  # noqa: BLE001 — one failure must not sink the run
+                    msg = str(e).strip().splitlines()[0][:180] if str(e).strip() else type(e).__name__
+                    if msg not in errors:
+                        errors.append(msg)
+                    progress(log=f"SIM ERROR: {msg}")
+                    continue
+                flat.append(res)
+                done += 1
+                aid, why = res.get("alpha_id"), res.get("error")
+                if why and why not in errors:
+                    errors.append(why)
+                progress(done=done, log=f"{done}/{len(fresh)} · "
+                                        f"{'alpha ' + aid if aid else 'FAILED — ' + (why or 'no reason given')}")
+
+        ok = [x for x in flat if x.get("alpha_id")]
+        failed = [x for x in flat if not x.get("alpha_id")]
+
+        def _base(**extra):
+            out = {"configs": len(alpha_list), "simulated": len(ok), "failed": len(failed),
+                   "rejected": len(bad_sel) + len(bad_combo), "concurrency": conc,
+                   "cancelled": cancelled, "errors": errors[:20],
+                   # Failed configs are returned so the UI can offer a one-click retry,
+                   # which is the notebook's failed_super_alpha_list step.
+                   "failed_configs": [{"selection": c["simulate_data"].get("selection"),
+                                       "combo": c["simulate_data"].get("combo"),
+                                       "error": c.get("error")} for c in failed]}
+            out.update(extra)
+            return out
+
+        if not ok:
+            progress(log=f"no SuperAlpha completed ({len(failed)} failed)")
+            return _json_safe(_base(winners=0, kept=0, results=[]))
+
+        sim_cfg = {"get_pnl": req.get_pnl, "get_stats": req.get_stats,
+                   "check_submission": req.check_submission,
+                   "check_self_corr": req.check_self_corr, "check_prod_corr": req.check_prod_corr}
+        progress(message=f"fetching stats for {len(ok)} SuperAlpha(s)…",
+                 log=f"{'stopped — ' if cancelled else ''}fetching stats for {len(ok)} SuperAlpha(s)")
+
+        def fetch_stats(x):
+            try:
+                return ace.get_specified_alpha_stats(s, x["alpha_id"], x["simulate_data"], **sim_cfg)
+            except Exception:  # noqa: BLE001
+                return {"alpha_id": x.get("alpha_id"), "simulate_data": x.get("simulate_data"),
+                        "is_stats": None, "pnl": None, "stats": None, "is_tests": None,
+                        "train": None, "test": None}
+
+        stats_list = []
+        with ThreadPool(3) as pool:
+            for r in pool.imap(fetch_stats, ok):
+                stats_list.append(r)
+        result = ace._delete_duplicates_from_result(stats_list)
+
+        def _num(v):
+            return None if (isinstance(v, float) and (math.isnan(v) or math.isinf(v))) else v
+
+        rows, winners, kept = [], 0, 0
+        for r in result:
+            aid = r.get("alpha_id")
+            cfg = r.get("simulate_data", {}) or {}
+            stats = r.get("is_stats")
+            settings = cfg.get("settings", {}) if isinstance(cfg.get("settings"), dict) else {}
+            fitness = sharpe = turnover = None
+            row = {"alpha_id": aid, "selection": cfg.get("selection"), "combo": cfg.get("combo"),
+                   "universe": settings.get("universe"), "neutralization": settings.get("neutralization"),
+                   "expr": store_mod.display_expr(cfg)}
+            if isinstance(stats, pd.DataFrame) and not stats.empty:
+                d = stats.iloc[0].to_dict()
+                fitness, sharpe, turnover = _num(d.get("fitness")), _num(d.get("sharpe")), _num(d.get("turnover"))
+                for k in ("fitness", "sharpe", "turnover", "returns"):
+                    if k in d:
+                        row[k] = _num(d[k])
+            # IS test failures matter more for SuperAlphas than for regular alphas
+            # (notebook §6 filters on them before check_submission), so surface the count.
+            tests = r.get("is_tests")
+            if isinstance(tests, pd.DataFrame) and not tests.empty and "result" in tests.columns:
+                row["tests_failed"] = int((tests["result"] == "FAIL").sum())
+
+            turn_ok = True
+            if turnover is not None:
+                t = abs(turnover)
+                turn_ok = (t / 100.0 if t > 1.5 else t) < req.max_turnover
+            promising = (fitness is not None and sharpe is not None
+                         and abs(fitness) >= req.min_abs_fitness
+                         and abs(sharpe) >= req.min_sharpe and turn_ok)
+            if not promising:
+                continue
+            store.save_result(aid, cfg, passed=True, fitness=fitness, n_ops=None, region=req.region)
+            kept += 1
+            if aid and abs(fitness) >= req.tag_winners_above:
+                try:
+                    ace.set_alpha_properties(s, aid, color="GREEN", tags=["ace_winner", "ace_super"])
+                    winners += 1
+                except Exception:  # noqa: BLE001
+                    pass
+            rows.append(row)
+
+        rows.sort(key=lambda x: -abs(x.get("fitness") or 0))
+        progress(log=f"finished: {len(ok)} simulated · {len(failed)} failed · {kept} promising · "
+                     f"{winners} tagged")
+        return _json_safe(_base(winners=winners, kept=kept, results=rows))
+
+    return {"job_id": jobs.submit("super", task)}

@@ -255,7 +255,20 @@ class OpenAICompat(Provider):
             }
         elif self.json_mode:
             kwargs["response_format"] = {"type": "json_object"}
-        resp = client.chat.completions.create(**kwargs)
+        try:
+            resp = client.chat.completions.create(**kwargs)
+        except Exception as e:  # noqa: BLE001
+            # Newer OpenAI models (gpt-5.x, o-series) rejected `max_tokens` in favour of
+            # `max_completion_tokens`, and some reject a custom temperature. Retry once
+            # with the newer parameter name so pinning a current model still works — this
+            # is a genuine API contract change, not a bad key.
+            low = str(e).lower()
+            if "max_tokens" in low and ("unsupported" in low or "not supported" in low
+                                        or "max_completion_tokens" in low):
+                kwargs["max_completion_tokens"] = kwargs.pop("max_tokens", None)
+                resp = client.chat.completions.create(**kwargs)
+            else:
+                raise
         return extract_list(resp.choices[0].message.content)
 
 
@@ -556,6 +569,41 @@ def all_available():
     """Every provider that has a key configured. Use this to populate the UI picker —
     NOT for generation (see default_chain)."""
     return [p for p in _all_candidates() if p.available()]
+
+
+def get_provider(name):
+    """The provider object for a name (with the user's pinned model), or None."""
+    for p in _all_candidates():
+        if p.name == name:
+            return p
+    return None
+
+
+def test_provider(name) -> dict:
+    """Make ONE tiny real call to a provider so the user can see, verbatim, whether
+    the failure is their key (the endpoint says 401/invalid) or something on our end.
+    Returns {ok, provider, model, sample?, error?, raw?}. The `raw` field carries the
+    provider's own first error line, unmodified, so an 'invalid API key' can be proven
+    to originate at the vendor rather than in this app."""
+    p = get_provider(name)
+    if p is None:
+        return {"ok": False, "provider": name, "error": f"unknown provider {name!r}"}
+    if not _has_module("openai") and isinstance(p, OpenAICompat):
+        return {"ok": False, "provider": name, "model": getattr(p, "model", ""),
+                "error": "the `openai` python package isn't installed on this machine"}
+    if not p.available():
+        return {"ok": False, "provider": name, "model": getattr(p, "model", ""),
+                "error": "no API key configured for this provider (add it in Settings)"}
+    try:
+        out = p.generate_list(
+            'Reply with a JSON array containing exactly one string: ["ok"]. '
+            "Return ONLY the JSON array, nothing else.",
+            n=1, max_tokens=50)
+        return {"ok": True, "provider": name, "model": p.model,
+                "sample": (out[0] if out else "")[:80]}
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "provider": name, "model": getattr(p, "model", ""),
+                "error": friendly_error(e), "raw": str(e).strip().splitlines()[0][:220]}
 
 
 def default_chain(preferred=None):

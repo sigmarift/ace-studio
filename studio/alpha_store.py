@@ -35,6 +35,26 @@ def alpha_key(cfg: dict) -> str:
     return hashlib.sha1(blob.encode("utf-8")).hexdigest()
 
 
+def display_expr(cfg: dict) -> str:
+    """The human-readable expression for an alpha config.
+
+    REGULAR/PYTHON alphas carry `regular`; a SUPER alpha has no `regular` at all —
+    its identity is the selection + combo pair, so it is rendered as
+    "selection -> combo". Without this a SuperAlpha would be stored (and shown in
+    Results) with a blank expression.
+
+    Kept strictly ASCII: this string is printed to the console and written to
+    ace.log, and Windows' default cp1252 codec raises UnicodeEncodeError on the
+    nicer arrow glyphs.
+    """
+    if cfg.get("regular"):
+        return cfg["regular"]
+    sel, combo = cfg.get("selection"), cfg.get("combo")
+    if sel or combo:
+        return f"{sel or '-'} -> {combo or '-'}"
+    return ""
+
+
 class AlphaStore:
     def __init__(self, path: str = "ace_studio.db"):
         self.path = path
@@ -161,7 +181,7 @@ class AlphaStore:
                 (
                     alpha_key(cfg),
                     alpha_id,
-                    cfg.get("regular"),
+                    display_expr(cfg),
                     None if passed is None else int(bool(passed)),
                     None if fitness is None else float(fitness),
                     None if is_stats is None else json.dumps(is_stats, default=str),

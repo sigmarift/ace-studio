@@ -28,6 +28,27 @@ Typical usage in a notebook:
     val = V.build_validator(s, datafields_df, alpha_type="REGULAR")
     valid_exprs, rejected = val.partition(expression_list)
     print(val.report(expression_list))       # {'valid': .., 'rejected': .., 'by_code': {..}}
+
+SuperAlpha (SELECTION / COMBO) expressions
+------------------------------------------
+SuperAlphas are built from two non-FastExpr expression kinds, and the grammar
+here covers both:
+
+  SELECTION  filters the alpha pool by ALPHA ATTRIBUTES, not datafields, using
+             string literals and boolean chains:
+                 in(datacategories, "news") && turnover >= 0.5
+                 && os_start_date > "2020-01-01"
+  COMBO      weights the selected alphas, and may be a SEQUENCE of statements
+             with assignment and attribute access:
+                 stats = generate_stats(alpha); ts_ir(stats.returns, 500)
+
+Neither references datafields, so `require_single_field`, `known_fields` and the
+vec_*/VECTOR rules MUST be off for them (see `build_super_validator`). What is
+still checked — and what actually catches LLM mistakes here — is parsing,
+operator existence against the live SELECTION/COMBO scope, and arity. Bare
+identifiers (turnover, os_start_date, alpha, stats.returns) are accepted rather
+than guessed at: BRAIN's attribute vocabulary is not exposed by any API we can
+read, so rejecting an unlisted one would throw away valid work.
 """
 
 from __future__ import annotations
@@ -61,12 +82,17 @@ _NON_FIELD_LITERALS = {"true", "false", "nan"}
 # Tokenizer + parser (tolerant of infix/ternary FastExpr, e.g. if_else(a>0,1,-1))
 # ─────────────────────────────────────────────────────────────────────────────
 
+# `str` and `;` exist for SuperAlpha expressions: SELECTION uses quoted literals
+# (in(datacategories, "news"), os_start_date > "2020-01-01") and COMBO may be a
+# statement sequence (stats = generate_stats(alpha); ts_ir(stats.returns, 500)).
+# Both are harmless in REGULAR FastExpr, which simply never produces them.
 _TOKEN_RE = re.compile(
     r"""
     (?P<num>\d+\.\d+|\d+)                       |
+    (?P<str>"[^"]*"|'[^']*')                    |
     (?P<ident>[A-Za-z_][A-Za-z0-9_.]*)          |
     (?P<op>>=|<=|==|!=|&&|\|\||[-+*/%<>!?:=])    |
-    (?P<punct>[(),])                            |
+    (?P<punct>[(),;])                           |
     (?P<ws>\s+)
     """,
     re.VERBOSE,
@@ -91,6 +117,17 @@ class Num:
 
 
 @dataclass
+class Str:
+    """A quoted literal, e.g. "2020-01-01" in a SELECTION expression. Never a
+    datafield, an operator, or a group — it contributes nothing to any check."""
+    raw: str
+
+    @property
+    def value(self) -> str:
+        return self.raw[1:-1]
+
+
+@dataclass
 class Ident:
     name: str
 
@@ -99,6 +136,12 @@ class Ident:
 class Call:
     name: str
     args: list
+
+
+@dataclass
+class Seq:
+    """A `;`-separated statement sequence (COMBO expressions only)."""
+    statements: list
 
 
 @dataclass
@@ -150,10 +193,17 @@ class _Parser:
         return t
 
     def parse(self):
-        node = self._expr()
+        # A COMBO expression may be several `;`-separated statements; everything
+        # else is a single expression and takes the fast path below.
+        stmts = [self._expr()]
+        while self._peek() == ("punct", ";"):
+            self._next()
+            if self.i >= len(self.toks):
+                break               # tolerate a trailing ';'
+            stmts.append(self._expr())
         if self.i != len(self.toks):
             raise ParseError("trailing tokens")
-        return node
+        return stmts[0] if len(stmts) == 1 else Seq(stmts)
 
     def _expr(self, min_bp: int = 0):
         left = self._prefix()
@@ -181,6 +231,9 @@ class _Parser:
         if kind == "num":
             self._next()
             return Num(val)
+        if kind == "str":
+            self._next()
+            return Str(val)
         if kind == "ident":
             self._next()
             if self._peek() == ("punct", "("):
@@ -241,6 +294,8 @@ def _count_calls(node, ignore_prefixes=()) -> int:
         return _count_calls(node.operand, ignore_prefixes)
     if isinstance(node, BinOp):
         return _count_calls(node.left, ignore_prefixes) + _count_calls(node.right, ignore_prefixes)
+    if isinstance(node, Seq):
+        return sum(_count_calls(st, ignore_prefixes) for st in node.statements)
     return 0
 
 
@@ -395,8 +450,20 @@ class Validator:
         check_unknown_kwargs: bool = False,
         max_operators=None,
         op_count_ignore_prefixes=None,
+        treat_identifiers_as_fields: bool = True,
+        invalid_identifiers=None,
     ):
         self.reg = registry
+        # Identifiers KNOWN to be rejected by the platform (see
+        # SELECTION_NON_VARIABLES). Flagged locally so the mistake surfaces
+        # instantly instead of after a wasted simulation that fails with
+        # 'Attempted to use unknown variable'.
+        self.invalid_identifiers = {str(x).lower() for x in (invalid_identifiers or ())}
+        # SELECTION/COMBO expressions name alpha ATTRIBUTES (turnover, os_start_date,
+        # alpha, stats.returns), never datafields — so every datafield-shaped check
+        # (VECTOR reduction, MATRIX/vec_, unknown-field, single-field) is switched off
+        # wholesale rather than being coincidentally inert.
+        self.treat_identifiers_as_fields = treat_identifiers_as_fields
         self.known_fields = set(known_fields) if known_fields else None
         self.field_types = field_types or {}          # id -> MATRIX/VECTOR/...
         self.event_fields = set(event_fields) if event_fields else set()
@@ -467,7 +534,11 @@ class Validator:
         return name not in self.reg  # heuristic when no field set is supplied
 
     def _walk(self, node, issues, fields, parent_call):
-        if isinstance(node, Num):
+        if isinstance(node, (Num, Str)):
+            return
+        if isinstance(node, Seq):
+            for st in node.statements:
+                self._walk(st, issues, fields, parent_call=None)
             return
         if isinstance(node, Ident):
             self._check_ident(node, issues, fields, parent_call)
@@ -495,6 +566,15 @@ class Validator:
 
     def _check_ident(self, node, issues, fields, parent_call):
         nm = node.name
+        if self.invalid_identifiers and nm.lower() in self.invalid_identifiers:
+            issues.append(Issue(
+                "INVALID_SELECTION_VAR",
+                f"{nm!r} is not a selection attribute — the platform rejects it. "
+                f"An alpha's performance (sharpe, fitness, returns) cannot be filtered on.",
+            ))
+            return
+        if not self.treat_identifiers_as_fields:
+            return
         if nm in self.valid_groups or nm in _NON_FIELD_LITERALS:
             return
         if self.known_fields is not None and nm not in self.known_fields:
@@ -675,4 +755,78 @@ def build_validator(
         valid_groups=valid_groups,
         require_single_field=require_single_field,
         max_operators=max_operators,
+    )
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# SuperAlpha: SELECTION + COMBO
+# ─────────────────────────────────────────────────────────────────────────────
+
+# Alpha attributes usable in a SELECTION expression, mapped to the syntax each
+# one takes. This is DOCUMENTATION fed to the LLM — it is NOT used to reject
+# expressions, since BRAIN exposes no endpoint listing its vocabulary and an
+# unlisted-but-valid attribute must never cost the user a discarded selection.
+#
+# VERIFIED, not guessed: every entry below was probed against BRAIN's
+# /simulations/super-selection endpoint and accepted. Plausible-sounding
+# attributes that BRAIN actually REJECTS with 'Attempted to use unknown
+# variable' are listed in SELECTION_NON_VARIABLES so the prompt can warn the
+# model off them — sharpe/fitness/returns in particular read as obvious and are
+# not real, so an LLM left to its own devices reaches for them constantly.
+SELECTION_VARIABLES = {
+    # `own` restricts the pool to the user's OWN alphas. It is a bare condition
+    # (no operator, no value) and in practice starts almost every selection.
+    "own": "bare condition, e.g. own",
+    "turnover": "number, e.g. turnover < 0.2",
+    "decay": "number, e.g. decay >= 4",
+    "truncation": "number, e.g. truncation > 0",
+    "datafield_count": "number, e.g. datafield_count <= 3",
+    "operator_count": "number, e.g. operator_count < 8",
+    "self_correlation": "number, e.g. self_correlation < 0.7",
+    "prod_correlation": "number, e.g. prod_correlation < 0.5",
+    "universe": 'string, e.g. universe == "TOP3000"',
+    "neutralization": 'string, e.g. neutralization == "INDUSTRY"',
+    "color": 'string, e.g. color == "GREEN"',
+    "os_start_date": 'date string, e.g. os_start_date > "2020-01-01"',
+    "datacategories": 'membership, e.g. in(datacategories, "news")',
+    "datafields": 'membership, e.g. in(datafields, "close")',
+    "tags": 'membership, e.g. in(tags, "ace_winner")',
+}
+
+# Attributes BRAIN rejects outright. Kept explicitly so the prompt can forbid
+# them by name rather than hoping the model infers their absence.
+SELECTION_NON_VARIABLES = [
+    "sharpe", "fitness", "returns", "margin", "drawdown", "pnl", "longCount",
+    "shortCount", "delay", "region", "operators", "dataset", "is_start_date",
+    "date_created", "instrument_type", "type", "language", "theme",
+]
+
+# Identifiers a COMBO expression can reference. `alpha` is the per-component
+# alpha handle; `generate_stats(alpha)` yields a stats object whose members
+# (.returns, .pnl, .sharpe …) are read with attribute access.
+COMBO_VARIABLES = ["alpha", "stats", "generate_stats"]
+
+
+def build_super_validator(ops_df, kind: str = "SELECTION", max_operators=None) -> Validator:
+    """Validator for a SuperAlpha SELECTION or COMBO expression.
+
+    `ops_df` should already be narrowed to that scope (app.py's `_registry` does
+    this from the live operator list). Datafield semantics are off entirely —
+    what remains is parsing, operator existence and arity, which is exactly what
+    catches an LLM inventing `ts_information_ratio` or mis-arg-ing `ts_ir`.
+    """
+    kind = (kind or "SELECTION").upper()
+    if kind not in ("SELECTION", "COMBO"):
+        raise ValueError("kind must be 'SELECTION' or 'COMBO'")
+    return Validator(
+        OperatorRegistry.from_dataframe(ops_df) if not isinstance(ops_df, OperatorRegistry) else ops_df,
+        known_fields=None,
+        field_types=None,
+        require_single_field=False,
+        check_unknown_kwargs=False,   # selection/combo signatures are sparsely documented
+        max_operators=max_operators,
+        treat_identifiers_as_fields=False,
+        # Only SELECTION has a verified reject-list; COMBO's vocabulary
+        # (alpha, stats.*) is open, so nothing is pre-rejected there.
+        invalid_identifiers=(SELECTION_NON_VARIABLES if kind == "SELECTION" else None),
     )
