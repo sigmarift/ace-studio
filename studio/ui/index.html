@@ -244,6 +244,10 @@ code{font-family:ui-monospace,Consolas,monospace;font-size:11.5px;color:var(--fg
           <span class="pill" data-ft="MATRIX" onclick="setFType('MATRIX')">matrix</span>
           <span class="pill" id="f_virgin" onclick="toggleVirgin()">virgin</span>
         </div>
+        <div class="filterbar" id="f_prefixbar" style="display:none">
+          <span class="mut" style="font-size:11px;text-transform:uppercase;letter-spacing:.5px">prefix</span>
+          <span id="f_prefixpills" style="display:contents"></span>
+        </div>
         <div class="filterbar">
           <button class="btn ghost sm" onclick="selectFields('all')">Select shown</button>
           <button class="btn ghost sm" onclick="selectFields('none')">Clear</button>
@@ -744,7 +748,7 @@ const jlabel=s=>JOB_LABEL[s]||s;
 const jbadge=s=>s==="done"?"b-ok":s==="error"?"b-bad":s==="cancelled"?"b-warn":"b-run";
 
 const DEF={ctx:{region:"USA",universe:"TOP3000",delay:1,instrument_type:"EQUITY"},datasets:[],fields:[],
-  selDatasets:[],selFields:[],vecOps:["vec_avg","vec_max","vec_min","vec_norm"],pending:[],ftype:"ALL",fvirgin:false,checks:[],
+  selDatasets:[],selFields:[],vecOps:["vec_avg","vec_max","vec_min","vec_norm"],pending:[],ftype:"ALL",fvirgin:false,fprefix:[],checks:[],
   simUni:[],simNeut:[],maxOps:3,maxOpsTemplate:4,multiField:false,simMultiField:false,
   // SuperAlpha tab: expressions are worth persisting (a selection sweep is real work),
   // the resulting alpha ids are not — they live on the platform.
@@ -995,15 +999,57 @@ async function fetchFields(){
 }
 function setFType(t){S.ftype=t;save();document.querySelectorAll("[data-ft]").forEach(p=>p.classList.toggle("on",p.dataset.ft===t));renderFields();}
 function toggleVirgin(){S.fvirgin=!S.fvirgin;save();document.getElementById("f_virgin").classList.toggle("on",S.fvirgin);renderFields();}
-function filteredFields(){
-  const q=(document.getElementById("f_q").value||"").toLowerCase();
+// BRAIN field ids are prefixed by family (nws18_…, mdl175_…, anl4_…), so the first
+// three letters group them usefully. The prefix filter lives inside filteredFields(),
+// which is the single pool used by BOTH the visible list and Select-shown / Sample —
+// so narrowing to a prefix narrows what gets sampled too.
+const fieldPrefix=id=>String(id||"").slice(0,3).toLowerCase();
+function fieldsMatching(ignorePrefix){
+  const q=((document.getElementById("f_q")||{}).value||"").toLowerCase();
   return S.fields.filter(x=>{
     if(S.ftype!=="ALL"&&String(x.type).toUpperCase()!==S.ftype)return false;
     if(S.fvirgin&&!x.is_virgin)return false;
     if(q&&!(String(x.id).toLowerCase().includes(q)||String(x.description||"").toLowerCase().includes(q)))return false;
+    if(!ignorePrefix&&(S.fprefix||[]).length&&!S.fprefix.includes(fieldPrefix(x.id)))return false;
     return true;});
 }
+function filteredFields(){return fieldsMatching(false);}
+// Counts are computed against every OTHER filter but not the prefix itself, so each
+// pill shows exactly how many fields picking it would give you.
+function renderPrefixPills(){
+  const bar=document.getElementById("f_prefixbar"),box=document.getElementById("f_prefixpills");
+  if(!bar||!box)return;
+  const counts={};
+  fieldsMatching(true).forEach(f=>{const p=fieldPrefix(f.id);if(p)counts[p]=(counts[p]||0)+1;});
+  const keys=Object.keys(counts).sort((a,b)=>counts[b]-counts[a]||a.localeCompare(b));
+  // Drop any selected prefix that the current fetch no longer contains, or it would
+  // silently filter everything away.
+  const valid=new Set(keys),kept=(S.fprefix||[]).filter(p=>valid.has(p));
+  if(kept.length!==(S.fprefix||[]).length){S.fprefix=kept;save();}
+  // One family means there is nothing to choose between — hide the row entirely.
+  bar.style.display=keys.length>1?"":"none";
+  // Long tails of one-field prefixes would push the field list off-screen, so only the
+  // biggest families show until expanded. Anything already selected stays visible.
+  const CAP=8;
+  let shownKeys=keys, hidden=0;
+  if(!PREFIX_EXPANDED&&keys.length>CAP+1){
+    const head=keys.slice(0,CAP);
+    shownKeys=head.concat(keys.slice(CAP).filter(p=>S.fprefix.includes(p)));
+    hidden=keys.length-shownKeys.length;
+  }
+  box.innerHTML=`<span class="pill ${S.fprefix.length?"":"on"}" onclick="clearPrefix()">all</span>`
+    +shownKeys.map(p=>`<span class="pill ${S.fprefix.includes(p)?"on":""}" onclick="togglePrefix('${esc(p)}')"
+        title="fields whose id starts with &quot;${esc(p)}&quot;">${esc(p)} <span class="mut">${counts[p]}</span></span>`).join("")
+    +(hidden?`<span class="pill" onclick="expandPrefixes()" title="show the remaining prefixes">+${hidden} more</span>`
+            :(PREFIX_EXPANDED&&keys.length>CAP+1?`<span class="pill" onclick="collapsePrefixes()">show less</span>`:""));
+}
+let PREFIX_EXPANDED=false;
+function expandPrefixes(){PREFIX_EXPANDED=true;renderFields();}
+function collapsePrefixes(){PREFIX_EXPANDED=false;renderFields();}
+function togglePrefix(p){S.fprefix=setSel(S.fprefix||[],p,!(S.fprefix||[]).includes(p));save();renderFields();}
+function clearPrefix(){S.fprefix=[];save();renderFields();}
 function renderFields(){
+  renderPrefixPills();          // may prune a stale prefix, so run it before filtering
   const list=filteredFields();
   if(!S.fields.length){document.getElementById("f_list").innerHTML='<div class="empty">Select datasets, then fetch fields.</div>';}
   else if(!list.length){document.getElementById("f_list").innerHTML='<div class="empty">No fields match the filter.</div>';}
@@ -1041,7 +1087,9 @@ function selectFields(mode){
       toast(`Sampled ${S.selFields.length} fields — up to ${n} from each of ${nds} dataset${nds===1?"":"s"}`,"ok");
     }else{
       S.selFields=shuffle(shown).slice(0,n);
-      toast(`Sampled ${S.selFields.length} fields from the whole pool`,"ok");
+      // Say WHICH pool — "the whole pool" would be wrong when a prefix/type filter is on.
+      const px=(S.fprefix||[]).length?` starting with ${S.fprefix.join(", ")}`:"";
+      toast(`Sampled ${S.selFields.length} fields from the ${px||S.ftype!=="ALL"||S.fvirgin?"filtered":"whole"} pool${px}`,"ok");
     }
   }
   save();renderFields();
