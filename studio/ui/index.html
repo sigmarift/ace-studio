@@ -873,7 +873,20 @@ async function pollSession(){
     si.title="deduped = alpha configs already simulated (skipped on re-run so you never pay twice); results are browsable in the Results tab";
   }catch(e){document.getElementById("sesstime").textContent="offline";}
 }
-pollSession();setInterval(pollSession,30000);
+// Session status is polled every 30s, but ONLY while the tab is actually visible —
+// a backgrounded tab made ~120 BRAIN /authentication probes an hour for a panel nobody
+// was looking at. When the tab comes back to the foreground we probe once immediately
+// (rather than waiting up to 30s) so a still-valid session is recognised and used right
+// away, and the countdown re-syncs. Any BRAIN action also re-checks via ensureSession(),
+// so nothing depends on this poll to notice a usable session.
+let LAST_SESS_POLL=0;
+function maybePollSession(){if(!document.hidden){LAST_SESS_POLL=Date.now();pollSession();}}
+pollSession();LAST_SESS_POLL=Date.now();
+setInterval(maybePollSession,30000);
+document.addEventListener("visibilitychange",()=>{
+  // Refresh on return, but not if we just polled (guards against rapid tab flips).
+  if(!document.hidden&&Date.now()-LAST_SESS_POLL>5000)maybePollSession();
+});
 
 async function renderOverview(){
   let sess={ok:false},st={seen:0,results:0};
