@@ -795,6 +795,10 @@ const post=(u,b)=>j(u,{method:"POST",headers:{"Content-Type":"application/json"}
 const esc=s=>String(s??"").replace(/[&<>]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;"}[c]));
 const jarr=a=>JSON.stringify(a).replace(/"/g,"&quot;");
 const setSel=(arr,id,on)=>{const s=new Set(arr);on?s.add(id):s.delete(id);return[...s];};
+// Parse an integer field WITHOUT the `0 || default` trap. Delay 0 is a real, valid
+// delay, but 0 is falsy — so `+v || 1` silently turns a delay-0 selection into delay 1,
+// which is why fetching datasets for delay 0 never worked.
+const intOr=(v,def)=>{const n=parseInt(v,10);return Number.isFinite(n)?n:def;};
 
 // ---- routing: each tab has its own URL (/generate, /results…) so a refresh or a
 // bookmark lands back on the same screen. push=false when replaying history.
@@ -936,7 +940,7 @@ function onDelayChange(){const inst=document.getElementById("d_itype").value,reg
   fillSelect("d_universe",optUnivs(inst,region,delay),optUnivs(inst,region,delay)[0]);readCtx();}
 function loadCtxInputs(){rebuildDataSelects();}
 function readCtx(){S.ctx={region:document.getElementById("d_region").value.trim()||"USA",
-  universe:document.getElementById("d_universe").value.trim()||"TOP3000",delay:+document.getElementById("d_delay").value||1,
+  universe:document.getElementById("d_universe").value.trim()||"TOP3000",delay:intOr(document.getElementById("d_delay").value,1),
   instrument_type:document.getElementById("d_itype").value.trim()||"EQUITY"};save();}
 async function fetchDatasets(){
   if(!await ensureSession())return;
@@ -1503,7 +1507,7 @@ async function runSuper(){
   btn.disabled=true;
   try{
     const body=Object.assign({selections,combos,region:uVal("s_region")||S.ctx.region,
-      universes:S.simUni.slice(),neutralizations:S.simNeut.slice(),delay:+uVal("s_delay")||1,
+      universes:S.simUni.slice(),neutralizations:S.simNeut.slice(),delay:intOr(uVal("s_delay"),1),
       decay:+uVal("s_decay"),truncation:+uVal("s_trunc"),test_period:uVal("s_test"),
       pasteurization:uVal("s_past"),max_trade:uVal("s_maxt"),unit_handling:uVal("s_unit"),
       nan_handling:uVal("s_nan"),visualization:uVal("s_vis")==="true",
@@ -1557,7 +1561,7 @@ async function comboSuggest(){
   btn.disabled=true;btn.textContent="thinking…";
   try{
     const {job_id,error}=await post("/api/super/suggest",{kind:"combo",region:uVal("s_region")||S.ctx.region,
-      delay:+uVal("s_delay")||1,instrument_type:S.ctx.instrument_type,universe:(S.simUni&&S.simUni[0])||S.ctx.universe,n:6});
+      delay:intOr(uVal("s_delay"),1),instrument_type:S.ctx.instrument_type,universe:(S.simUni&&S.simUni[0])||S.ctx.universe,n:6});
     if(error||!job_id){toast(error||"Could not start.","err");return;}
     const s=await poll(job_id,()=>{});
     if(s.status!=="done"){toast("Suggestion failed: "+(s.error||s.status),"err");return;}
@@ -1629,7 +1633,7 @@ function applyOwn(list){return (S.superOwn?list.map(addOwn):list.map(stripOwn));
 function prefillSuper(){
   const set=(id,v)=>{const el=document.getElementById(id);if(el&&v!=null)el.value=v;};
   set("u_sel",S.superSel);set("u_tpl",S.superTpl);set("u_vars",S.superVars);set("u_paired",S.superPaired);
-  set("u_delay",S.superDelay||S.ctx.delay);set("u_sellimit",S.superSelLimit||1000);
+  set("u_delay",S.superDelay??S.ctx.delay);set("u_sellimit",S.superSelLimit||1000);
   set("u_selhandling",S.superSelHandling||"POSITIVE");
   const go=()=>fillSelect("u_region",optRegions(S.ctx.instrument_type),S.superRegion||S.ctx.region);
   if(!OPTS.records.length)loadOptions().then(go);else go();
@@ -1639,7 +1643,7 @@ function prefillSuper(){
 // is chosen here and carried through to the Simulate tab on hand-off.
 function onSuperRegion(){S.superRegion=uVal("u_region");save();}
 function superSettingsChanged(){
-  S.superRegion=uVal("u_region");S.superDelay=+uVal("u_delay")||1;
+  S.superRegion=uVal("u_region");S.superDelay=intOr(uVal("u_delay"),1);
   S.superSelLimit=+uVal("u_sellimit")||1000;S.superSelHandling=uVal("u_selhandling")||"POSITIVE";save();
 }
 function renderOwn(){const p=document.getElementById("u_ownpill");if(p)p.classList.toggle("on",!!S.superOwn);}
@@ -1712,7 +1716,7 @@ async function superSuggest(kind){
   btn.disabled=true;btn.textContent="thinking…";
   try{
     const {job_id,error}=await post("/api/super/suggest",{kind:"selection",region:S.ctx.region,
-      delay:+S.ctx.delay||1,instrument_type:S.ctx.instrument_type,universe:S.ctx.universe,
+      delay:intOr(S.ctx.delay,1),instrument_type:S.ctx.instrument_type,universe:S.ctx.universe,
       n:Math.max(1,Math.min(30,+uVal("u_nsug")||8)),own:!!S.superOwn});
     if(error||!job_id){toast(error||"Could not start.","err");return;}
     const s=await poll(job_id,()=>{});
@@ -1739,7 +1743,7 @@ async function doSelectionCount(){
   try{
   superSettingsChanged();
   const {job_id,error}=await post("/api/super/selection/preview",{selections,
-    region:uVal("u_region")||S.ctx.region,delay:+uVal("u_delay")||1,instrument_type:S.ctx.instrument_type,
+    region:uVal("u_region")||S.ctx.region,delay:intOr(uVal("u_delay"),1),instrument_type:S.ctx.instrument_type,
     selection_limit:+uVal("u_sellimit")||1000,selection_handling:uVal("u_selhandling")||"POSITIVE"});
   if(error||!job_id){toast(error||"Could not start.","err");return;}
   superCntJob=job_id;document.getElementById("u_cntstop").style.display="";
@@ -1786,7 +1790,7 @@ function sendUsableToSim(){
   // The selection region/delay MUST be the region/delay the SuperAlpha simulates in,
   // so carry them (plus selection limit) into the Simulate tab's context.
   S.pending=sels.slice();S.simMode="SUPER";
-  S.ctx.region=S.superRegion||S.ctx.region;S.ctx.delay=S.superDelay||S.ctx.delay;
+  S.ctx.region=S.superRegion||S.ctx.region;S.ctx.delay=S.superDelay??S.ctx.delay;
   save();
   go("simulate");
   toast(`${sels.length} selection(s) sent to Simulate (SuperAlpha mode).`,"ok");
