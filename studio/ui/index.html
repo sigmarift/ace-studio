@@ -206,7 +206,10 @@ code{font-family:ui-monospace,Consolas,monospace;font-size:11.5px;color:var(--fg
     <div class="card ctx">
       <div class="ctxhead"><h2 style="margin:0;font-size:14px">Data Context</h2>
         <span class="mut" style="font-size:12px">flows into every step</span>
-        <button class="btn ghost sm" onclick="clearCache()" id="d_clear" style="margin-left:auto" title="Forget cached datasets, fields &amp; operators so the next fetch is fresh from BRAIN. You stay logged in — the session is not touched.">Clear cache</button>
+        <select id="d_preset" onchange="applyPreset()" style="margin-left:auto;max-width:170px;padding:4px 6px;font-size:12px" title="Load a saved research preset (region, datasets, fields, vec ops, op caps)"></select>
+        <button class="btn ghost sm" onclick="savePreset()" title="Save the current context (region/universe/datasets/fields/settings) as a reusable preset">Save preset</button>
+        <button class="btn ghost sm" onclick="deletePreset()" title="Delete the selected preset">✕</button>
+        <button class="btn ghost sm" onclick="clearCache()" id="d_clear" title="Forget cached datasets, fields &amp; operators so the next fetch is fresh from BRAIN. You stay logged in — the session is not touched.">Clear cache</button>
         <button class="btn sm" onclick="fetchDatasets()" id="d_btn">Fetch datasets</button></div>
       <div class="ctxgrid">
         <div><label>Instrument</label><select id="d_itype" onchange="onInstrumentChange()"></select></div>
@@ -414,15 +417,11 @@ stats = generate_stats(alpha); ts_ir(stats.returns, 500)</textarea>
         <input type="hidden" id="s_type" value="REGULAR">
         <input type="hidden" id="s_look" value="20">
         <label>Alpha type <span class="mut" style="font-weight:400">— what you are simulating</span></label>
-        <div class="filterbar" id="s_modebar" style="margin:2px 0 4px">
+        <div class="filterbar" id="s_modebar" style="margin:2px 0 4px;align-items:center">
           <span class="pill" id="s_mode_regular" onclick="setSimMode('REGULAR')" title="Ordinary FastExpr alphas over datafields.">Regular</span>
           <span class="pill" id="s_mode_super" onclick="setSimMode('SUPER')" title="SuperAlphas — combine your existing alphas. Build &amp; count selections in the SuperAlpha tab first.">SuperAlpha</span>
-        </div>
-        <!-- REGULAR-only: multiple datafields per alpha -->
-        <div id="s_regular">
-          <div class="filterbar" style="margin-top:2px">
-            <span class="pill" id="s_multifield" onclick="toggleSimMultiField()" title="Allow this simulation to combine multiple raw datafields in one expression. Leave off for single-field alphas.">Multiple Fields</span>
-          </div>
+          <!-- REGULAR-only: pushed to the far right of the mode buttons -->
+          <span class="pill" id="s_multifield" onclick="toggleSimMultiField()" style="margin-left:auto" title="Allow this simulation to combine multiple raw datafields in one expression. Leave off for single-field alphas.">Multiple Fields</span>
         </div>
         <div class="grid g2">
           <div><label>Region</label><select id="s_region" onchange="onSimRegion()"></select></div>
@@ -551,7 +550,15 @@ stats = generate_stats(alpha); ts_ir(stats.returns, 500)</textarea>
     </div>
     <div class="split" style="flex:1;min-height:0">
       <div class="card respanel">
-        <h3 style="margin:0">Promising Alphas <span class="mut" style="font-weight:400;font-size:11px">— by |fitness|</span></h3>
+        <h3 style="margin:0;display:flex;align-items:center;gap:8px">Promising Alphas
+          <input id="r_filter" placeholder="filter expression / id…" oninput="renderResults()" style="flex:1;min-width:80px;padding:4px 8px;font-size:12px">
+          <select id="r_sort" onchange="renderResults()" style="padding:4px 6px;font-size:12px" title="Sort order">
+            <option value="fit_desc">|fitness| ↓</option>
+            <option value="fit_asc">|fitness| ↑</option>
+            <option value="expr">expression A–Z</option>
+          </select>
+          <button class="btn ghost sm" onclick="exportResultsCsv()" title="Download the shown rows as CSV">CSV</button>
+        </h3>
         <div id="r_out" class="panelscroll"></div>
       </div>
       <div class="card respanel">
@@ -818,7 +825,7 @@ function go(id,push){
   document.querySelectorAll(".nav a").forEach(a=>a.classList.toggle("active",a.dataset.t===id));
   document.getElementById("ptitle").textContent=TABS.find(t=>t[0]===id)[1];
   if(id==="operators")loadOps();
-  if(id==="data"){if(!OPTS.records.length)loadOptions().then(rebuildDataSelects);else rebuildDataSelects();}
+  if(id==="data"){renderPresetOptions();if(!OPTS.records.length)loadOptions().then(rebuildDataSelects);else rebuildDataSelects();}
   if(id==="templates"){loadVecOps();renderMultiField();loadTemplates();renderBestToggle();syncWS();loadOpsSilently();onTemplateInput();}
   if(id==="generate"){renderGenContext();genBanner();}
   if(id==="results")loadResults();
@@ -938,6 +945,39 @@ function fillSelect(id,values,selected){
   el.innerHTML=vals.map(v=>`<option value="${esc(v)}">${esc(v)}</option>`).join("");
   if(selected!=null&&vals.map(String).includes(String(selected)))el.value=selected;
 }
+// ---- research presets: a named snapshot of the whole research context, saved locally ----
+// Lets you jump straight back into "USA news18, these 40 fields, these vec ops, max 3 ops"
+// in one click instead of rebuilding it each session.
+const PRESET_FIELDS=["ctx","selDatasets","selFields","datasets","fields","vecOps","maxOps","maxOpsTemplate","fprefix","ftype","fvirgin","simUni","simNeut"];
+function loadPresets(){try{return JSON.parse(localStorage.getItem("ace-presets")||"{}");}catch(e){return {};}}
+function savePresetsMap(m){try{localStorage.setItem("ace-presets",JSON.stringify(m));}catch(e){toast("Couldn't save preset (storage full).","err");}}
+function renderPresetOptions(sel){
+  const m=loadPresets(),names=Object.keys(m).sort();
+  const el=document.getElementById("d_preset");if(!el)return;
+  el.innerHTML=`<option value="">Presets…</option>`+names.map(n=>`<option value="${esc(n)}" ${n===sel?"selected":""}>${esc(n)}</option>`).join("");
+}
+function savePreset(){
+  const name=(prompt("Name this preset (region, datasets, fields, settings):")||"").trim();
+  if(!name)return;
+  const snap={};PRESET_FIELDS.forEach(k=>{snap[k]=S[k];});
+  const m=loadPresets();m[name]=snap;savePresetsMap(m);renderPresetOptions(name);
+  toast(`Preset “${name}” saved.`,"ok");
+}
+function applyPreset(){
+  const name=(document.getElementById("d_preset")||{}).value;if(!name)return;
+  const p=loadPresets()[name];if(!p){toast("Preset not found.","warn");return;}
+  PRESET_FIELDS.forEach(k=>{if(p[k]!==undefined)S[k]=p[k];});
+  S.ctx=Object.assign({},DEF.ctx,S.ctx||{});save();
+  rebuildDataSelects();renderDatasets&&renderDatasets();renderFields();chips();
+  toast(`Loaded preset “${name}”.`,"ok");
+}
+function deletePreset(){
+  const name=(document.getElementById("d_preset")||{}).value;
+  if(!name){toast("Pick a preset to delete first.","warn");return;}
+  if(!confirm(`Delete preset “${name}”?`))return;
+  const m=loadPresets();delete m[name];savePresetsMap(m);renderPresetOptions("");
+  toast(`Preset “${name}” deleted.`,"ok");
+}
 function rebuildDataSelects(){
   const insts=optInstruments();fillSelect("d_itype",insts,S.ctx.instrument_type);
   const inst=(document.getElementById("d_itype")||{}).value||S.ctx.instrument_type;
@@ -965,7 +1005,7 @@ async function fetchDatasets(){
     value_min:document.getElementById("d_val").value||0,category:document.getElementById("d_cat").value.trim()});
   const b=document.getElementById("d_btn");b.disabled=true;b.innerHTML='<span class="spin"></span> fetching…';
   try{const d=await j("/api/datasets?"+q);
-    if(d.error){document.getElementById("d_list").innerHTML=`<div class="empty" style="color:var(--bad)">${esc(d.error)}</div>`;b.disabled=false;b.textContent="Fetch datasets";return;}
+    if(d.error){document.getElementById("d_list").innerHTML=`<div class="empty" style="color:var(--bad)">${esc(humanizeError(d.error))}</div>`;b.disabled=false;b.textContent="Fetch datasets";return;}
     S.datasets=d.datasets||[];
     const ids=new Set(S.datasets.map(x=>String(x.id)));         // drop selections no longer present
     S.selDatasets=S.selDatasets.filter(id=>ids.has(id));save();
@@ -1005,7 +1045,7 @@ async function fetchFields(){
   const b=document.getElementById("ff_btn");b.disabled=true;b.innerHTML='<span class="spin"></span> fetching…';
   try{const d=await post("/api/datafields",Object.assign({dataset_ids:S.selDatasets,limit:100000,
       data_type:document.getElementById("d_dtype").value,search:document.getElementById("d_search").value.trim()},S.ctx));
-    if(d.error){document.getElementById("f_list").innerHTML=`<div class="empty" style="color:var(--bad)">${esc(d.error)}</div>`;b.disabled=false;b.textContent="Fetch fields for selected →";return;}
+    if(d.error){document.getElementById("f_list").innerHTML=`<div class="empty" style="color:var(--bad)">${esc(humanizeError(d.error))}</div>`;b.disabled=false;b.textContent="Fetch fields for selected →";return;}
     // dedup by id as a backstop so the visible count matches what can be selected
     {const seen=new Set();S.fields=(d.fields||[]).filter(f=>{const k=String(f.id||"").trim();if(!k||seen.has(k))return false;seen.add(k);return true;});}
     const ids=new Set(S.fields.map(x=>String(x.id)));           // drop selections no longer present
@@ -1132,12 +1172,61 @@ function setHeaderProg(st){
   el.innerHTML='<span class="spin"></span> '+ids.map(i=>esc(HDRJOBS[i].kind)+HDRJOBS[i].label).join(" · ");
 }
 async function poll(jid,onProg){while(true){const s=await j("/api/jobs/"+jid);setHeaderProg(s);onProg(s);if(s.status!=="running"){setHeaderProg(s);return s;}await new Promise(r=>setTimeout(r,1200));}}
-// Human-readable error banner: shows the clean message; hides the traceback behind a toggle.
-function errHtml(s){
-  const msg=((s&&s.error)||"Something went wrong.").trim();
-  const tr=(s&&s.trace)?`<details style="margin-top:6px"><summary style="cursor:pointer;font-size:11px">technical details</summary><pre style="white-space:pre-wrap;font-size:11px;margin:6px 0 0">${esc(String(s.trace).slice(0,2000))}</pre></details>`:"";
-  return `<div class="banner" style="background:#cf4b4b1a;border-color:var(--bad);color:var(--bad)">${esc(msg).replace(/\n/g,"<br>")}${tr}</div>`;
+// Turn any raw/technical error — LLM SDK dumps, pandas tracebacks, HTTP status codes,
+// our own messages — into ONE plain sentence a non-technical user can act on. Every error
+// shown on screen goes through this, so nobody sees a stack trace or an exception class.
+function humanizeError(raw){
+  const s=String(raw==null?"":raw).trim();
+  if(!s)return "Something went wrong. Please try again.";
+  const low=s.toLowerCase();
+  const has=(...xs)=>xs.some(x=>low.includes(x));
+  if(has("network error","failed to fetch","is the server running","err_connection","connection refused"))
+    return "Can’t reach the app. Make sure the ACE Studio server is still running, then try again.";
+  if(has("timeout","timed out"))
+    return "That took too long and timed out. Please try again in a moment.";
+  // Provider-key problems are checked BEFORE the generic 401/session and 429 cases, since
+  // an invalid AI key also returns 401 and BRAIN's simulation limit also returns 429.
+  if(has("no llm providers","add an api key","no providers"))
+    return "No AI provider is set up yet. Add an API key in Settings (for example Gemini or Claude).";
+  if(has("invalid api key","invalid_api_key","incorrect api key","api key"))
+    return "The AI provider rejected your API key. Re-check it in Settings, or use the “Test key” button there.";
+  if(has("insufficient","out of credit","quota","billing","402"))
+    return "Your AI provider is out of credit or quota. Add credit, or switch to another provider in Settings.";
+  if(has("concurrent_simulation","concurrent-simulation"))
+    return "BRAIN is already running the maximum number of simulations. Lower the concurrency or wait for the current ones to finish.";
+  if(has("no valid session","session expired","session is unusable","no active brain session","not logged in","401","unauthorized"," authentication"))
+    return "Your BRAIN session isn’t active. Open Settings and log in, then try again.";
+  if(has("rate limit","rate_limit","429","too many requests"))
+    return "The AI provider is busy (rate-limited). Wait a moment and try again, or switch providers in Settings.";
+  if(has("model not available","model_not_found") || (has("model")&&has("does not exist","not found")))
+    return "That AI model isn’t available for your key. Pick a different model in Settings.";
+  if(has("no datafields selected","fetch fields","tick some"))
+    return "No datafields are selected. Open the Data tab, fetch fields, and tick some first.";
+  if(has("no datasets"))
+    return "No datasets are selected. Open the Data tab and choose at least one.";
+  if(has("unknown variable"))
+    return "A selection expression uses an attribute the platform doesn’t recognise. See “Which attributes?” on the SuperAlpha tab.";
+  if(has("transient error","try again in a moment","could not load"))
+    return "BRAIN had a brief hiccup. Please try again in a moment.";
+  if(has("if using all scalar values","keyerror","valueerror","typeerror","attributeerror","nonetype","traceback","json","unexpected character","parse"))
+    return "The app hit an unexpected internal error. Please try again; if it keeps happening, send it from the Support tab.";
+  if(has("internal server error")||/^\s*(server error|500|502|503)\b/.test(low))
+    return "The server hit an error. Please try again; if it persists, send it from the Support tab.";
+  // Otherwise it’s probably already one of our own plain messages — just strip any leading
+  // "SomethingError: " prefix and keep the first line so it stays a single clean sentence.
+  const clean=s.split("\n")[0].replace(/^[A-Za-z_.]*(Error|Exception):\s*/,"").trim();
+  return clean||"Something went wrong. Please try again.";
 }
+// Human-readable error banner: the plain message up top, the raw detail hidden behind a
+// toggle for anyone who wants to send it to Support.
+function errHtml(s){
+  const msg=humanizeError(s&&s.error);
+  const detail=(s&&(s.trace||s.error))?String(s.trace||s.error).slice(0,2000):"";
+  const tr=detail?`<details style="margin-top:6px"><summary style="cursor:pointer;font-size:11px">technical details (for Support)</summary><pre style="white-space:pre-wrap;font-size:11px;margin:6px 0 0">${esc(detail)}</pre></details>`:"";
+  return `<div class="banner" style="background:#cf4b4b1a;border-color:var(--bad);color:var(--bad)">${esc(msg)}${tr}</div>`;
+}
+// Short helper so every error toast is humanized consistently.
+function toastErr(raw){toast(humanizeError(raw),"err");}
 // ---- toasts ----
 function toast(msg,type){const c=document.getElementById("toasts");if(!c)return;
   const d=document.createElement("div");d.className="toast"+(type?" "+type:"");d.textContent=msg;
@@ -1167,7 +1256,7 @@ async function clearLogs(cat){try{await post("/api/logs/clear",cat?{category:cat
 async function restartSession(){
   const b=document.getElementById("lg_restart");if(b){b.disabled=true;b.textContent="restarting…";}
   try{const r=await post("/api/session/restart",{});
-    if(r&&r.error)toast("Restart failed: "+r.error,"err");else toast("Session restarted — reloaded from disk.","ok");
+    if(r&&r.error)toastErr(r.error);else toast("Session restarted — reloaded from disk.","ok");
     await pollSession();loadLogs();
   }catch(e){toast("Restart failed — is the server running?","err");}
   if(b){b.disabled=false;b.textContent="↻ Restart Session";}
@@ -1187,7 +1276,7 @@ async function autoPrompt(){
   const {job_id}=await post("/api/generate/prompt",body);
   const s=await poll(job_id,()=>{});
   b.disabled=false;b.textContent="✦ Auto-write prompt from datasets";
-  if(s.status==="error"){alert(s.error.slice(0,300));return;}
+  if(s.status==="error"){toastErr(s.error);return;}
   document.getElementById("g_prompt").value=s.result.prompt||"";
   const hint=document.getElementById("ap_hint");
   const uni=s.result.universe;
@@ -1351,16 +1440,33 @@ function checkExprStructure(e){
   if(!/\{field\d*(:\w+)?\}/.test(e))issues.push("no {field} slot");
   return issues;
 }
+// Softer, advisory lint — likely mistakes that the server will reject, surfaced early as a
+// gentle heads-up (they do NOT block Preview, since the server has the final say).
+const GROUPS=["industry","subindustry","sector","market","exchange","currency"];
+function lintExpr(e){
+  const tips=[];
+  // group_* operators need a group NAME, not a number: group_zscore(x, 0) is a common slip.
+  if(/\bgroup_[a-z_]*\([^()]*,\s*-?\d+(\.\d+)?\s*\)/i.test(e))
+    tips.push("a group operator looks like it has a number where a group name should be ("+GROUPS.join(", ")+")");
+  // windows/lookbacks are positional, not keywords: ts_rank(x, 20) not ts_rank(x, d=20).
+  if(/\b(d|days|window|lookback|periods?|length|lag)\s*=/i.test(e))
+    tips.push("a window/lookback looks like a keyword (e.g. d=20) — it should be positional, like ts_rank({field}, 20)");
+  return tips;
+}
 // Live status under the template box (green when clean, red with the first fix needed).
 function onTemplateInput(){
   save();
   const el=document.getElementById("t_syntax");if(!el)return;
   const lines=splitExpressions(document.getElementById("t_tmpl").value);
   if(!lines.length){el.innerHTML="";return;}
-  let bad=0;const detail=[];
-  lines.forEach((e,i)=>{const iss=checkExprStructure(e);if(iss.length){bad++;if(detail.length<3)detail.push(`line ${i+1}: ${iss[0]}`);}});
-  el.innerHTML=bad?`<span style="color:var(--bad)">⚠ ${bad} of ${lines.length} need a fix — ${detail.map(esc).join("; ")}${bad>3?"; …":""}</span>`
-                  :`<span style="color:var(--ok)">✓ ${lines.length} template${lines.length>1?"s":""} look structurally OK.</span>`;
+  let bad=0;const detail=[],tips=[];
+  lines.forEach((e,i)=>{
+    const iss=checkExprStructure(e);if(iss.length){bad++;if(detail.length<3)detail.push(`line ${i+1}: ${iss[0]}`);}
+    lintExpr(e).forEach(t=>{if(tips.length<2&&!tips.includes(t))tips.push(t);});
+  });
+  const tipHtml=tips.length?`<div class="mut" style="margin-top:2px">💡 ${tips.map(esc).join(" · ")}</div>`:"";
+  el.innerHTML=(bad?`<span style="color:var(--bad)">⚠ ${bad} of ${lines.length} need a fix — ${detail.map(esc).join("; ")}${bad>3?"; …":""}</span>`
+                  :`<span style="color:var(--ok)">✓ ${lines.length} template${lines.length>1?"s":""} look structurally OK.</span>`)+tipHtml;
 }
 // Tab-to-autocomplete an operator from the live operator list. Repeated Tab cycles the
 // matches. Falls back to a normal Tab when nothing operator-like precedes the cursor.
@@ -1383,8 +1489,12 @@ function tmplTab(ev){
   const end=start+insert.length;ta.selectionStart=ta.selectionEnd=end;
   AC={ta,start,end,baseFrag,idx};
   onTemplateInput();
-  if(matches.length>1){const el=document.getElementById("t_syntax");
-    if(el)el.innerHTML=`<span class="mut">${esc(matches[idx])}( — Tab to cycle (${idx+1}/${matches.length})</span>`;}
+  // Show the chosen operator's signature (its argument names) so you pick the right one
+  // without leaving for the Operators tab; note the cycle count when several match.
+  const op=(OPS||[]).find(o=>o.name===matches[idx]);
+  const sig=op?`${esc(op.name)}(${(op.params||[]).map(esc).join(", ")})`:esc(matches[idx]+"( )");
+  const cyc=matches.length>1?` — Tab to cycle (${idx+1}/${matches.length})`:"";
+  const el=document.getElementById("t_syntax");if(el)el.innerHTML=`<span class="mut">${sig}${cyc}</span>`;
 }
 // Operator list for autocomplete, loaded quietly (no session prompt / redirect). If there
 // is no session yet it simply stays empty and Tab does nothing until operators load.
@@ -1421,7 +1531,7 @@ async function doExpand(){
     combo_mode:(document.getElementById("t_combomode")||{}).value||"all",max_combos:+((document.getElementById("t_maxcombos")||{}).value)||50,
     manual_fields:((document.getElementById("t_manual")||{}).value||"").split(/[\s,]+/).map(x=>x.trim()).filter(Boolean),field2_ids:field2},S.ctx);
   const d=await post("/api/templates/expand",body);
-  if(d.error){if(d.need_multi_field)alert(d.error);document.getElementById("t_out").innerHTML=`<div class="empty" style="color:var(--bad)">${esc(d.error)}</div>`;return;}
+  if(d.error){if(d.need_multi_field)alert(d.error);document.getElementById("t_out").innerHTML=`<div class="empty" style="color:var(--bad)">${esc(humanizeError(d.error))}</div>`;return;}
   const valid=d.results.filter(r=>r.ok).map(r=>r.expr);
   document.getElementById("t_out").innerHTML=reportStats(d.report)+
     `<div class="rowbtns"><button class="btn sm" onclick="toSim(${jarr(valid)},${S.multiField?"true":"false"})">Send ${valid.length} valid to Simulate →</button></div>
@@ -1439,7 +1549,7 @@ async function suggestTemplates(){
   const {job_id}=await post("/api/templates/suggest",body);
   const s=await poll(job_id,()=>{});
   b.disabled=false;b.innerHTML="✦ Suggest templates from data";
-  if(s.status==="error"){alert(s.error.slice(0,300));return;}
+  if(s.status==="error"){toastErr(s.error);return;}
   const tmpls=(s.result&&s.result.templates)||[];
   if(tmpls.length){document.getElementById("t_tmpl").value=tmpls.join("\n");
     document.getElementById("t_out").innerHTML=`<div class="hint">${tmpls.length} templates suggested via <b>${esc(s.result.provider)}</b> — edit or preview them.</div>`;}
@@ -1454,13 +1564,13 @@ async function loadTemplates(){const d=await j("/api/templates");
 async function deleteTemplate(name){
   if(!confirm(`Delete template “${name}”?`))return;
   const d=await post("/api/templates/delete",{name});
-  if(d.error){toast(d.error,"err");return;}
+  if(d.error){toastErr(d.error);return;}
   toast("Template deleted","ok");loadTemplates();
 }
 async function clearTemplates(){
   if(!confirm("Delete ALL saved templates? (Built-in ones return on the next update.)"))return;
   const d=await post("/api/templates/clear",{});
-  if(d.error){toast(d.error,"err");return;}
+  if(d.error){toastErr(d.error);return;}
   toast("All templates cleared","ok");loadTemplates();
 }
 
@@ -1497,7 +1607,7 @@ function setSimMode(mode){
   // Regular-only bits (multi-field, multi-batch, config range); Super-only bits
   // (selection settings, combo box). Universe/neutralization pills and the extra
   // platform settings are shared, so they are never toggled here.
-  ["s_regular","s_multiwrap","s_rangewrap"].forEach(id=>show(id,!sup));
+  ["s_multifield","s_multiwrap","s_rangewrap"].forEach(id=>show(id,!sup));
   show("s_super",sup);show("s_combowrap",sup);show("s_chk_submission",!sup);
   // Expressions box means different things in each mode.
   document.getElementById("s_exprhead").textContent=sup?"Selection expressions":"Expressions";
@@ -1574,7 +1684,7 @@ async function doSimulate(){
   document.getElementById("s_btn").disabled=false;
   document.getElementById("s_stop").style.display="none";simJob=null;
   S.pending=[];save();   // run finished — clear the queued handoff so the next run is clean
-  if(s.status==="error"){prog.innerHTML=errHtml(s);toast("Simulation failed: "+(s.error||"error"),"err");renderLog(s);return;}
+  if(s.status==="error"){prog.innerHTML=errHtml(s);toastErr(s.error);renderLog(s);return;}
   prog.innerHTML="";
   const r=s.result||{};const n=(r.results||[]).length, errs=(r.errors||[]).length;
   if(s.status==="cancelled") toast(`Stopped — ${n} promising alpha(s) saved. See Results.`,"warn");
@@ -1611,15 +1721,15 @@ async function runSuper(){
       prog.innerHTML=`<div class="hint"><span class="spin"></span> ${jlabel(st.status)} — ${esc(st.message||"")}</div><div class="bar"><i style="width:${pct}%"></i></div><div class="hint">${st.progress}/${st.total||"?"} completed</div>`;
       renderLog(st);});
     renderLog(s);
-    if(s.status==="error"){prog.innerHTML=errHtml(s);toast("SuperAlpha simulation failed: "+(s.error||"error"),"err");return;}
+    if(s.status==="error"){prog.innerHTML=errHtml(s);toastErr(s.error);return;}
     renderSuperResults(s.result||{},prog);
     const n=((s.result||{}).results||[]).length;
     if(s.status==="cancelled")toast(`Stopped — ${n} promising SuperAlpha(s) saved.`,"warn");
     else if(n)toast(`${n} promising SuperAlpha(s) saved — see below & Results.`,"ok");
     else toast("No SuperAlpha cleared the promising bar.","warn");
   }catch(e){
-    prog.innerHTML=`<div class="banner" style="background:#cf4b4b1a;border-color:var(--bad);color:var(--bad)">${esc(e.message||e)}</div>`;
-    toast("SuperAlpha run failed: "+(e.message||e),"err");
+    prog.innerHTML=`<div class="banner" style="background:#cf4b4b1a;border-color:var(--bad);color:var(--bad)">${esc(humanizeError(e.message||e))}</div>`;
+    toastErr(e.message||e);
   }finally{
     btn.disabled=false;document.getElementById("s_stop").style.display="none";simJob=null;
   }
@@ -1654,13 +1764,13 @@ async function comboSuggest(){
       delay:intOr(uVal("s_delay"),1),instrument_type:S.ctx.instrument_type,universe:(S.simUni&&S.simUni[0])||S.ctx.universe,n:6});
     if(error||!job_id){toast(error||"Could not start.","err");return;}
     const s=await poll(job_id,()=>{});
-    if(s.status!=="done"){toast("Suggestion failed: "+(s.error||s.status),"err");return;}
+    if(s.status!=="done"){toastErr(s.error||s.status);return;}
     const r=s.result||{};
     if(!(r.expressions||[]).length){toast("The model returned nothing valid — try again.","warn");return;}
     const el=document.getElementById("s_combo");
     el.value=[...new Set(uLines("s_combo").concat(r.expressions))].join("\n");countExpr();
     toast(`${r.expressions.length} combo(s) added via ${r.provider}`,"ok");
-  }catch(e){toast("Suggestion failed: "+(e.message||e),"err");}
+  }catch(e){toastErr(e.message||e);}
   finally{btn.disabled=false;btn.textContent=label;}
 }
 function retryFailedSuper(){
@@ -1810,7 +1920,7 @@ async function superSuggest(kind){
       n:Math.max(1,Math.min(30,+uVal("u_nsug")||8)),own:!!S.superOwn});
     if(error||!job_id){toast(error||"Could not start.","err");return;}
     const s=await poll(job_id,()=>{});
-    if(s.status!=="done"){toast("Suggestion failed: "+(s.error||s.status),"err");return;}
+    if(s.status!=="done"){toastErr(s.error||s.status);return;}
     const r=s.result||{},el=document.getElementById("u_sel");
     if(!(r.expressions||[]).length){toast("The model returned nothing valid — try again.","warn");return;}
     el.value=[...new Set(uLines("u_sel").concat(applyOwn(r.expressions)))].join("\n");
@@ -1818,7 +1928,7 @@ async function superSuggest(kind){
     toast(`${r.expressions.length} selection(s) added via ${r.provider}`
       +((r.rejected||[]).length?` · ${r.rejected.length} rejected by the validator`:""),"ok");
   }catch(e){
-    toast("Suggestion failed: "+(e.message||e),"err");
+    toastErr(e.message||e);
   }finally{
     btn.disabled=false;btn.textContent=label;
   }
@@ -1858,8 +1968,8 @@ async function doSelectionCount(){
   else toast(`${r.usable} selection(s) can build a SuperAlpha — send them to Simulate.`,"ok");
   }catch(e){
     prog.innerHTML="";
-    document.getElementById("u_cntout").innerHTML=`<div class="banner" style="background:#cf4b4b1a;border-color:var(--bad);color:var(--bad)">${esc(e.message||e)}</div>`;
-    toast("Count failed: "+(e.message||e),"err");
+    document.getElementById("u_cntout").innerHTML=`<div class="banner" style="background:#cf4b4b1a;border-color:var(--bad);color:var(--bad)">${esc(humanizeError(e.message||e))}</div>`;
+    toastErr(e.message||e);
   }finally{
     btn.disabled=false;document.getElementById("u_cntstop").style.display="none";superCntJob=null;
   }
@@ -1892,12 +2002,12 @@ async function stopSuperCount(){
 
 
 // ---- results ----
+let RESULTS=[];
 async function loadResults(){
   const d=await j("/api/results?limit=200");
-  document.getElementById("r_count").textContent=`${(d.top||[]).length} promising · ${d.stats.results} saved`;
-  const rows=(d.top||[]).map(x=>`<tr><td>${x.fitness!=null?(+x.fitness).toFixed(3):"—"}</td><td><code>${esc(x.regular||"")}</code></td><td class="mut">${esc(x.alpha_id||"")}</td></tr>`).join("");
-  document.getElementById("r_out").innerHTML=
-    (rows?`<table><thead><tr><th>fitness</th><th>expression</th><th>alpha id</th></tr></thead><tbody>${rows}</tbody></table>`:`<div class="empty">No promising alphas yet — run a simulation.</div>`);
+  RESULTS=d.top||[];
+  document.getElementById("r_count").textContent=`${RESULTS.length} promising · ${d.stats.results} saved`;
+  renderResults();
   const ins=await j("/api/insights?region="+encodeURIComponent(S.ctx.region||""));
   const ops=ins.operators||[];
   let insHtml=complexityHtml(ins.complexity||{});
@@ -1908,6 +2018,38 @@ async function loadResults(){
       ops.map(o=>`<tr><td><code>${esc(o.operator)}</code></td><td>${o.count}</td><td><div class="bar" style="margin:0"><i style="width:${Math.round(100*Math.abs(o.avg_fitness)/max)}%;background:${o.avg_fitness>=0?"var(--ok)":"var(--bad)"}"></i></div><span class="mut">${o.avg_fitness}</span></td></tr>`).join("")+`</tbody></table>`;
   }else if(!insHtml){insHtml='<div class="empty">Not enough simulated data yet (need ≥3 uses per operator).</div>';}
   document.getElementById("r_ins").innerHTML=insHtml;
+}
+function resultsView(){
+  const q=((document.getElementById("r_filter")||{}).value||"").toLowerCase().trim();
+  const sort=(document.getElementById("r_sort")||{}).value||"fit_desc";
+  let rows=RESULTS.filter(x=>!q||String(x.regular||"").toLowerCase().includes(q)||String(x.alpha_id||"").toLowerCase().includes(q));
+  const f=x=>Math.abs(+x.fitness||0);
+  rows=rows.slice().sort(sort==="fit_asc"?(a,b)=>f(a)-f(b)
+    :sort==="expr"?(a,b)=>String(a.regular||"").localeCompare(String(b.regular||""))
+    :(a,b)=>f(b)-f(a));
+  return rows;
+}
+function renderResults(){
+  const rows=resultsView(),out=document.getElementById("r_out");if(!out)return;
+  if(!RESULTS.length){out.innerHTML='<div class="empty">No promising alphas yet — run a simulation.</div>';return;}
+  if(!rows.length){out.innerHTML='<div class="empty">Nothing matches that filter.</div>';return;}
+  const url=id=>`https://platform.worldquantbrain.com/alpha/${id}`;
+  out.innerHTML=`<table><thead><tr><th>fitness</th><th>expression</th><th>alpha id</th></tr></thead><tbody>`
+    +rows.map(x=>`<tr><td>${x.fitness!=null?(+x.fitness).toFixed(3):"—"}</td>
+       <td><code>${esc(x.regular||"")}</code></td>
+       <td class="mut">${x.alpha_id?`<a href="${url(x.alpha_id)}" target="_blank" rel="noopener"><code>${esc(x.alpha_id)}</code></a>`:"—"}</td></tr>`).join("")
+    +`</tbody></table>`;
+}
+function exportResultsCsv(){
+  const rows=resultsView();
+  if(!rows.length){toast("Nothing to export.","warn");return;}
+  const esc2=v=>{const s=String(v==null?"":v);return /[",\n]/.test(s)?'"'+s.replace(/"/g,'""')+'"':s;};
+  const csv=["fitness,expression,alpha_id"].concat(rows.map(x=>[x.fitness,x.regular,x.alpha_id].map(esc2).join(","))).join("\n");
+  const a=document.createElement("a");
+  a.href=URL.createObjectURL(new Blob([csv],{type:"text/csv"}));
+  a.download=`ace_results_${new Date().toISOString().slice(0,10)}.csv`;
+  document.body.appendChild(a);a.click();a.remove();
+  toast(`Exported ${rows.length} row(s).`,"ok");
 }
 function complexityHtml(cx){
   const b=cx.buckets||[];if(!b.length)return "";
@@ -1921,7 +2063,7 @@ function applySuggestedCap(n){S.maxOps=n;save();const mo=document.getElementById
 
 // ---- operators ----
 let OPS=[];
-async function loadOps(){if(OPS.length)return;if(!await ensureSession())return;const d=await j("/api/operators");if(d.error){document.getElementById("opcount").textContent="("+esc(d.error)+")";return;}OPS=d.operators;document.getElementById("opcount").textContent="("+d.count+")";renderOps();}
+async function loadOps(){if(OPS.length)return;if(!await ensureSession())return;const d=await j("/api/operators");if(d.error){document.getElementById("opcount").textContent="(unavailable)";toastErr(d.error);return;}OPS=d.operators;document.getElementById("opcount").textContent="("+d.count+")";renderOps();}
 function renderOps(){const f=(document.getElementById("opfilter").value||"").toLowerCase();
   document.getElementById("opgrid").innerHTML=OPS.filter(o=>o.name.toLowerCase().includes(f)).map(o=>`<div class="op"><b>${esc(o.name)}</b>(${o.params.map(esc).join(", ")}) <span class="mut">${o.min}${o.max===o.min?"":"–"+(o.max===-1?"∞":o.max)}</span></div>`).join("");}
 
@@ -1993,7 +2135,7 @@ async function testProvider(){
         ✗ <b>${esc(prov)}</b>: ${esc(r.error||"failed")}.${raw}
         <div class="mut" style="margin-top:4px;font-size:11px">This response is straight from the provider — if it says the key is invalid, the key (or its project/billing) is the cause, not ACE Studio.</div></div>`;
     }
-  }catch(e){out.innerHTML=`<span style="color:var(--bad)">${esc(e.message||e)}</span>`;}
+  }catch(e){out.innerHTML=`<span style="color:var(--bad)">${esc(humanizeError(e.message||e))}</span>`;}
   finally{btn.disabled=false;btn.textContent=label;}
 }
 async function setProviderModel(){
@@ -2010,7 +2152,7 @@ async function resetStore(what){
   if(!confirm(msg))return;
   const st=await post("/api/store/reset",{seen:what==="seen"||what==="all",results:what==="results"||what==="all"});
   const out=document.getElementById("reset_out");
-  if(st.error){if(out)out.innerHTML=`<span style="color:var(--bad)">${esc(st.error)}</span>`;toast(st.error,"err");return;}
+  if(st.error){if(out)out.innerHTML=`<span style="color:var(--bad)">${esc(humanizeError(st.error))}</span>`;toastErr(st.error);return;}
   if(out)out.textContent=`done — now ${st.seen} seen · ${st.results} results`;
   toast(`Cleared — now ${st.seen} deduped · ${st.results} results`,"ok");
   await loadProviders();pollSession();loadResults();
@@ -2018,7 +2160,7 @@ async function resetStore(what){
 async function clearCache(){
   if(!confirm("Clear cached datasets, fields & operators and empty the Data panels? The next fetch will be fresh from BRAIN. You stay logged in."))return;
   const d=await post("/api/cache/clear",{});
-  if(d.error){toast(d.error,"err");return;}
+  if(d.error){toastErr(d.error);return;}
   // Also clear what's shown in the UI so nothing stale lingers on screen.
   S.datasets=[];S.fields=[];S.selDatasets=[];S.selFields=[];S.pending=[];save();
   OPS=[];VECOPS_LOADED=false;S.vecOpsAvail=[];
@@ -2078,8 +2220,8 @@ async function sendSupport(){
     document.getElementById("sup_fallback").style.display="";
     document.getElementById("sup_composed").value=d.composed;
   }
-  out.innerHTML=`<span style="color:var(--bad)">${esc((d&&d.error)||"could not send")}</span>`;
-  toast((d&&d.error)||"Could not send","err");
+  out.innerHTML=`<span style="color:var(--bad)">${esc(humanizeError((d&&d.error)||"could not send"))}</span>`;
+  toastErr((d&&d.error)||"Could not send");
 }
 function copySupport(){
   const t=document.getElementById("sup_composed");t.select();
@@ -2216,7 +2358,7 @@ async function beginLogin(){
   try{r=await post("/api/login/begin",{email:document.getElementById("l_email").value.trim()||null,password:document.getElementById("l_pass").value||null});}
   catch(e){r={error:"Network error — is the server running?"};}
   b.disabled=false;b.textContent="Begin login";
-  if(r.error){box.innerHTML=errHtml(r);toast("Login failed: "+r.error,"err");return;}
+  if(r.error){box.innerHTML=errHtml(r);toastErr(r.error);return;}
   if(r.state==="done"){box.innerHTML=`<div class="banner" style="background:#3f9d5a1a;border-color:var(--ok);color:var(--ok)">Logged in — session saved.</div>`;toast("Logged in ✓","ok");refreshAfterLogin();return;}
   if(r.state==="error"){box.innerHTML=`<div class="banner" style="background:#cf4b4b1a;border-color:var(--bad);color:var(--bad)">${esc(r.message)}</div>`;toast(r.message||"Login error","err");return;}
   if(r.state==="biometrics"){toast("Biometrics required — open the link and finish it","warn");box.innerHTML=
@@ -2235,7 +2377,7 @@ async function completeLogin(){
   let r;try{r=await post("/api/login/complete",{});}catch(e){r={error:"Network error"};}
   b.disabled=false;b.textContent="Finish login";
   const out=document.getElementById("lc_out");
-  if(r.error){out.innerHTML=errHtml(r);toast("Login failed: "+r.error,"err");return;}
+  if(r.error){out.innerHTML=errHtml(r);toastErr(r.error);return;}
   if(r.state==="done"){out.innerHTML=`<div class="banner" style="background:#3f9d5a1a;border-color:var(--ok);color:var(--ok)">Logged in — session saved. Refreshing…</div>`;toast("Logged in ✓","ok");refreshAfterLogin();return;}
   out.innerHTML=`<div class="banner">${esc(r.message||r.state)}</div>`;toast(r.message||"Not complete yet","warn");
 }

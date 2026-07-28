@@ -301,9 +301,15 @@ def _insights(region=None):
 # UI + session + operators
 # ─────────────────────────────────────────────────────────────────────────────
 
+# The single-page app must never be cached: after an update the browser was serving a
+# stale index.html and only a hard-refresh fixed it. no-store forces a fresh copy every
+# load, so what the server has on disk is always what the user sees.
+_NO_CACHE = {"Cache-Control": "no-store, must-revalidate", "Pragma": "no-cache", "Expires": "0"}
+
+
 @app.get("/")
 def index():
-    return FileResponse(UI_FILE)
+    return FileResponse(UI_FILE, headers=_NO_CACHE)
 
 
 # Deep links: /overview, /generate, … serve the same single-page app so a refresh (or a
@@ -316,7 +322,7 @@ _PAGES = {"overview", "data", "generate", "templates", "simulate",
 def page(page: str):
     if page not in _PAGES:
         raise HTTPException(404, "Not found")
-    return FileResponse(UI_FILE)
+    return FileResponse(UI_FILE, headers=_NO_CACHE)
 
 
 @app.get("/api/session")
