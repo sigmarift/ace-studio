@@ -1,0 +1,89 @@
+/* Global reset + the no-scroll app shell.
+   The whole app is locked to the viewport (html/body never scroll); only designated
+   panels scroll internally. The --ui-scale variable shrinks everything on large / zoomed
+   screens so nothing is ever clipped. */
+
+* { box-sizing: border-box; }
+
+html, body, #root {
+  height: 100%;
+  margin: 0;
+  overflow: hidden;                 /* the page itself never scrolls */
+}
+
+body {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  background: radial-gradient(1200px 600px at 20% -10%, #1a2130 0%, var(--bg) 55%);
+  color: var(--fg);
+  font-size: 13.5px;
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Auto-scale: the whole UI zooms via a CSS variable so a compact layout stays compact
+   (and scroll-free) at 125%+ OS zoom or on very large displays. */
+#root { zoom: var(--ui-scale); }
+
+a { color: var(--acc); text-decoration: none; }
+a:hover { color: var(--acc-2); }
+
+code, pre {
+  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+  font-size: 12px;
+}
+
+button { font-family: inherit; }
+
+::selection { background: var(--acc); color: var(--acc-fg); }
+
+/* thin, unobtrusive scrollbars for the panels that do scroll */
+*::-webkit-scrollbar { width: 9px; height: 9px; }
+*::-webkit-scrollbar-thumb { background: #ffffff1f; border-radius: 20px; }
+*::-webkit-scrollbar-thumb:hover { background: #ffffff33; }
+*::-webkit-scrollbar-track { background: transparent; }
+
+/* ── shared primitives ─────────────────────────────────────────────────────────── */
+.panel {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  min-height: 0;                    /* lets it shrink inside a grid without overflowing */
+  display: flex;
+  flex-direction: column;
+}
+.panel-scroll { flex: 1; min-height: 0; overflow: auto; }
+
+.btn {
+  display: inline-flex; align-items: center; gap: 7px;
+  background: var(--acc); color: var(--acc-fg);
+  border: none; border-radius: var(--radius-sm);
+  padding: 8px 14px; font-weight: 600; font-size: 13px;
+  cursor: pointer; transition: transform var(--tap), filter var(--tap);
+}
+.btn:hover { filter: brightness(1.06); }
+.btn:active { transform: translateY(1px); }
+.btn.ghost { background: var(--faint); color: var(--fg); border: 1px solid var(--line); }
+.btn.sm { padding: 4px 10px; font-size: 12px; }
+
+.chip {
+  display: inline-flex; align-items: center; gap: 6px;
+  background: var(--faint); border: 1px solid var(--line);
+  border-radius: 20px; padding: 3px 10px; font-size: 12px; color: var(--mut);
+}
+.chip b { color: var(--fg); }
+
+.badge {
+  display: inline-block; padding: 2px 8px; border-radius: 20px;
+  font-size: 10px; font-weight: 700; letter-spacing: .3px;
+}
+.badge.ok  { background: var(--ok-weak);  color: var(--ok); }
+.badge.bad { background: var(--bad-weak); color: var(--bad); }
+
+.mut { color: var(--mut); }
+.spin {
+  display: inline-block; width: 13px; height: 13px;
+  border: 2px solid var(--line); border-top-color: var(--acc);
+  border-radius: 50%; animation: sp .7s linear infinite; vertical-align: -2px;
+}
+@keyframes sp { to { transform: rotate(360deg); } }
