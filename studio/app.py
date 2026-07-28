@@ -751,15 +751,18 @@ def _suggest_templates_prompt(req, fields_df):
           if fields_df is not None and not fields_df.empty else "(no fields)")
     names = ", ".join(req.dataset_names) if req.dataset_names else ", ".join(req.dataset_ids or [])
     cat = f"Data category: {req.category}.\n" if req.category else ""
+    n_ops = _clamp_max_ops(req.max_operators)
+    ops_word = "operator" if n_ops == 1 else "operators"
     if getattr(req, "multi_field", False):
         slot_rule = ("Each template uses the placeholder {field} and MAY ALSO use a second one, {field2}, when "
                      "combining two datafields makes economic sense (e.g. correlation, ratio, spread, "
                      "conditioning) — subtract({field}, {field2}), ts_corr({field}, {field2}, 60). Use {field} "
                      "alone for single-field ideas. The system fills them from the selected fields.\n")
-        ops_rule = "keep templates focused (roughly 1-4 operators)"
     else:
         slot_rule = "Each template MUST contain the literal placeholder {field} exactly once where a datafield goes.\n"
-        ops_rule = f"use AT MOST {_clamp_max_ops(req.max_operators)} operators per template"
+    # The user sets the operator budget explicitly — honour it exactly rather than "at most".
+    ops_rule = (f"use EXACTLY {n_ops} {ops_word} per template (count the operators you write in the template; "
+                "the {field} placeholder and the automatic VECTOR reduction the system inserts do NOT count)")
     return (
         "You are designing reusable WorldQuant FastExpr alpha TEMPLATES for the WorldQuant BRAIN platform.\n"
         f"Market context: region {req.region}, universe {req.universe}, delay {req.delay}, {req.instrument_type}.\n"
@@ -768,19 +771,26 @@ def _suggest_templates_prompt(req, fields_df):
         + slot_rule +
         "DIVERSITY IS THE GOAL: every template must express a DIFFERENT economic ideology (momentum, "
         "mean-reversion, volatility, liquidity, seasonality, cross-sectional ranking, sector-relative value…) "
-        "and use a DIFFERENT operator family. Span ALL families across the set — time-series (ts_*), "
-        "cross-sectional (rank, zscore, scale, normalize, winsorize), group-relative (group_*), vector "
-        "(vec_*), and arithmetic/conditional (if_else, signed_power…). NO two templates may repeat the same "
-        "core operator or structure.\n"
-        "Rules: use ONLY the operators below; window/lookback/days AND groups are POSITIONAL — e.g.\n"
-        "group_zscore({field}, industry), ts_rank({field}, 20); a group is ALWAYS a group identifier "
-        "(industry, subindustry, sector, market, exchange, currency), NEVER a number like 0; any other "
-        "attribute is keyword=value ONLY if\n"
+        "and use a DIFFERENT operator family. Span the families across the set — time-series (ts_*), "
+        "cross-sectional (rank, zscore, scale, normalize, winsorize), group-relative (group_*), and "
+        "arithmetic/conditional (if_else, signed_power…). NO two templates may repeat the same core operator "
+        "or structure, and across the whole set use as MANY DIFFERENT operators as you can — do not lean on a "
+        "couple of favourites.\n"
+        "=== HARD BANS (a template using either is discarded, so never use them) ===\n"
+        "- NEVER use the bucket() operator.\n"
+        "- NEVER use any vec_* operator (vec_avg, vec_sum, vec_max, …). VECTOR datafields are reduced to a "
+        "scalar AUTOMATICALLY by the system, so a template must contain NO vec_* call at all — just write "
+        "{field} and the system wraps it when the field is a VECTOR.\n\n"
+        "Rules: use ONLY the operators below (except the banned ones); window/lookback/days AND groups are "
+        "POSITIONAL — e.g. group_zscore({field}, industry), ts_rank({field}, 20); a group is ALWAYS a group "
+        "identifier (industry, subindustry, sector, market, exchange, currency), NEVER a number like 0; any "
+        "other attribute is keyword=value ONLY if\n"
         f"the operator's signature defines it; {ops_rule}.\n"
         "OPERATOR RULES (same discipline as generated alphas — templates violating these are discarded):\n"
         + _OPERATOR_RULES.replace("{slot}", "{field}") + "\n"
         f"=== AVAILABLE OPERATORS ===\n{op_summary}\n\n=== DATAFIELDS (type-tagged, for context) ===\n{fs}\n\n"
-        "Return ONLY a JSON array of template strings, each containing {field} (and optionally {field2})."
+        "Return ONLY a JSON array of template strings, each containing {field} (and optionally {field2}), and "
+        "NONE containing bucket( or vec_."
     )
 
 
@@ -799,7 +809,10 @@ def suggest_templates(req: SuggestReq):
         progress(message="reading data context and suggesting templates…")
         meta = _suggest_templates_prompt(req, fdf)
         res = L.MultiLLM(chain).generate_list(meta, n=req.n)
-        tmpls = [t for t in res.expressions if "{field}" in t]
+        # Enforce the ban here too: a template that slips a bucket()/vec_* through the
+        # prompt is dropped rather than shown, so the user never has to police it.
+        banned = re.compile(r"\bbucket\s*\(|\bvec_[A-Za-z0-9_]*\s*\(", re.IGNORECASE)
+        tmpls = [t for t in res.expressions if "{field}" in t and not banned.search(t)]
         return {"templates": tmpls[:max(1, req.n * 2)], "provider": res.provider, "model": res.model}
 
     return {"job_id": jobs.submit("suggest", task)}

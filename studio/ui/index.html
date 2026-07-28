@@ -317,8 +317,10 @@ code{font-family:ui-monospace,Consolas,monospace;font-size:11.5px;color:var(--fg
           vec_* operator; MATRIX fields are used directly. Enable <b>Multiple Fields</b> to also use
           <code>{field2}</code> and combine two datafields.</p>
         <div id="t_ws" class="hint"></div>
-        <label style="margin-top:12px">Templates — One Per Line. Single-field uses <code>{field}</code>; multi-field also uses <code>{field2}</code></label>
-        <textarea id="t_tmpl" style="min-height:110px">group_zscore(ts_rank({field}, 60), subindustry)</textarea>
+        <label style="margin-top:12px">Templates — One Per Line. Single-field uses <code>{field}</code>; multi-field also uses <code>{field2}</code>.
+          <span class="mut" style="font-weight:400">Press <b>Tab</b> to autocomplete an operator.</span></label>
+        <textarea id="t_tmpl" style="min-height:110px" spellcheck="false" oninput="onTemplateInput()" onkeydown="tmplTab(event)">group_zscore(ts_rank({field}, 60), subindustry)</textarea>
+        <div id="t_syntax" class="hint" style="margin-top:4px"></div>
         <div class="rowbtns" style="margin-top:8px">
           <button class="btn ghost sm" onclick="suggestTemplates()" id="st_btn">✦ Suggest templates from data</button>
           <label style="margin:0;align-self:center">How many</label>
@@ -817,7 +819,7 @@ function go(id,push){
   document.getElementById("ptitle").textContent=TABS.find(t=>t[0]===id)[1];
   if(id==="operators")loadOps();
   if(id==="data"){if(!OPTS.records.length)loadOptions().then(rebuildDataSelects);else rebuildDataSelects();}
-  if(id==="templates"){loadVecOps();renderMultiField();loadTemplates();renderBestToggle();syncWS();}
+  if(id==="templates"){loadVecOps();renderMultiField();loadTemplates();renderBestToggle();syncWS();loadOpsSilently();onTemplateInput();}
   if(id==="generate"){renderGenContext();genBanner();}
   if(id==="results")loadResults();
   if(id==="support")loadSupport();
@@ -1321,10 +1323,85 @@ function insertField(){
   }
   ta.focus();sel.value="";
 }
+// Group physical lines into logical expressions by balancing parentheses, so a long
+// expression that wraps onto several lines (or an LLM that pretty-prints one) is treated
+// as ONE expression instead of being split into broken halves that fail to simulate.
+// A normal one-per-line list (each line already balanced) is unchanged.
+function splitExpressions(text){
+  const out=[];let buf="",depth=0;
+  for(const raw of String(text||"").split("\n")){
+    const line=raw.trim();
+    if(!line&&!buf)continue;
+    for(const ch of line){if(ch==="(")depth++;else if(ch===")")depth=Math.max(0,depth-1);}
+    buf=buf?buf+" "+line:line;
+    if(depth<=0){if(buf.trim())out.push(buf.trim());buf="";depth=0;}
+  }
+  if(buf.trim())out.push(buf.trim());
+  return out;
+}
+// Cheap structural check — NOT a full parser (the server validates properly). Catches the
+// mistakes people actually make while typing: unbalanced/misordered brackets, an empty
+// call, a dangling comma, or a missing {field} slot.
+function checkExprStructure(e){
+  const issues=[];let depth=0;
+  for(const ch of e){if(ch==="(")depth++;else if(ch===")"){depth--;if(depth<0){issues.push("a ')' has no matching '('");break;}}}
+  if(depth>0)issues.push(depth+" unclosed '('");
+  if(/\(\s*\)/.test(e))issues.push("empty ( ) — an operator is missing its input");
+  if(/,\s*\)/.test(e)||/\(\s*,/.test(e)||/,\s*,/.test(e))issues.push("a stray comma (missing argument)");
+  if(!/\{field\d*(:\w+)?\}/.test(e))issues.push("no {field} slot");
+  return issues;
+}
+// Live status under the template box (green when clean, red with the first fix needed).
+function onTemplateInput(){
+  save();
+  const el=document.getElementById("t_syntax");if(!el)return;
+  const lines=splitExpressions(document.getElementById("t_tmpl").value);
+  if(!lines.length){el.innerHTML="";return;}
+  let bad=0;const detail=[];
+  lines.forEach((e,i)=>{const iss=checkExprStructure(e);if(iss.length){bad++;if(detail.length<3)detail.push(`line ${i+1}: ${iss[0]}`);}});
+  el.innerHTML=bad?`<span style="color:var(--bad)">⚠ ${bad} of ${lines.length} need a fix — ${detail.map(esc).join("; ")}${bad>3?"; …":""}</span>`
+                  :`<span style="color:var(--ok)">✓ ${lines.length} template${lines.length>1?"s":""} look structurally OK.</span>`;
+}
+// Tab-to-autocomplete an operator from the live operator list. Repeated Tab cycles the
+// matches. Falls back to a normal Tab when nothing operator-like precedes the cursor.
+let AC=null;
+function tmplTab(ev){
+  if(ev.key!=="Tab"||ev.shiftKey||ev.ctrlKey||ev.altKey)return;
+  const ta=ev.target,pos=ta.selectionStart;
+  if(pos!==ta.selectionEnd)return;                       // a selection is active — leave Tab alone
+  const cont=AC&&AC.ta===ta&&AC.end===pos;               // pressing Tab again without editing
+  let baseFrag,start;
+  if(cont){baseFrag=AC.baseFrag;start=AC.start;}
+  else{const m=ta.value.slice(0,pos).match(/([A-Za-z_][A-Za-z0-9_]*)$/);if(!m){AC=null;return;}baseFrag=m[1];start=pos-baseFrag.length;}
+  const matches=(OPS||[]).map(o=>o.name).filter(n=>n.toLowerCase().startsWith(baseFrag.toLowerCase()))
+    .sort((a,b)=>a.length-b.length||a.localeCompare(b));
+  if(!matches.length){AC=null;return;}                   // no operator matches — normal Tab
+  ev.preventDefault();
+  const idx=cont?(AC.idx+1)%matches.length:0;
+  const insert=matches[idx]+"(";
+  ta.value=ta.value.slice(0,start)+insert+ta.value.slice(pos);
+  const end=start+insert.length;ta.selectionStart=ta.selectionEnd=end;
+  AC={ta,start,end,baseFrag,idx};
+  onTemplateInput();
+  if(matches.length>1){const el=document.getElementById("t_syntax");
+    if(el)el.innerHTML=`<span class="mut">${esc(matches[idx])}( — Tab to cycle (${idx+1}/${matches.length})</span>`;}
+}
+// Operator list for autocomplete, loaded quietly (no session prompt / redirect). If there
+// is no session yet it simply stays empty and Tab does nothing until operators load.
+async function loadOpsSilently(){if(OPS.length)return;try{const d=await j("/api/operators");if(d&&d.operators)OPS=d.operators;}catch(e){}}
 async function doExpand(){
   if(!S.selFields.length){document.getElementById("t_out").innerHTML='<div class="empty">Select fields in the Data tab first.</div>';return;}
-  const tmpls=document.getElementById("t_tmpl").value.split("\n").map(x=>x.trim()).filter(Boolean);
+  const tmpls=splitExpressions(document.getElementById("t_tmpl").value);
   if(!tmpls.length){document.getElementById("t_out").innerHTML='<div class="empty">Add at least one template.</div>';return;}
+  // Stop obvious structural mistakes here with a plain message, instead of sending them
+  // to the server only to get them all rejected.
+  const structBad=tmpls.map((e,i)=>[i+1,checkExprStructure(e)]).filter(x=>x[1].length);
+  if(structBad.length){
+    document.getElementById("t_out").innerHTML=`<div class="empty" style="color:var(--bad)">Fix these before previewing:<br>`
+      +structBad.slice(0,6).map(x=>`line ${x[0]}: ${esc(x[1][0])}`).join("<br>")
+      +(structBad.length>6?"<br>…":"")+`</div>`;
+    return;
+  }
   // Multi-field guard: using {field2}/{field3}/… (or >1 distinct slot) needs the
   // Multiple Fields toggle ON. Warn with a dialog instead of silently rejecting.
   if(!S.multiField){
@@ -1473,7 +1550,7 @@ function prefillSim(){if(S.pending&&S.pending.length)document.getElementById("s_
   renderChecks();renderSimMultiField();renderSimPills();setSimMode(S.simMode);}
 async function doSimulate(){
   if(isSuper())return runSuper();
-  const expressions=document.getElementById("s_expr").value.split("\n").map(s=>s.trim()).filter(Boolean);if(!expressions.length)return;
+  const expressions=splitExpressions(document.getElementById("s_expr").value);if(!expressions.length)return;
   const g=id=>document.getElementById(id).value;
   if(!S.simUni.length||!S.simNeut.length){alert("Select at least one universe and one neutralization.");return;}
   document.getElementById("s_btn").disabled=true;
@@ -1510,7 +1587,7 @@ async function doSimulate(){
 // renders a richer results table (per-alpha stats + why any failed).
 async function runSuper(){
   if(!await ensureSession())return;
-  const selections=uLines("s_expr"),combos=uLines("s_combo");
+  const selections=splitExpressions(uVal("s_expr")),combos=splitExpressions(uVal("s_combo"));
   if(!selections.length){toast("Add at least one selection expression (build them in the SuperAlpha tab).","warn");return;}
   if(!combos.length){toast("Add at least one combo expression — '1' is equal weight.","warn");return;}
   if(!S.simUni.length||!S.simNeut.length){toast("Pick at least one universe and one neutralization.","warn");return;}
@@ -1749,7 +1826,7 @@ async function superSuggest(kind){
 
 async function doSelectionCount(){
   if(!await ensureSession())return;
-  const selections=uLines("u_sel");
+  const selections=splitExpressions(uVal("u_sel"));
   if(!selections.length){toast("Write at least one selection expression first.","warn");return;}
   const btn=document.getElementById("u_cntbtn"),prog=document.getElementById("u_cntprog");
   btn.disabled=true;
