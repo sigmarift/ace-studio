@@ -14,4 +14,5 @@ ENABLED = [
     "research",
     "generate",
     "simulate",
+    "analytics",
 ]

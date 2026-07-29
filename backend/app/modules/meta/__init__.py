@@ -36,8 +36,8 @@ NAV = [
         {"id": "super", "path": "/super", "label": "SuperAlpha", "icon": "star", "ready": False},
     ]},
     {"group": "Analyse", "items": [
-        {"id": "results", "path": "/results", "label": "Results & Analytics", "icon": "chart", "ready": False},
-        {"id": "portfolio", "path": "/portfolio", "label": "Correlation & Portfolio", "icon": "grid2", "ready": False},
+        {"id": "results", "path": "/results", "label": "Results & Analytics", "icon": "chart", "ready": True},
+        {"id": "portfolio", "path": "/portfolio", "label": "Correlation & Portfolio", "icon": "grid2", "ready": True},
         {"id": "operators", "path": "/operators", "label": "Operator Atlas", "icon": "list", "ready": False},
         {"id": "regions", "path": "/regions", "label": "Region & Universe Atlas", "icon": "globe", "ready": False},
     ]},

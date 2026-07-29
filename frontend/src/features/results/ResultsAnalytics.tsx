@@ -1,0 +1,116 @@
+import { useEffect, useMemo, useState } from "react";
+import { api } from "../../lib/api";
+import { useToast } from "../../lib/toast";
+
+const num = (v: any) => (v == null ? "—" : (+v).toFixed(3));
+
+interface Row {
+  alpha_id: string; expr: string; region: string; delay: number; universe: string;
+  sharpe: number; fitness: number; turnover: number; self_corr: number; prod_corr: number;
+  powerpool_corr: number; tests_failed: number; passed: boolean; reasons: string[]; tag: string;
+}
+interface Insight { operator: string; count: number; avg_fitness: number; }
+
+// Results & Analytics: filter/sort/CSV over every stored simulation result with the full
+// per-metric verdict, plus the operator-fitness insights that feed generation.
+export function ResultsAnalytics() {
+  const { toast } = useToast();
+  const [rows, setRows] = useState<Row[]>([]);
+  const [rate, setRate] = useState<{ passed: number; total: number; success_rate: number }>({ passed: 0, total: 0, success_rate: 0 });
+  const [insights, setInsights] = useState<Insight[]>([]);
+  const [q, setQ] = useState("");
+  const [only, setOnly] = useState<"all" | "pass" | "fail">("all");
+  const [sort, setSort] = useState("fit_desc");
+
+  const load = async () => {
+    const d = await api.get<any>("/analytics/results?limit=400");
+    setRows(d.results || []); setRate({ passed: d.passed, total: d.total, success_rate: d.success_rate });
+    const s = await api.get<any>("/analytics/summary");
+    setInsights(s.operator_insights || []);
+  };
+  useEffect(() => { load(); }, []);
+
+  const view = useMemo(() => {
+    let r = rows.filter((x) => (only === "all" || (only === "pass" ? x.passed : !x.passed)));
+    const ql = q.toLowerCase();
+    if (ql) r = r.filter((x) => (x.expr || "").toLowerCase().includes(ql) || (x.alpha_id || "").toLowerCase().includes(ql));
+    const f = (x: Row) => Math.abs(x.fitness || 0);
+    r = [...r].sort(sort === "fit_asc" ? (a, b) => f(a) - f(b)
+      : sort === "sharpe" ? (a, b) => Math.abs(b.sharpe || 0) - Math.abs(a.sharpe || 0)
+        : (a, b) => f(b) - f(a));
+    return r;
+  }, [rows, only, q, sort]);
+
+  function csv() {
+    if (!view.length) return toast("Nothing to export.", "warn");
+    const esc = (v: any) => { const s = String(v ?? ""); return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
+    const head = "alpha_id,passed,region,delay,universe,neutralization,sharpe,fitness,turnover,tests_failed,tag,expression";
+    const body = view.map((r: any) => [r.alpha_id, r.passed, r.region, r.delay, r.universe, r.neutralization,
+      r.sharpe, r.fitness, r.turnover, r.tests_failed, r.tag, r.expr].map(esc).join(","));
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([[head, ...body].join("\n")], { type: "text/csv" }));
+    a.download = `ace_results_${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(a); a.click(); a.remove();
+    toast(`Exported ${view.length} row(s).`, "ok");
+  }
+
+  const maxFit = Math.max(1, ...insights.map((i) => i.avg_fitness));
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 12, flex: 1, minHeight: 0 }}>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(4,1fr)", gap: 12 }}>
+        {[
+          { l: "Success rate", v: `${Math.round(rate.success_rate * 100)}%` },
+          { l: "Passed the gate", v: rate.passed },
+          { l: "Simulated", v: rate.total },
+          { l: "Showing", v: view.length },
+        ].map((k) => (
+          <div key={k.l} className="panel" style={{ padding: 12 }}>
+            <div className="mut" style={{ fontSize: 11, textTransform: "uppercase", letterSpacing: ".5px" }}>{k.l}</div>
+            <div style={{ fontSize: 22, fontWeight: 700, color: "var(--acc)", marginTop: 4 }}>{k.v}</div>
+          </div>
+        ))}
+      </div>
+
+      <div className="dx-split" style={{ flex: 1, minHeight: 0 }}>
+        <div className="panel" style={{ padding: 14 }}>
+          <div className="dx-head">
+            <b>Results</b>
+            <input placeholder="filter expression / id" value={q} onChange={(e) => setQ(e.target.value)} style={{ maxWidth: 160 }} />
+            {(["all", "pass", "fail"] as const).map((o) => <span key={o} className={"pill" + (only === o ? " on" : "")} onClick={() => setOnly(o)}>{o}</span>)}
+            <select value={sort} onChange={(e) => setSort(e.target.value)} style={{ width: 120, padding: "4px 6px", fontSize: 12 }}>
+              <option value="fit_desc">|fitness| ↓</option><option value="fit_asc">|fitness| ↑</option><option value="sharpe">|Sharpe| ↓</option>
+            </select>
+            <button className="btn ghost sm" onClick={csv}>CSV</button>
+          </div>
+          <div className="panel-scroll">
+            {!view.length ? <div className="empty">No results yet — Generate → Simulate.</div> :
+              <table><thead><tr><th></th><th>alpha</th><th>Sharpe</th><th>Fit</th><th>Turn</th><th>tag</th><th>why not</th></tr></thead>
+                <tbody>{view.map((r, i) => (
+                  <tr key={i}>
+                    <td>{r.passed ? <span style={{ color: "var(--ok)" }}>✓</span> : <span style={{ color: "var(--bad)" }}>✗</span>}</td>
+                    <td>{r.alpha_id ? <a href={`https://platform.worldquantbrain.com/alpha/${r.alpha_id}`} target="_blank" rel="noopener"><code>{r.alpha_id}</code></a> : "—"}
+                      <div className="mut" style={{ fontSize: 11 }}>{(r.expr || "").slice(0, 34)}</div></td>
+                    <td>{num(r.sharpe)}</td><td>{num(r.fitness)}</td><td>{r.turnover == null ? "—" : (r.turnover * 100).toFixed(0) + "%"}</td>
+                    <td className="mut" style={{ fontSize: 11 }}>{r.tag || "—"}</td>
+                    <td className="mut" style={{ fontSize: 11 }}>{(r.reasons || []).slice(0, 2).join(", ")}</td>
+                  </tr>))}</tbody></table>}
+          </div>
+        </div>
+
+        <div className="panel" style={{ padding: 14, maxWidth: 360 }}>
+          <div className="dx-head"><b>Operator insights</b><span className="mut">avg |fitness|, feeds generation</span></div>
+          <div className="panel-scroll">
+            {!insights.length ? <div className="empty">Not enough data yet (≥2 uses per operator).</div> :
+              <table><thead><tr><th>operator</th><th>uses</th><th>avg</th></tr></thead>
+                <tbody>{insights.map((o) => (
+                  <tr key={o.operator}><td><code>{o.operator}</code></td><td>{o.count}</td>
+                    <td><div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                      <div style={{ height: 6, borderRadius: 3, background: "var(--acc)", width: `${Math.round(60 * o.avg_fitness / maxFit)}px` }} />
+                      <span className="mut">{o.avg_fitness}</span></div></td></tr>))}</tbody></table>}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

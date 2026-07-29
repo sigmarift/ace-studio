@@ -8,6 +8,8 @@ import { KnowledgeGraph } from "../features/knowledge/KnowledgeGraph";
 import { ResearchLab } from "../features/research/ResearchLab";
 import { Generation } from "../features/generate/Generation";
 import { Simulation } from "../features/simulate/Simulation";
+import { ResultsAnalytics } from "../features/results/ResultsAnalytics";
+import { Portfolio } from "../features/portfolio/Portfolio";
 import { PromptLibrary } from "../features/prompts/PromptLibrary";
 import { Placeholder } from "../features/common/Placeholder";
 import { useAutoScale } from "../lib/useAutoScale";
@@ -24,6 +26,8 @@ const SCREENS: Record<string, ComponentType> = {
   "/research": ResearchLab,
   "/generate": Generation,
   "/simulate": Simulation,
+  "/results": ResultsAnalytics,
+  "/portfolio": Portfolio,
   "/prompts": PromptLibrary,
 };
 
