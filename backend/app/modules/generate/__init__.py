@@ -64,6 +64,46 @@ def validate(req: ValidateReq):
     return service.validate_expressions(req.expressions, req.fields, req.max_operators, req.multi_field)
 
 
+class TemplateExpandReq(BaseModel):
+    templates: list[str]
+    field_ids: list[str]
+    fields: list[dict] = []
+    vec_ops: list[str] = ["vec_avg", "vec_max", "vec_min", "vec_norm"]
+    max_operators: int = 4
+    multi_field: bool = False
+    max_combos: int = 60
+
+
+@router.post("/templates/expand")
+def templates_expand(req: TemplateExpandReq):
+    return service.expand_templates(req.templates, req.field_ids, req.fields, req.vec_ops,
+                                    req.max_operators, req.multi_field, req.max_combos)
+
+
+class TemplateSuggestReq(BaseModel):
+    region: str = "USA"
+    delay: int = 1
+    instrument: str = "EQUITY"
+    universe: str = "TOP3000"
+    dataset_names: list[str] = []
+    fields: list[dict] = []
+    categories: dict[str, str] = {}
+    max_operators: int = 4
+    n: int = 6
+    multi_field: bool = False
+
+
+@router.post("/templates/suggest")
+def templates_suggest(req: TemplateSuggestReq):
+    def task(progress, should_cancel):
+        return service.suggest_templates(region=req.region, delay=req.delay, instrument=req.instrument,
+                                         universe=req.universe, dataset_names=req.dataset_names,
+                                         fields=req.fields, categories=req.categories,
+                                         max_operators=req.max_operators, n=req.n,
+                                         multi_field=req.multi_field, progress=progress)
+    return {"job_id": jobs.submit("templates", task)}
+
+
 @router.get("/operators")
 def operators():
     try:

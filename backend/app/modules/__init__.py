@@ -15,4 +15,9 @@ ENABLED = [
     "generate",
     "simulate",
     "analytics",
+    "super",
+    "settings",
+    "strategy",
+    "regions",
+    "tier",
 ]

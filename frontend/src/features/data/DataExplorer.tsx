@@ -65,6 +65,13 @@ export function DataExplorer() {
     s.has(id) ? s.delete(id) : s.add(id);
     R.setSelDatasets([...s]);
   };
+  const [dsN, setDsN] = useState(20);
+  const selectAllDs = () => R.setSelDatasets([...new Set([...R.selDatasets, ...shownDatasets.map((d) => d.id)])]);
+  const randomDs = () => {
+    const pool = shownDatasets.map((d) => d.id).sort(() => Math.random() - 0.5).slice(0, Math.max(1, dsN));
+    R.setSelDatasets(pool);
+    toast(`Randomly selected ${pool.length} of ${shownDatasets.length} dataset(s).`);
+  };
 
   // ── field faceting (prefix computed against the OTHER filters) ──────────────────────
   const fieldsBase = useMemo(() => R.fields.filter((f) => {
@@ -135,11 +142,18 @@ export function DataExplorer() {
             <b>Datasets</b>
             <span className="mut">{R.selDatasets.length} selected</span>
             <input placeholder="filter id / name / category" value={dsFilter}
-              onChange={(e) => setDsFilter(e.target.value)} style={{ maxWidth: 220, marginLeft: "auto" }} />
+              onChange={(e) => setDsFilter(e.target.value)} style={{ maxWidth: 180, marginLeft: "auto" }} />
             <button className="btn ghost sm" onClick={fetchFields} disabled={busyF}>
               {busyF ? <span className="spin" /> : null} Fetch fields →
             </button>
           </div>
+          {R.datasets.length ?
+            <div className="dx-filters">
+              <button className="btn ghost sm" onClick={selectAllDs}>Select all shown</button>
+              <button className="btn ghost sm" onClick={() => R.setSelDatasets([])}>Clear</button>
+              <button className="btn ghost sm" onClick={randomDs}>Random</button>
+              <input type="number" min={1} value={dsN} onChange={(e) => setDsN(intOr(e.target.value, 20))} style={{ width: 64 }} />
+            </div> : null}
           <div className="panel-scroll">
             {!R.datasets.length ? <div className="empty">Pick a context and fetch datasets.</div> :
               <table><thead><tr><th></th><th>dataset</th><th>value</th><th>alphas</th></tr></thead>

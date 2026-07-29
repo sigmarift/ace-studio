@@ -51,6 +51,7 @@ button { font-family: inherit; }
   min-height: 0;                    /* lets it shrink inside a grid without overflowing */
   display: flex;
   flex-direction: column;
+  overflow: auto;                   /* a panel taller than its slot scrolls INSIDE itself */
 }
 .panel-scroll { flex: 1; min-height: 0; overflow: auto; }
 
@@ -124,7 +125,10 @@ tbody tr:hover { background: var(--faint); }
 @keyframes toastin { from { transform: translateY(6px); opacity: 0; } }
 .spin {
   display: inline-block; width: 13px; height: 13px;
-  border: 2px solid var(--line); border-top-color: var(--acc);
-  border-radius: 50%; animation: sp .7s linear infinite; vertical-align: -2px;
+  border: 2px solid var(--mut); border-top-color: var(--acc);
+  border-radius: 50%; animation: sp .6s linear infinite; vertical-align: -2px;
 }
+/* On a solid orange button the grey spinner vanished — use high-contrast dark ring. */
+.btn .spin { border-color: rgba(0,0,0,.35); border-top-color: #fff; }
+.btn.ghost .spin { border-color: var(--mut); border-top-color: var(--acc); }
 @keyframes sp { to { transform: rotate(360deg); } }

@@ -10,16 +10,27 @@
 .shell-main {
   min-width: 0;
   display: grid;
-  grid-template-rows: var(--header-h) 1fr;
+  grid-template-rows: var(--header-h) 1fr 22px;   /* header · content · footer */
 }
 
 .shell-content {
   min-height: 0;
-  padding: 16px 18px;
-  overflow: hidden;               /* pages fit; inner panels scroll */
+  padding: 14px 16px;
+  overflow: hidden;               /* the page never scrolls; panels scroll inside */
   display: flex;
   flex-direction: column;
 }
+.shell-content > * { min-height: 0; }
+
+/* thin footer strip */
+.shell-foot {
+  border-top: 1px solid var(--line);
+  display: flex; align-items: center; gap: 12px;
+  padding: 0 16px; font-size: 10.5px; color: var(--mut);
+  background: var(--bg-2);
+}
+.shell-foot .sep { opacity: .4; }
+.shell-foot .right { margin-left: auto; }
 
 /* ── sidebar ─────────────────────────────────────────────────────────────────── */
 .sidebar {

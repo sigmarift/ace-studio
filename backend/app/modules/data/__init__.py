@@ -26,6 +26,13 @@ def _learn(fn, *a, **k):
         print(f"[knowledge] ingest skipped: {e}")
 
 
+def field_prefix(fid: str) -> str:
+    """Field family = everything up to the first underscore (nws18_acb -> 'nws18'). Fields
+    with no underscore are grouped under a single general bucket."""
+    fid = str(fid or "")
+    return fid.split("_", 1)[0].lower() if "_" in fid else "general"
+
+
 def _guard(fn, *a, **k):
     try:
         return fn(*a, **k)
@@ -73,7 +80,7 @@ def datafields(req: FieldsReq):
                         "coverage", "is_virgin", "dataset_id"] if c in df.columns]
     out = df[cols].head(req.limit).to_dict(orient="records")
     for row in out:
-        row["prefix"] = str(row.get("id", ""))[:3].lower()
+        row["prefix"] = field_prefix(row.get("id", ""))
     n_vec = int((df["type"].astype(str).str.upper() == "VECTOR").sum()) if "type" in df.columns else 0
     n_mat = int((df["type"].astype(str).str.upper() == "MATRIX").sum()) if "type" in df.columns else 0
     _learn(knowledge.ingest_fields, req.region, req.delay, req.dataset_ids, out)

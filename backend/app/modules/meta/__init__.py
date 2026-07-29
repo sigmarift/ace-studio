@@ -24,27 +24,27 @@ NAV = [
         {"id": "data", "path": "/data", "label": "Data Explorer", "icon": "database", "ready": True},
         {"id": "knowledge", "path": "/knowledge", "label": "Knowledge Graph", "icon": "share", "ready": True},
         {"id": "research", "path": "/research", "label": "Research Lab", "icon": "flask", "ready": True},
-        {"id": "strategies", "path": "/strategies", "label": "Strategy Atlas", "icon": "compass", "ready": False},
+        {"id": "strategies", "path": "/strategies", "label": "Strategy Atlas", "icon": "compass", "ready": True},
         {"id": "prompts", "path": "/prompts", "label": "Prompt Library", "icon": "bookmark", "ready": True},
     ]},
     {"group": "Build", "items": [
-        {"id": "templates", "path": "/templates", "label": "Template Studio", "icon": "layout", "ready": False},
+        {"id": "templates", "path": "/templates", "label": "Template Studio", "icon": "layout", "ready": True},
         {"id": "generate", "path": "/generate", "label": "Generation", "icon": "sparkles", "ready": True},
     ]},
     {"group": "Run", "items": [
         {"id": "simulate", "path": "/simulate", "label": "Simulation", "icon": "play", "ready": True},
-        {"id": "super", "path": "/super", "label": "SuperAlpha", "icon": "star", "ready": False},
+        {"id": "super", "path": "/super", "label": "SuperAlpha", "icon": "star", "ready": True},
     ]},
     {"group": "Analyse", "items": [
         {"id": "results", "path": "/results", "label": "Results & Analytics", "icon": "chart", "ready": True},
         {"id": "portfolio", "path": "/portfolio", "label": "Correlation & Portfolio", "icon": "grid2", "ready": True},
-        {"id": "operators", "path": "/operators", "label": "Operator Atlas", "icon": "list", "ready": False},
-        {"id": "regions", "path": "/regions", "label": "Region & Universe Atlas", "icon": "globe", "ready": False},
+        {"id": "operators", "path": "/operators", "label": "Operator Atlas", "icon": "list", "ready": True},
+        {"id": "regions", "path": "/regions", "label": "Region & Universe Atlas", "icon": "globe", "ready": True},
     ]},
     {"group": "System", "items": [
-        {"id": "tier", "path": "/tier", "label": "Success & Donation", "icon": "heart", "ready": False},
-        {"id": "settings", "path": "/settings", "label": "Settings", "icon": "settings", "ready": False},
-        {"id": "support", "path": "/support", "label": "Support", "icon": "help", "ready": False},
+        {"id": "tier", "path": "/tier", "label": "Success & Donation", "icon": "heart", "ready": True},
+        {"id": "settings", "path": "/settings", "label": "Settings", "icon": "settings", "ready": True},
+        {"id": "support", "path": "/support", "label": "Support", "icon": "help", "ready": True},
     ]},
 ]
 

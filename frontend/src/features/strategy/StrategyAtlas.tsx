@@ -1,0 +1,77 @@
+import { useEffect, useState } from "react";
+import { api } from "../../lib/api";
+import { useResearch } from "../../lib/store";
+import { useToast } from "../../lib/toast";
+
+interface Strat { name: string; thesis: string; build: string; }
+
+const FALLBACK = ["Analyst", "Broker", "Earnings", "Fundamental", "Imbalance", "Insiders",
+  "Institutions", "Macro", "Model", "News", "Option", "Price Volume", "Risk", "Sentiment",
+  "Short Interest", "Social Media"];
+
+// Strategy Atlas: the LLM explores the strategy space for a data category, seeded by your
+// device so your set differs from everyone else's. Never a hardcoded list.
+export function StrategyAtlas() {
+  const R = useResearch();
+  const { toast, toastErr } = useToast();
+  const [cats, setCats] = useState<{ category: string; count: number }[]>([]);
+  const [active, setActive] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [strats, setStrats] = useState<Strat[]>([]);
+  const [meta, setMeta] = useState<{ provider?: string }>({});
+
+  useEffect(() => { api.get<any>("/strategy/categories").then((d) => setCats(d.categories || [])); }, []);
+  const list = cats.length ? cats.map((c) => c.category) : FALLBACK.map((c) => c.toLowerCase());
+
+  async function explore(cat: string) {
+    setActive(cat); setBusy(true); setStrats([]);
+    const start = await api.post<any>("/strategy/explore", { category: cat, region: R.ctx.region, delay: R.ctx.delay, instrument: R.ctx.instrument, n: 6 });
+    if (start.error || !start.job_id) { setBusy(false); return toastErr(start.error || "could not start"); }
+    let s: any = {}; for (; ;) { s = await api.get(`/strategy/jobs/${start.job_id}`); if (s.status !== "running") break; await new Promise((r) => setTimeout(r, 1400)); }
+    setBusy(false);
+    if (s.status !== "done") return toastErr(s.error || s.status);
+    setStrats(s.result?.strategies || []); setMeta({ provider: s.result?.provider });
+    toast(`${(s.result?.strategies || []).length} strategies for ${cat}.`);
+  }
+
+  function pushToResearch(st: Strat) {
+    api.post("/research/push", {
+      name: `${active} · ${st.name}`, scope: "generate", category: active, region: R.ctx.region,
+      body: `Strategy: ${st.name}\nThesis: ${st.thesis}\nBuild: ${st.build}`, dataset_names: [],
+    }).then((d) => d.error ? toastErr(d.error) : toast("Saved to Prompt Library — open Generation to build it."));
+  }
+
+  return (
+    <div className="dx-split" style={{ flex: 1, minHeight: 0 }}>
+      <div className="panel panel-scroll" style={{ padding: 14, maxWidth: 300 }}>
+        <div className="dx-head"><b>Categories</b><span className="mut">{R.ctx.region} D{R.ctx.delay}</span></div>
+        <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+          {list.map((c) => (
+            <div key={c} onClick={() => explore(c)}
+              style={{ padding: "8px 10px", borderRadius: 8, cursor: "pointer", fontSize: 13,
+                background: active === c ? "var(--acc-weak)" : "transparent", color: active === c ? "var(--acc)" : "var(--fg)" }}>
+              {c}{cats.find((x) => x.category === c) ? <span className="mut" style={{ fontSize: 11 }}> · {cats.find((x) => x.category === c)!.count} datasets</span> : null}
+            </div>))}
+        </div>
+      </div>
+
+      <div className="panel panel-scroll" style={{ padding: 14 }}>
+        <div className="dx-head"><b>{active ? `Strategies · ${active}` : "Strategies"}</b>
+          {meta.provider ? <span className="mut">via {meta.provider}</span> : null}</div>
+        {busy ? <div className="mut"><span className="spin" /> exploring the strategy space…</div> :
+          !strats.length ? <div className="empty">Pick a category — the model explores its strategy space, seeded to your device so it is uniquely yours. Push any idea to build it.</div> :
+            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+              {strats.map((st, i) => (
+                <div key={i} className="panel" style={{ padding: "11px 13px", boxShadow: "none" }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                    <b style={{ color: "var(--acc)" }}>{st.name}</b>
+                    <button className="btn ghost sm" style={{ marginLeft: "auto" }} onClick={() => pushToResearch(st)}>Push to build →</button>
+                  </div>
+                  <div className="mut" style={{ fontSize: 12, marginTop: 4 }}>{st.thesis}</div>
+                  {st.build ? <div style={{ fontSize: 12, marginTop: 4 }}><span className="mut">build: </span>{st.build}</div> : null}
+                </div>))}
+            </div>}
+      </div>
+    </div>
+  );
+}

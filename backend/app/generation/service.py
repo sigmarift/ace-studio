@@ -276,6 +276,81 @@ def validate_expressions(exprs: list, fields: list, max_operators: int, multi_fi
     return {"results": results, "report": val.report(exprs)}
 
 
+_SLOT_RE = __import__("re").compile(r"\{(field\d*)(?::([A-Za-z]+))?\}")
+
+
+def expand_templates(templates: list, field_ids: list, fields: list, vec_ops: list,
+                     max_operators: int, multi_field: bool, max_combos: int = 60) -> dict:
+    """Expand {field} templates over the selected fields. VECTOR fields fan out across each
+    vec_* reduction; multi-field templates ({field2}) take a bounded Cartesian product.
+    Everything is validated (and category is irrelevant here — that's a generation rule)."""
+    import random
+    from itertools import product
+    types = {f["id"]: str(f.get("type", "MATRIX")).upper() for f in fields}
+
+    def variants(fid):
+        if types.get(fid, "MATRIX") == "VECTOR":
+            return [f"{op}({fid})" for op in (vec_ops or ["vec_avg"])]
+        return [fid]
+
+    exprs, seen = [], set()
+    cap = max(1, min(int(max_combos or 60), 1000))
+    for t in [x for x in templates if x.strip()]:
+        names = sorted({n for n, _ in _SLOT_RE.findall(t)})
+        if not names:
+            if t not in seen:
+                seen.add(t); exprs.append(t)
+            continue
+        if len(names) == 1:
+            name = names[0]
+            for fid in field_ids:
+                for v in variants(fid):
+                    e = _SLOT_RE.sub(lambda m: v, t)
+                    if e not in seen:
+                        seen.add(e); exprs.append(e)
+        else:
+            pools = [field_ids for _ in names]
+            n = 0
+            for combo in product(*pools):
+                if len(set(combo)) == 1:
+                    continue
+                mapping = {names[i]: variants(combo[i])[0] for i in range(len(names))}
+                e = _SLOT_RE.sub(lambda m: mapping[m.group(1)], t)
+                if e not in seen:
+                    seen.add(e); exprs.append(e); n += 1
+                if n >= cap:
+                    break
+    val = _validator(fields, max_operators, multi_field)
+    results = [{"expr": e, "ok": (r := val.validate(e)).ok, "issues": [i.code for i in r.issues]} for e in exprs]
+    return {"expressions": exprs, "results": results, "report": val.report(exprs)}
+
+
+def suggest_templates(*, region, delay, instrument, universe, dataset_names, fields, categories,
+                      max_operators, n, multi_field, progress) -> dict:
+    chain = L.default_chain(keymgr.get_preferred())
+    if not chain:
+        raise RuntimeError("No LLM providers set up. Add an API key in Settings.")
+    n_ops = _clamp_ops(max_operators)
+    slot = ("Each template uses {field} and MAY use {field2} for two-field ideas." if multi_field
+            else "Each template MUST contain {field} exactly once.")
+    ops = _scoped = engine.operators_df()
+    op_summary = wqb_llm._build_operator_summary(ops[ops["scope"] == "REGULAR"] if ("scope" in ops.columns and (ops["scope"] == "REGULAR").any()) else ops)
+    meta = (
+        "Design reusable WorldQuant FastExpr alpha TEMPLATES.\n"
+        f"Region {region}, universe {universe}, delay {delay}, {instrument}. Datasets: {', '.join(dataset_names) or 'unspecified'}.\n"
+        f"Propose {n} templates. {slot} Use EXACTLY {n_ops} operators per template.\n"
+        "DIVERSIFY: every template a DIFFERENT economic idea AND operator family. NEVER use bucket() or any "
+        "vec_* operator (VECTOR fields are reduced automatically). Windows/groups positional; groups are "
+        "identifiers (industry/sector/…), never numbers.\n"
+        f"=== OPERATORS ===\n{op_summary}\n=== DATAFIELDS ===\n{_field_summary(fields, categories)}\n"
+        "Return ONLY a JSON array of template strings, each containing {field} and none containing bucket( or vec_.")
+    progress(message="suggesting templates…")
+    res = L.MultiLLM(chain).generate_list(meta, n=n)
+    banned = __import__("re").compile(r"\bbucket\s*\(|\bvec_[A-Za-z0-9_]*\s*\(", __import__("re").IGNORECASE)
+    tmpls = [t for t in res.expressions if "{field}" in t and not banned.search(t)]
+    return {"templates": tmpls[:max(1, n * 2)], "provider": res.provider, "model": res.model}
+
+
 def operators_list() -> list:
     reg = _registry("REGULAR")
     return [{"name": n, "min": s.min_args, "max": s.max_args, "params": s.param_names}

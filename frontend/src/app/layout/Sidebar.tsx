@@ -1,6 +1,7 @@
 import { NavLink } from "react-router-dom";
 import { icon } from "../../lib/icons";
 import { useSession } from "../../lib/useSession";
+import { Wordmark } from "../../lib/Logo";
 import type { NavGroup } from "../types";
 
 export function Sidebar({ nav }: { nav: NavGroup[] }) {
@@ -8,8 +9,7 @@ export function Sidebar({ nav }: { nav: NavGroup[] }) {
   return (
     <aside className="sidebar">
       <div className="sidebar-brand">
-        <span className="mark">A</span>
-        <span>ACE <span className="sub">Studio</span></span>
+        <Wordmark />
       </div>
 
       <nav className="sidebar-nav">

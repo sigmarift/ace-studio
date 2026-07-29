@@ -11,10 +11,20 @@ import { Simulation } from "../features/simulate/Simulation";
 import { ResultsAnalytics } from "../features/results/ResultsAnalytics";
 import { Portfolio } from "../features/portfolio/Portfolio";
 import { PromptLibrary } from "../features/prompts/PromptLibrary";
+import { SuperAlpha } from "../features/super/SuperAlpha";
+import { OperatorAtlas } from "../features/operators/OperatorAtlas";
+import { Settings } from "../features/settings/Settings";
+import { Support } from "../features/support/Support";
+import { StrategyAtlas } from "../features/strategy/StrategyAtlas";
+import { RegionAtlas } from "../features/regions/RegionAtlas";
+import { SuccessDonation } from "../features/tier/SuccessDonation";
+import { TemplateStudio } from "../features/templates/TemplateStudio";
+import { useTheme } from "../lib/useTheme";
 import { Placeholder } from "../features/common/Placeholder";
 import { useAutoScale } from "../lib/useAutoScale";
 import { ResearchProvider } from "../lib/store";
 import { ToastProvider } from "../lib/toast";
+import { CommandPalette } from "./CommandPalette";
 import { api } from "../lib/api";
 import type { NavGroup } from "./types";
 import "./shell.css";
@@ -29,11 +39,21 @@ const SCREENS: Record<string, ComponentType> = {
   "/results": ResultsAnalytics,
   "/portfolio": Portfolio,
   "/prompts": PromptLibrary,
+  "/super": SuperAlpha,
+  "/operators": OperatorAtlas,
+  "/settings": Settings,
+  "/support": Support,
+  "/strategies": StrategyAtlas,
+  "/regions": RegionAtlas,
+  "/tier": SuccessDonation,
+  "/templates": TemplateStudio,
 };
 
 export function App() {
   useAutoScale();
+  useTheme();   // apply the remembered light/dark theme on load
   const [nav, setNav] = useState<NavGroup[]>([]);
+  const [cmdOpen, setCmdOpen] = useState(false);
   useEffect(() => { api.get<{ nav: NavGroup[] }>("/meta/nav").then((d) => setNav(d.nav ?? [])); }, []);
   const items = nav.flatMap((g) => g.items);
 
@@ -43,7 +63,7 @@ export function App() {
         <div className="shell">
           <Sidebar nav={nav} />
           <div className="shell-main">
-            <Header nav={nav} />
+            <Header nav={nav} onSearch={() => setCmdOpen(true)} />
             <main className="shell-content">
               <Routes>
                 {items.map((it) => {
@@ -57,8 +77,14 @@ export function App() {
                 <Route path="*" element={<Placeholder title="Not found" ready={false} />} />
               </Routes>
             </main>
+            <footer className="shell-foot">
+              <span>ACE Studio</span><span className="sep">·</span>
+              <span>local alpha research studio</span>
+              <span className="right">runs entirely on your machine · press ⌘K to search</span>
+            </footer>
           </div>
         </div>
+        <CommandPalette nav={nav} open={cmdOpen} setOpen={setCmdOpen} />
       </ResearchProvider>
     </ToastProvider>
   );

@@ -1,0 +1,137 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useNavigate } from "react-router-dom";
+import { api } from "../../lib/api";
+import { useResearch } from "../../lib/store";
+import { useToast } from "../../lib/toast";
+
+interface Op { name: string; params: string[]; }
+const lines = (s: string) => s.split("\n").map((x) => x.trim()).filter(Boolean);
+
+// Structural check (not a full parser): unbalanced brackets, empty call, dangling comma,
+// missing {field} slot.
+function checkExpr(e: string): string[] {
+  const iss: string[] = []; let depth = 0;
+  for (const ch of e) { if (ch === "(") depth++; else if (ch === ")") { depth--; if (depth < 0) { iss.push("a ')' has no matching '('"); break; } } }
+  if (depth > 0) iss.push(depth + " unclosed '('");
+  if (/\(\s*\)/.test(e)) iss.push("empty ( ) — missing input");
+  if (/,\s*\)/.test(e) || /\(\s*,/.test(e) || /,\s*,/.test(e)) iss.push("stray comma");
+  if (!/\{field\d*(:\w+)?\}/.test(e)) iss.push("no {field} slot");
+  return iss;
+}
+
+export function TemplateStudio() {
+  const R = useResearch();
+  const nav = useNavigate();
+  const { toast, toastErr } = useToast();
+  const [tmpl, setTmpl] = useState("group_zscore(ts_rank({field}, 60), subindustry)");
+  const [vecOps, setVecOps] = useState(["vec_avg", "vec_max", "vec_min", "vec_norm"]);
+  const [multi, setMulti] = useState(false);
+  const [maxOps, setMaxOps] = useState(4);
+  const [ops, setOps] = useState<Op[]>([]);
+  const [out, setOut] = useState<any | null>(null);
+  const [busy, setBusy] = useState(false);
+  const taRef = useRef<HTMLTextAreaElement>(null);
+  const ac = useRef<{ start: number; end: number; base: string; idx: number } | null>(null);
+
+  useEffect(() => { api.get<{ operators: Op[] }>("/generate/operators").then((d) => setOps(d.operators || [])); }, []);
+  const opNames = useMemo(() => ops.map((o) => o.name), [ops]);
+  const VEC = ["vec_avg", "vec_max", "vec_min", "vec_norm", "vec_sum", "vec_count", "vec_stddev", "vec_range"];
+
+  const selFields = R.fields.filter((f) => R.selFields.includes(f.id));
+  const dsById = Object.fromEntries(R.datasets.map((d) => [d.id, d]));
+  const fieldCats: Record<string, string> = {};
+  selFields.forEach((f) => { const c = f.dataset_id && dsById[f.dataset_id]?.category_id; if (c) fieldCats[f.id] = c; });
+
+  const syntax = useMemo(() => {
+    const ls = lines(tmpl); let bad = 0; const detail: string[] = [];
+    ls.forEach((e, i) => { const is = checkExpr(e); if (is.length) { bad++; if (detail.length < 2) detail.push(`line ${i + 1}: ${is[0]}`); } });
+    return { bad, total: ls.length, detail };
+  }, [tmpl]);
+
+  function onTab(ev: React.KeyboardEvent<HTMLTextAreaElement>) {
+    if (ev.key !== "Tab" || ev.shiftKey) return;
+    const ta = ev.currentTarget, pos = ta.selectionStart;
+    if (pos !== ta.selectionEnd) return;
+    const cont = ac.current && ac.current.end === pos;
+    let base: string, start: number;
+    if (cont) { base = ac.current!.base; start = ac.current!.start; }
+    else { const m = ta.value.slice(0, pos).match(/([A-Za-z_][A-Za-z0-9_]*)$/); if (!m) { ac.current = null; return; } base = m[1]; start = pos - base.length; }
+    const matches = opNames.filter((nm) => nm.toLowerCase().startsWith(base.toLowerCase())).sort((a, b) => a.length - b.length || a.localeCompare(b));
+    if (!matches.length) { ac.current = null; return; }
+    ev.preventDefault();
+    const idx = cont ? (ac.current!.idx + 1) % matches.length : 0;
+    const ins = matches[idx] + "(";
+    const v = ta.value.slice(0, start) + ins + ta.value.slice(pos);
+    setTmpl(v);
+    const end = start + ins.length;
+    requestAnimationFrame(() => { ta.selectionStart = ta.selectionEnd = end; });
+    ac.current = { start, end, base, idx };
+  }
+
+  async function expand() {
+    if (!selFields.length) return toast("Select datafields in Data Explorer first.", "warn");
+    if (syntax.bad) return toast(`Fix the template first — ${syntax.detail[0]}.`, "warn");
+    setBusy(true);
+    const d = await api.post<any>("/generate/templates/expand", {
+      templates: lines(tmpl), field_ids: selFields.map((f) => f.id),
+      fields: selFields.map((f) => ({ id: f.id, type: f.type })), vec_ops: vecOps,
+      max_operators: maxOps, multi_field: multi,
+    });
+    setBusy(false);
+    if (d.error) return toastErr(d.error);
+    setOut(d);
+    toast(`${d.report.valid} valid of ${d.report.total} expansions.`);
+  }
+  async function suggest() {
+    if (!selFields.length) return toast("Select datafields first.", "warn");
+    const start = await api.post<any>("/generate/templates/suggest", {
+      region: R.ctx.region, delay: R.ctx.delay, instrument: R.ctx.instrument, universe: R.ctx.universe,
+      dataset_names: R.datasets.filter((d) => R.selDatasets.includes(d.id)).map((d) => d.name || d.id),
+      fields: selFields.map((f) => ({ id: f.id, type: f.type, description: f.description })),
+      categories: fieldCats, max_operators: maxOps, n: 6, multi_field: multi,
+    });
+    if (start.error || !start.job_id) return toastErr(start.error || "could not start");
+    let s: any = {}; for (; ;) { s = await api.get(`/generate/jobs/${start.job_id}`); if (s.status !== "running") break; await new Promise((r) => setTimeout(r, 1400)); }
+    if (s.status !== "done") return toastErr(s.error || s.status);
+    const t = (s.result?.templates || []);
+    if (t.length) { setTmpl(t.join("\n")); toast(`${t.length} templates suggested via ${s.result.provider}.`); }
+    else toast("No templates returned.", "warn");
+  }
+
+  const valid = (out?.results || []).filter((r: any) => r.ok).map((r: any) => r.expr);
+
+  return (
+    <div className="dx-split" style={{ flex: 1, minHeight: 0 }}>
+      <div className="panel panel-scroll" style={{ padding: 14 }}>
+        <div className="dx-head"><b>Template</b>
+          <span className="mut">{"{field}"} single · {"{field2}"} multi · Tab to autocomplete</span></div>
+        <textarea ref={taRef} value={tmpl} spellCheck={false} onChange={(e) => setTmpl(e.target.value)} onKeyDown={onTab} style={{ minHeight: 90 }} />
+        <div style={{ fontSize: 12, marginTop: 4, color: syntax.bad ? "var(--bad)" : "var(--ok)" }}>
+          {syntax.bad ? `⚠ ${syntax.bad} of ${syntax.total} need a fix — ${syntax.detail.join("; ")}` : `✓ ${syntax.total} template(s) look OK`}
+        </div>
+        <div className="dx-filters" style={{ marginTop: 8 }}>
+          <span className={"pill" + (multi ? " on" : "")} onClick={() => setMulti((v) => !v)}>multi-field</span>
+          <label className="fld" style={{ width: 90 }}><span>Max ops</span><input type="number" min={1} max={12} value={maxOps} onChange={(e) => setMaxOps(Math.max(1, Math.min(12, +e.target.value || 4)))} /></label>
+        </div>
+        <div className="mut" style={{ fontSize: 11, marginTop: 8, marginBottom: 4 }}>vec_* for VECTOR fields</div>
+        <div className="dx-filters wrap">{VEC.map((v) => <span key={v} className={"pill" + (vecOps.includes(v) ? " on" : "")} onClick={() => setVecOps((x) => x.includes(v) ? x.filter((y) => y !== v) : [...x, v])}>{v}</span>)}</div>
+        <div className="dx-filters" style={{ marginTop: 10 }}>
+          <button className="btn" onClick={expand} disabled={busy}>{busy ? <><span className="spin" /> expanding…</> : "Preview & validate"}</button>
+          <button className="btn ghost sm" onClick={suggest}>✦ Suggest from data</button>
+        </div>
+      </div>
+
+      <div className="panel panel-scroll" style={{ padding: 14 }}>
+        <div className="dx-head"><b>Expansions</b>
+          {out ? <span className="mut">{out.report.valid} valid · {out.report.rejected} rejected</span> : null}
+          {valid.length ? <button className="btn sm" style={{ marginLeft: "auto" }} onClick={() => { R.setPending(valid); nav("/simulate"); }}>Send {valid.length} to Simulate →</button> : null}</div>
+        {!out ? <div className="empty">Select fields, write a template, and Preview. VECTOR fields fan out across your vec_* choices; multi-field takes a bounded product.</div> :
+          <table><thead><tr><th></th><th>expansion</th><th>issues</th></tr></thead>
+            <tbody>{out.results.map((r: any, i: number) => (
+              <tr key={i}><td><span className={"badge " + (r.ok ? "ok" : "bad")}>{r.ok ? "ok" : "rej"}</span></td>
+                <td><code style={{ fontSize: 11 }}>{r.expr}</code></td>
+                <td className="mut" style={{ fontSize: 11 }}>{(r.issues || []).join(", ")}</td></tr>))}</tbody></table>}
+      </div>
+    </div>
+  );
+}

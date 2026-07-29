@@ -83,10 +83,11 @@ def ingest_fields(region: str, delay: int, dataset_ids: list, rows: list) -> Non
             if existing:
                 existing.last_seen = now
             else:
+                _pfx = r.get("prefix") or (fid.split("_", 1)[0] if "_" in fid else "general")
                 db.add(M.Field(
                     field_id=fid, dataset_id=str(r.get("dataset_id") or (dataset_ids[0] if dataset_ids else "")),
                     region=region, delay=delay, type=str(r.get("type") or "MATRIX").upper(),
-                    prefix=str(r.get("prefix") or fid[:3]).lower(),
+                    prefix=str(_pfx).lower(),
                     description=str(r.get("description") or ""),
                     alpha_count=int(r.get("alphaCount") or 0), is_virgin=bool(r.get("is_virgin"))))
         db.commit()

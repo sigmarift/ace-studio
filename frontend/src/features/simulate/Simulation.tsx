@@ -18,6 +18,8 @@ export function Simulation() {
   const [neuts, setNeuts] = useState<string[]>(["INDUSTRY"]);
   const [decay, setDecay] = useState(4);
   const [trunc, setTrunc] = useState(0.08);
+  const [conc, setConc] = useState(3);
+  const [multi, setMulti] = useState(10);
   const [gate, setGate] = useState({ sharpe: 1.58, fitness: 1.0, max_turnover: 0.7, max_corr: 0.7 });
   const [tag, setTag] = useState(() => localStorage.getItem("ace2-tag") || "");
   const [winnerTag, setWinnerTag] = useState(() => localStorage.getItem("ace2-winnertag") || "");
@@ -54,7 +56,8 @@ export function Simulation() {
     setBusy(true); setRes(null); setProg({ done: 0, total: 0, msg: "starting…" });
     const start = await api.post<{ job_id: string; error?: string }>("/simulate/run", {
       expressions: exprs, region: R.ctx.region, delay: R.ctx.delay, universes: unis, neutralizations: neuts,
-      decay, truncation: trunc, min_sharpe: gate.sharpe, min_fitness: gate.fitness,
+      decay, truncation: trunc, concurrency: conc, limit_of_multi: multi,
+      min_sharpe: gate.sharpe, min_fitness: gate.fitness,
       max_turnover: gate.max_turnover, max_corr: gate.max_corr, tag, winner_tag: winnerTag,
       tag_winners_above: winAbove, check_submission: checkSub,
     });
@@ -96,6 +99,8 @@ export function Simulation() {
         <div style={{ display: "grid", gridTemplateColumns: "repeat(4,1fr)", gap: 8, marginTop: 8 }}>
           <label className="fld"><span>Decay</span><input type="number" value={decay} onChange={(e) => setDecay(intOr(e.target.value, 4))} /></label>
           <label className="fld"><span>Truncation</span><input type="number" step="0.01" value={trunc} onChange={(e) => setTrunc(+e.target.value || 0.08)} /></label>
+          <label className="fld"><span>Concurrency (1–8)</span><input type="number" min={1} max={8} value={conc} onChange={(e) => setConc(Math.max(1, Math.min(8, intOr(e.target.value, 3))))} /></label>
+          <label className="fld"><span>Multi-batch (2–10)</span><input type="number" min={2} max={10} value={multi} onChange={(e) => setMulti(Math.max(2, Math.min(10, intOr(e.target.value, 10))))} /></label>
           <label className="fld"><span>|Sharpe| ≥ {R.ctx.delay === 0 ? "(D0)" : ""}</span><input type="number" step="0.01" value={gate.sharpe} onChange={(e) => setGate({ ...gate, sharpe: +e.target.value || 0 })} /></label>
           <label className="fld"><span>|Fitness| ≥</span><input type="number" step="0.1" value={gate.fitness} onChange={(e) => setGate({ ...gate, fitness: +e.target.value || 0 })} /></label>
         </div>
