@@ -20,13 +20,16 @@ from pathlib import Path
 from app.core.config import get_settings
 
 _settings = get_settings()
-_STUDIO = _settings.repo_root / "studio"
+# The engine (ace_lib, session_manager, wqb_data, keys, llm_providers, wqb_llm, validator,
+# …) is VENDORED under backend/vendor so v2 is fully self-contained and no longer needs the
+# studio/ folder. engine.py is at backend/app/brain/engine.py → parents[2] == backend.
+_VENDOR = Path(__file__).resolve().parents[2] / "vendor"
 
 # Point the engine at the shared session BEFORE importing session_manager (it reads the
-# path at import time), and make the studio engine importable.
+# path at import time), and make the vendored engine importable as top-level modules.
 os.environ.setdefault("ACE_SESSION_FILE", str(_settings.repo_root / "session.pkl"))
-if str(_STUDIO) not in sys.path:
-    sys.path.insert(0, str(_STUDIO))
+if str(_VENDOR) not in sys.path:
+    sys.path.insert(0, str(_VENDOR))
 
 import ace_lib as ace            # noqa: E402
 import session_manager as sm     # noqa: E402
