@@ -21,7 +21,7 @@ NAV = [
         {"id": "command", "path": "/", "label": "Command Center", "icon": "grid", "ready": True},
     ]},
     {"group": "Research", "items": [
-        {"id": "data", "path": "/data", "label": "Data Explorer", "icon": "database", "ready": False},
+        {"id": "data", "path": "/data", "label": "Data Explorer", "icon": "database", "ready": True},
         {"id": "knowledge", "path": "/knowledge", "label": "Knowledge Graph", "icon": "share", "ready": False},
         {"id": "research", "path": "/research", "label": "Research Lab", "icon": "flask", "ready": False},
         {"id": "strategies", "path": "/strategies", "label": "Strategy Atlas", "icon": "compass", "ready": False},

@@ -81,6 +81,47 @@ button { font-family: inherit; }
 .badge.bad { background: var(--bad-weak); color: var(--bad); }
 
 .mut { color: var(--mut); }
+
+/* form primitives */
+label.fld { display: block; }
+label.fld > span { display: block; font-size: 11px; color: var(--mut); margin-bottom: 3px; }
+input, select, textarea {
+  width: 100%; background: var(--surface-2); color: var(--fg);
+  border: 1px solid var(--line); border-radius: var(--radius-sm);
+  padding: 7px 9px; font: inherit; font-size: 13px; outline: none;
+}
+input:focus, select:focus, textarea:focus { border-color: var(--acc); box-shadow: var(--ring); }
+input[type="checkbox"] { width: auto; accent-color: var(--acc); }
+select { cursor: pointer; }
+
+.pill {
+  display: inline-flex; align-items: center; gap: 5px; cursor: pointer;
+  background: var(--faint); border: 1px solid var(--line); color: var(--mut);
+  border-radius: 20px; padding: 3px 10px; font-size: 12px; transition: all var(--tap);
+}
+.pill:hover { color: var(--fg); }
+.pill.on { background: var(--acc); color: var(--acc-fg); border-color: transparent; }
+
+table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+th, td { text-align: left; padding: 6px 9px; border-bottom: 1px solid var(--line); }
+th { color: var(--mut); font-weight: 600; font-size: 10px; text-transform: uppercase; letter-spacing: .5px;
+     position: sticky; top: 0; background: var(--surface); z-index: 1; }
+tbody tr:hover { background: var(--faint); }
+
+.empty { color: var(--mut); font-size: 13px; padding: 18px; text-align: center;
+         background: var(--surface-2); border-radius: 12px; }
+
+/* toasts */
+.toasts { position: fixed; right: 16px; bottom: 16px; display: flex; flex-direction: column; gap: 8px; z-index: 999; }
+.toast {
+  background: var(--surface); border: 1px solid var(--line); border-left: 3px solid var(--acc);
+  border-radius: 10px; padding: 10px 14px; font-size: 13px; max-width: 360px;
+  box-shadow: var(--shadow); animation: toastin .18s ease;
+}
+.toast.ok { border-left-color: var(--ok); }
+.toast.warn { border-left-color: var(--warn); }
+.toast.err { border-left-color: var(--bad); }
+@keyframes toastin { from { transform: translateY(6px); opacity: 0; } }
 .spin {
   display: inline-block; width: 13px; height: 13px;
   border: 2px solid var(--line); border-top-color: var(--acc);

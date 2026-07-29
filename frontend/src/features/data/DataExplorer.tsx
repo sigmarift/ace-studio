@@ -1,0 +1,199 @@
+import { useMemo, useState } from "react";
+import { api } from "../../lib/api";
+import { useResearch, type Dataset, type Field } from "../../lib/store";
+import { useToast } from "../../lib/toast";
+import "./data.css";
+
+// Delay 0 is a real, valid delay but 0 is falsy — parse without the `|| default` trap.
+const intOr = (v: any, d: number) => { const n = parseInt(v, 10); return Number.isFinite(n) ? n : d; };
+
+export function DataExplorer() {
+  const R = useResearch();
+  const { toast, toastErr } = useToast();
+  const [busyDs, setBusyDs] = useState(false);
+  const [busyF, setBusyF] = useState(false);
+
+  // dataset panel state
+  const [dsFilter, setDsFilter] = useState("");
+  // field panel state
+  const [fQuery, setFQuery] = useState("");
+  const [fType, setFType] = useState<"ALL" | "VECTOR" | "MATRIX">("ALL");
+  const [fVirgin, setFVirgin] = useState(false);
+  const [fPrefix, setFPrefix] = useState<string[]>([]);
+  const [sampleN, setSampleN] = useState(50);
+
+  const insts = R.instruments();
+  const regions = R.regions(R.ctx.instrument);
+  const delays = R.delays(R.ctx.instrument, R.ctx.region);
+  const universes = R.universes(R.ctx.instrument, R.ctx.region, R.ctx.delay);
+
+  async function fetchDatasets() {
+    setBusyDs(true);
+    const q = new URLSearchParams({
+      region: R.ctx.region, universe: R.ctx.universe, delay: String(R.ctx.delay),
+      instrument_type: R.ctx.instrument,
+    });
+    const d = await api.get<{ datasets: Dataset[]; error?: string }>(`/data/datasets?${q}`);
+    setBusyDs(false);
+    if (d.error) return toastErr(d.error);
+    R.setDatasets(d.datasets || []);
+    toast(`Loaded ${d.datasets?.length ?? 0} datasets.`);
+  }
+
+  async function fetchFields() {
+    if (!R.selDatasets.length) return toast("Tick at least one dataset first.", "warn");
+    setBusyF(true);
+    const d = await api.post<{ fields: Field[]; count: number; vector: number; matrix: number; error?: string }>(
+      "/data/datafields",
+      { dataset_ids: R.selDatasets, region: R.ctx.region, universe: R.ctx.universe, delay: R.ctx.delay, instrument_type: R.ctx.instrument }
+    );
+    setBusyF(false);
+    if (d.error) return toastErr(d.error);
+    R.setFields(d.fields || []);
+    setFPrefix([]);
+    toast(`Fetched ${d.count} fields (${d.vector}V / ${d.matrix}M).`);
+  }
+
+  // ── dataset list ──────────────────────────────────────────────────────────────────
+  const shownDatasets = R.datasets.filter((x) => {
+    const q = dsFilter.toLowerCase();
+    return !q || String(x.id).toLowerCase().includes(q) || String(x.name || "").toLowerCase().includes(q)
+      || String(x.category_id || "").toLowerCase().includes(q);
+  });
+  const toggleDs = (id: string) => {
+    const s = new Set(R.selDatasets);
+    s.has(id) ? s.delete(id) : s.add(id);
+    R.setSelDatasets([...s]);
+  };
+
+  // ── field faceting (prefix computed against the OTHER filters) ──────────────────────
+  const fieldsBase = useMemo(() => R.fields.filter((f) => {
+    if (fType !== "ALL" && String(f.type).toUpperCase() !== fType) return false;
+    if (fVirgin && !f.is_virgin) return false;
+    const q = fQuery.toLowerCase();
+    if (q && !(String(f.id).toLowerCase().includes(q) || String(f.description || "").toLowerCase().includes(q))) return false;
+    return true;
+  }), [R.fields, fType, fVirgin, fQuery]);
+
+  const prefixCounts = useMemo(() => {
+    const m: Record<string, number> = {};
+    fieldsBase.forEach((f) => { const p = (f.prefix || String(f.id).slice(0, 3)).toLowerCase(); if (p) m[p] = (m[p] || 0) + 1; });
+    return m;
+  }, [fieldsBase]);
+  const prefixKeys = Object.keys(prefixCounts).sort((a, b) => prefixCounts[b] - prefixCounts[a] || a.localeCompare(b));
+
+  const shownFields = useMemo(() =>
+    fPrefix.length ? fieldsBase.filter((f) => fPrefix.includes((f.prefix || String(f.id).slice(0, 3)).toLowerCase())) : fieldsBase,
+    [fieldsBase, fPrefix]);
+
+  const togglePrefix = (p: string) => setFPrefix((x) => x.includes(p) ? x.filter((v) => v !== p) : [...x, p]);
+  const toggleField = (id: string) => {
+    const s = new Set(R.selFields);
+    s.has(id) ? s.delete(id) : s.add(id);
+    R.setSelFields([...s]);
+  };
+  const selectShown = () => R.setSelFields([...new Set([...R.selFields, ...shownFields.map((f) => f.id)])]);
+  const sample = () => {
+    const pool = shownFields.map((f) => f.id).sort(() => Math.random() - 0.5).slice(0, Math.max(1, sampleN));
+    R.setSelFields(pool);
+    toast(`Sampled ${pool.length} of ${shownFields.length} shown field(s).`);
+  };
+
+  const nSelV = R.fields.filter((f) => R.selFields.includes(f.id) && String(f.type).toUpperCase() === "VECTOR").length;
+
+  return (
+    <div className="dx">
+      {/* context bar */}
+      <div className="panel dx-ctx">
+        <div className="dx-ctx-row">
+          <label className="fld"><span>Instrument</span>
+            <select value={R.ctx.instrument} onChange={(e) => R.setCtx({ instrument: e.target.value })}>
+              {insts.map((i) => <option key={i}>{i}</option>)}
+            </select></label>
+          <label className="fld"><span>Region</span>
+            <select value={R.ctx.region} onChange={(e) => R.setCtx({ region: e.target.value })}>
+              {regions.map((r) => <option key={r}>{r}</option>)}
+            </select></label>
+          <label className="fld"><span>Delay</span>
+            <select value={String(R.ctx.delay)} onChange={(e) => R.setCtx({ delay: intOr(e.target.value, 1) })}>
+              {delays.map((d) => <option key={d} value={String(d)}>{d}</option>)}
+            </select></label>
+          <label className="fld"><span>Universe</span>
+            <select value={R.ctx.universe} onChange={(e) => R.setCtx({ universe: e.target.value })}>
+              {universes.map((u) => <option key={u}>{u}</option>)}
+            </select></label>
+          <button className="btn" style={{ alignSelf: "end" }} onClick={fetchDatasets} disabled={busyDs}>
+            {busyDs ? <span className="spin" /> : null} Fetch datasets
+          </button>
+        </div>
+      </div>
+
+      <div className="dx-split">
+        {/* datasets */}
+        <div className="panel dx-panel">
+          <div className="dx-head">
+            <b>Datasets</b>
+            <span className="mut">{R.selDatasets.length} selected</span>
+            <input placeholder="filter id / name / category" value={dsFilter}
+              onChange={(e) => setDsFilter(e.target.value)} style={{ maxWidth: 220, marginLeft: "auto" }} />
+            <button className="btn ghost sm" onClick={fetchFields} disabled={busyF}>
+              {busyF ? <span className="spin" /> : null} Fetch fields →
+            </button>
+          </div>
+          <div className="panel-scroll">
+            {!R.datasets.length ? <div className="empty">Pick a context and fetch datasets.</div> :
+              <table><thead><tr><th></th><th>dataset</th><th>value</th><th>alphas</th></tr></thead>
+                <tbody>{shownDatasets.map((d) => (
+                  <tr key={d.id}>
+                    <td><input type="checkbox" checked={R.selDatasets.includes(d.id)} onChange={() => toggleDs(d.id)} /></td>
+                    <td><code>{d.id}</code><div className="mut sub">{(d.name || d.description || "").slice(0, 46)}</div></td>
+                    <td>{d.valueScore ?? "—"}</td><td>{d.alphaCount ?? "—"}</td>
+                  </tr>))}</tbody></table>}
+          </div>
+        </div>
+
+        {/* fields */}
+        <div className="panel dx-panel">
+          <div className="dx-head">
+            <b>Fields</b>
+            <span className="mut">{R.selFields.length} selected · {nSelV}V</span>
+          </div>
+          <div className="dx-filters">
+            <input placeholder="filter id / description" value={fQuery} onChange={(e) => setFQuery(e.target.value)} style={{ flex: 1, minWidth: 90 }} />
+            {(["ALL", "VECTOR", "MATRIX"] as const).map((t) =>
+              <span key={t} className={"pill" + (fType === t ? " on" : "")} onClick={() => setFType(t)}>{t.toLowerCase()}</span>)}
+            <span className={"pill" + (fVirgin ? " on" : "")} onClick={() => setFVirgin((v) => !v)}>virgin</span>
+          </div>
+          {prefixKeys.length > 1 &&
+            <div className="dx-filters wrap">
+              <span className="mut" style={{ fontSize: 11, textTransform: "uppercase", letterSpacing: ".5px" }}>prefix</span>
+              <span className={"pill" + (fPrefix.length ? "" : " on")} onClick={() => setFPrefix([])}>all</span>
+              {prefixKeys.slice(0, 10).map((p) =>
+                <span key={p} className={"pill" + (fPrefix.includes(p) ? " on" : "")} onClick={() => togglePrefix(p)}>
+                  {p} <span className="mut">{prefixCounts[p]}</span></span>)}
+            </div>}
+          <div className="dx-filters">
+            <button className="btn ghost sm" onClick={selectShown}>Select shown</button>
+            <button className="btn ghost sm" onClick={() => R.setSelFields([])}>Clear</button>
+            <button className="btn ghost sm" onClick={sample}>Sample</button>
+            <input type="number" min={1} value={sampleN} onChange={(e) => setSampleN(intOr(e.target.value, 50))} style={{ width: 64 }} />
+          </div>
+          <div className="panel-scroll">
+            {!R.fields.length ? <div className="empty">Select datasets, then fetch fields.</div> :
+              !shownFields.length ? <div className="empty">No fields match the filter.</div> :
+                <table><thead><tr><th></th><th>field</th><th>type</th><th>alphas</th></tr></thead>
+                  <tbody>{shownFields.map((f) => {
+                    const t = String(f.type).toUpperCase();
+                    return <tr key={f.id}>
+                      <td><input type="checkbox" checked={R.selFields.includes(f.id)} onChange={() => toggleField(f.id)} /></td>
+                      <td><code>{f.id}</code><div className="mut sub">{(f.description || "").slice(0, 50)}</div></td>
+                      <td><span className={"badge " + (t === "VECTOR" ? "vec" : "mat")}>{t}</span>{f.is_virgin ? <span className="badge virgin">virgin</span> : null}</td>
+                      <td>{f.alphaCount ?? "—"}</td>
+                    </tr>;
+                  })}</tbody></table>}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

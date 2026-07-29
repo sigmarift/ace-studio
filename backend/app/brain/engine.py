@@ -1,0 +1,231 @@
+"""Brain engine adapter.
+
+Reuses the battle-tested engine that already lives in `studio/` (ace_lib,
+session_manager, wqb_data, keys) rather than duplicating ~2000 lines, and rebuilds only
+the thin caching / session / retry layer the v2 HTTP modules need. The shared session
+lives in `<repo>/session.pkl`, so v2 uses whatever session the user already has.
+
+Everything here is import-safe: no network call happens at import time, and the engine
+never triggers an interactive login (a headless server must fail cleanly instead).
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+import threading
+import time
+from pathlib import Path
+
+from app.core.config import get_settings
+
+_settings = get_settings()
+_STUDIO = _settings.repo_root / "studio"
+
+# Point the engine at the shared session BEFORE importing session_manager (it reads the
+# path at import time), and make the studio engine importable.
+os.environ.setdefault("ACE_SESSION_FILE", str(_settings.repo_root / "session.pkl"))
+if str(_STUDIO) not in sys.path:
+    sys.path.insert(0, str(_STUDIO))
+
+import ace_lib as ace            # noqa: E402
+import session_manager as sm     # noqa: E402
+import wqb_data                  # noqa: E402
+import keys as keymgr            # noqa: E402
+
+
+def _no_interactive_login(*_a, **_k):
+    raise RuntimeError("BRAIN session expired. Log in again from Settings, then retry.")
+
+
+# In a headless server we must never fall into ace.start_session()'s input()/biometrics.
+ace.start_session = _no_interactive_login
+keymgr.load_into_env()
+
+
+class SessionExpired(Exception):
+    """Raised when an operation needs a session and none is valid."""
+
+
+_lock = threading.Lock()
+_cache: dict = {"operators": None, "fields": {}, "options": None}
+_OPTIONS_FILE = _settings.data_dir / "wqb_options.json"
+
+
+# ── session ──────────────────────────────────────────────────────────────────────────
+
+def session_status() -> dict:
+    """Lenient status for the UI: {ok, state, remaining, remaining_human}."""
+    u = sm.ui_session()
+    return {**u, "status": sm.status_line(),
+            "remaining_human": sm.format_time(u.get("remaining", 0))}
+
+
+def session_restart() -> dict:
+    with _lock:
+        _cache["operators"] = None
+        _cache["fields"].clear()
+        _cache["options"] = None
+    return sm.soft_reset()
+
+
+def session_or_none():
+    try:
+        return sm.get_session(login=False)
+    except sm.SessionExpired:
+        return None
+
+
+def require_session():
+    s = session_or_none()
+    if s is None:
+        raise SessionExpired("No active BRAIN session. Log in from Settings, then retry.")
+    return s
+
+
+# ── retry wrapper ────────────────────────────────────────────────────────────────────
+
+def brain_call(what: str, fn, *args, tries: int = 3, **kwargs):
+    """Call a BRAIN data function with a few retries; surface a clean message on failure
+    instead of a raw pandas/requests traceback."""
+    last = None
+    for attempt in range(tries):
+        try:
+            return fn(*args, **kwargs)
+        except Exception as e:  # noqa: BLE001
+            last = e
+            if attempt < tries - 1:
+                time.sleep(1.0 * (attempt + 1))
+    raise RuntimeError(f"Could not load {what} from BRAIN — it returned a transient error "
+                       f"({last}). Please try again in a moment.")
+
+
+# ── options (instrument / region / delay / universe / neutralization) ────────────────
+
+def get_options(refresh: bool = False) -> dict:
+    if not refresh and _cache["options"] is not None:
+        return _cache["options"]
+    if not refresh and _OPTIONS_FILE.exists():
+        try:
+            import json
+            _cache["options"] = json.loads(_OPTIONS_FILE.read_text())
+            return _cache["options"]
+        except Exception:
+            pass
+    s = require_session()
+    df = brain_call("options", ace.get_instrument_type_region_delay, s)
+    records = []
+    for _, r in df.iterrows():
+        records.append({
+            "instrument": str(r["InstrumentType"]),
+            "region": str(r["Region"]),
+            "delay": int(r["Delay"]),
+            "universes": [str(u) for u in (r["Universe"] or [])],
+            "neutralizations": [str(n) for n in (r["Neutralization"] or [])],
+        })
+    data = {"records": records}
+    try:
+        import json
+        _OPTIONS_FILE.write_text(json.dumps(data, indent=2))
+    except Exception:
+        pass
+    _cache["options"] = data
+    return data
+
+
+# ── operators (cached) ───────────────────────────────────────────────────────────────
+
+def operators_df():
+    if _cache["operators"] is None:
+        s = require_session()
+        _cache["operators"] = brain_call("operators", ace.get_operators, s)
+    return _cache["operators"]
+
+
+# ── datasets ─────────────────────────────────────────────────────────────────────────
+
+def get_datasets(region="USA", universe="TOP3000", delay=1, instrument_type="EQUITY",
+                 theme=False, coverage_min=0.0, value_min=0.0, category="") -> list:
+    import re
+    import pandas as pd
+    s = require_session()
+    df = brain_call("datasets", ace.get_datasets, s, instrument_type=instrument_type,
+                    region=region, delay=delay, universe=universe, theme=theme)
+    if df is None or df.empty:
+        return []
+    if "coverage" in df.columns and coverage_min > 0:
+        df = df[pd.to_numeric(df["coverage"], errors="coerce").fillna(0) >= coverage_min]
+    if "valueScore" in df.columns and value_min > 0:
+        df = df[pd.to_numeric(df["valueScore"], errors="coerce").fillna(0) >= value_min]
+    if category:
+        cats = {c.strip().lower() for c in re.split(r"[,\s]+", category) if c.strip()}
+        cat_cols = [c for c in ("category_id", "category_name", "category",
+                                "subcategory_id", "subcategory_name") if c in df.columns]
+        if cats and cat_cols:
+            mask = None
+            for col in cat_cols:
+                m = df[col].astype(str).str.lower().isin(cats)
+                mask = m if mask is None else (mask | m)
+            df = df[mask]
+    if "valueScore" in df.columns:
+        df = df.sort_values("valueScore", ascending=False)
+    cols = [c for c in ["id", "name", "description", "coverage", "valueScore", "alphaCount",
+                        "delay", "category_id", "category_name"] if c in df.columns]
+    return _json_safe(df[cols].to_dict(orient="records"))
+
+
+# ── datafields (cached, deduped) ─────────────────────────────────────────────────────
+
+def _dedup_fields(df):
+    if df is None or getattr(df, "empty", True) or "id" not in df.columns:
+        return df
+    ids = df["id"].astype(str).str.strip()
+    df = df[ids.ne("") & ids.ne("nan") & df["id"].notna()]
+    return df.drop_duplicates(subset="id", keep="first").reset_index(drop=True)
+
+
+def _fields_key(ids, region, universe, delay, itype, data_type, search):
+    return f"{itype}|{region}|{universe}|{delay}|{data_type}|{search}|{','.join(sorted(ids))}"
+
+
+def fetch_fields(dataset_ids, region="USA", universe="TOP3000", delay=1,
+                 instrument_type="EQUITY", data_type="ALL", search=""):
+    import pandas as pd
+    if not dataset_ids:
+        return pd.DataFrame(), 0
+    key = _fields_key(dataset_ids, region, universe, delay, instrument_type, data_type, search)
+    if key in _cache["fields"]:
+        df = _cache["fields"][key]
+        return df, int(df.attrs.get("raw_count", len(df)))
+    s = require_session()
+    df = brain_call("datafields", wqb_data.fetch_datafields, dataset_ids, s=s,
+                    instrument_type=instrument_type, region=region, delay=delay,
+                    universe=universe, data_type=data_type, search=search)
+    raw_n = 0 if (df is None or getattr(df, "empty", True)) else len(df)
+    df = _dedup_fields(df)
+    try:
+        df.attrs["raw_count"] = raw_n
+    except Exception:
+        pass
+    _cache["fields"][key] = df
+    return df, raw_n
+
+
+# ── json safety ──────────────────────────────────────────────────────────────────────
+
+def _json_safe(x):
+    import math
+    if isinstance(x, float):
+        return None if (math.isnan(x) or math.isinf(x)) else x
+    if isinstance(x, dict):
+        return {k: _json_safe(v) for k, v in x.items()}
+    if isinstance(x, (list, tuple)):
+        return [_json_safe(v) for v in x]
+    if isinstance(x, (str, bytes, bool, int)) or x is None:
+        return x
+    if hasattr(x, "item"):
+        try:
+            return _json_safe(x.item())
+        except Exception:
+            return str(x)
+    return x

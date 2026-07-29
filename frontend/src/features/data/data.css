@@ -1,0 +1,21 @@
+.dx { display: flex; flex-direction: column; gap: 12px; flex: 1; min-height: 0; }
+
+.dx-ctx { padding: 12px 14px; }
+.dx-ctx-row { display: grid; grid-template-columns: repeat(4, 1fr) auto; gap: 10px; align-items: end; }
+
+.dx-split { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; flex: 1; min-height: 0; }
+.dx-panel { padding: 12px 14px; }
+
+.dx-head { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
+.dx-head b { font-size: 14px; }
+
+.dx-filters { display: flex; align-items: center; gap: 6px; margin-bottom: 8px; }
+.dx-filters.wrap { flex-wrap: wrap; }
+
+.sub { font-size: 11px; }
+
+.badge.vec { background: #5b76c422; color: #8ea3d6; }
+.badge.mat { background: var(--acc-weak); color: var(--acc); }
+.badge.virgin { background: var(--ok-weak); color: var(--ok); margin-left: 5px; }
+
+.dx td code { font-size: 11.5px; }

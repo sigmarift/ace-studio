@@ -8,4 +8,6 @@ simulation, super, analytics, entitlement, …).
 ENABLED = [
     "health",
     "meta",
+    "session",
+    "data",
 ]
