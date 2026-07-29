@@ -12,9 +12,18 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from app.brain import engine
+from app.knowledge import service as knowledge
 
 PREFIX = "/api/data"
 router = APIRouter()
+
+
+def _learn(fn, *a, **k):
+    """Feed the knowledge DB without ever failing the user-facing request."""
+    try:
+        fn(*a, **k)
+    except Exception as e:  # noqa: BLE001
+        print(f"[knowledge] ingest skipped: {e}")
 
 
 def _guard(fn, *a, **k):
@@ -36,6 +45,7 @@ def datasets(region: str = "USA", universe: str = "TOP3000", delay: int = 1,
     rows = _guard(engine.get_datasets, region=region, universe=universe, delay=delay,
                   instrument_type=instrument_type, theme=theme, coverage_min=coverage_min,
                   value_min=value_min, category=category)
+    _learn(knowledge.ingest_datasets, region, delay, instrument_type, universe, rows)
     return {"count": len(rows), "datasets": rows}
 
 
@@ -66,6 +76,7 @@ def datafields(req: FieldsReq):
         row["prefix"] = str(row.get("id", ""))[:3].lower()
     n_vec = int((df["type"].astype(str).str.upper() == "VECTOR").sum()) if "type" in df.columns else 0
     n_mat = int((df["type"].astype(str).str.upper() == "MATRIX").sum()) if "type" in df.columns else 0
+    _learn(knowledge.ingest_fields, req.region, req.delay, req.dataset_ids, out)
     return engine._json_safe({
         "count": len(df), "fetched": raw, "duplicates": max(0, raw - len(df)),
         "vector": n_vec, "matrix": n_mat, "fields": out,

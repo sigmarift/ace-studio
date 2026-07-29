@@ -26,7 +26,8 @@ class Settings(BaseSettings):
     version: str = "2.0.0-dev"
 
     host: str = "127.0.0.1"
-    port: int = 8765
+    # v2 runs on 8766 so it never collides with the legacy studio/ app on 8765.
+    port: int = 8766
 
     repo_root: Path = _REPO_ROOT
     data_dir: Path = _REPO_ROOT / "data"

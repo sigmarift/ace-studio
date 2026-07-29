@@ -4,6 +4,8 @@ import { Sidebar } from "./layout/Sidebar";
 import { Header } from "./layout/Header";
 import { CommandCenter } from "../features/command/CommandCenter";
 import { DataExplorer } from "../features/data/DataExplorer";
+import { KnowledgeGraph } from "../features/knowledge/KnowledgeGraph";
+import { ResearchLab } from "../features/research/ResearchLab";
 import { Placeholder } from "../features/common/Placeholder";
 import { useAutoScale } from "../lib/useAutoScale";
 import { ResearchProvider } from "../lib/store";
@@ -15,6 +17,8 @@ import "./shell.css";
 const SCREENS: Record<string, ComponentType> = {
   "/": CommandCenter,
   "/data": DataExplorer,
+  "/knowledge": KnowledgeGraph,
+  "/research": ResearchLab,
 };
 
 export function App() {

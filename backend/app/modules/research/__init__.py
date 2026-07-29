@@ -1,0 +1,96 @@
+"""Research module — the Research Lab's backend.
+
+Runs LLM research as a background job (survives a refresh), ingests research papers
+(paste or PDF upload with a page range), saves sessions, and pushes chosen ideas to a
+saved prompt for later generation. Separate from generation by design.
+"""
+
+from __future__ import annotations
+
+from fastapi import APIRouter, File, Form, HTTPException, UploadFile
+from pydantic import BaseModel
+
+from app.core.jobs import jobs
+from app.research import service
+
+PREFIX = "/api/research"
+router = APIRouter()
+
+
+@router.get("/providers")
+def providers():
+    return service.providers()
+
+
+class RunReq(BaseModel):
+    category: str = ""
+    region: str = "USA"
+    delay: int = 1
+    instrument: str = "EQUITY"
+    dataset_names: list[str] = []
+    fields: list[dict] = []
+    goal: str = ""
+    paper_text: str = ""
+    paper_name: str = ""
+    n: int = 6
+
+
+@router.post("/run")
+def run(req: RunReq):
+    if not req.fields:
+        raise HTTPException(400, "Select some datafields first so the research is grounded in your data.")
+
+    def task(progress, should_cancel):
+        out = service.run_research(
+            category=req.category, region=req.region, delay=req.delay, instrument=req.instrument,
+            dataset_names=req.dataset_names, fields=req.fields, goal=req.goal,
+            paper_text=req.paper_text, n=req.n, progress=progress)
+        sid = service.save_session({**req.model_dump(), **out})
+        out["session_id"] = sid
+        return out
+
+    return {"job_id": jobs.submit("research", task)}
+
+
+@router.get("/jobs/{jid}")
+def job(jid: str):
+    j = jobs.get(jid)
+    if not j:
+        raise HTTPException(404, "no such job")
+    return j
+
+
+@router.post("/paper")
+async def paper(file: UploadFile = File(...), pages: str = Form("")):
+    """Extract text from an uploaded PDF (optionally a page range like '1-3,5')."""
+    data = await file.read()
+    try:
+        text = service.extract_pdf_text(data, pages)
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(400, f"Could not read that PDF ({e}).")
+    if not text:
+        raise HTTPException(400, "No selectable text found in that PDF (is it a scan?).")
+    return {"name": file.filename, "chars": len(text), "text": text[:20000]}
+
+
+@router.get("/sessions")
+def sessions(limit: int = 30):
+    return {"sessions": service.list_sessions(limit)}
+
+
+class PushReq(BaseModel):
+    name: str
+    scope: str = "generate"      # generate | template
+    category: str = ""
+    region: str = ""
+    body: str
+    dataset_names: list[str] = []
+    research_id: int = 0
+
+
+@router.post("/push")
+def push(req: PushReq):
+    pid = service.save_prompt(name=req.name, scope=req.scope, category=req.category,
+                              region=req.region, body=req.body, dataset_names=req.dataset_names,
+                              research_id=req.research_id)
+    return {"ok": True, "prompt_id": pid}

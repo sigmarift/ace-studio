@@ -29,8 +29,8 @@ if not exist "frontend\node_modules" (
 )
 
 REM ---- Launch both --------------------------------------------------------
-echo [run] starting backend on http://127.0.0.1:8765
-start "ACE backend" cmd /c ""%PY%" -m uvicorn app.main:app --app-dir backend --host 127.0.0.1 --port 8765 --reload"
+echo [run] starting backend on http://127.0.0.1:8766
+start "ACE backend" cmd /c ""%PY%" -m uvicorn app.main:app --app-dir backend --host 127.0.0.1 --port 8766 --reload"
 
 echo [run] starting frontend on http://localhost:5173
 pushd frontend

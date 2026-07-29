@@ -1,0 +1,180 @@
+"""Knowledge service — the studio's memory and cross-region intelligence.
+
+Every dataset/field fetch is ingested here, so the DB steadily learns the whole data
+landscape. Similarity is computed WITHOUT any heavy embedding model (fully offline):
+a lightweight token cosine over name+description, plus the strong exact-id-across-regions
+signal that BRAIN's shared dataset/field ids give us. That is enough to answer "which
+datasets/fields are the same concept in other regions" — the core of cross-region
+research — with zero extra dependencies.
+"""
+
+from __future__ import annotations
+
+import math
+import re
+import time
+from collections import Counter
+
+from sqlalchemy import func, select
+
+from app.db.base import SessionLocal
+from app.db import models as M
+
+_TOKEN = re.compile(r"[a-z0-9]+")
+_STOP = {"the", "a", "an", "of", "and", "or", "for", "to", "in", "on", "by", "with",
+         "data", "dataset", "value", "score", "field", "based", "is", "are", "this"}
+
+
+def _tokens(*parts: str) -> Counter:
+    text = " ".join(p or "" for p in parts).lower()
+    return Counter(t for t in _TOKEN.findall(text) if t not in _STOP and len(t) > 1)
+
+
+def _cosine(a: Counter, b: Counter) -> float:
+    if not a or not b:
+        return 0.0
+    common = set(a) & set(b)
+    dot = sum(a[t] * b[t] for t in common)
+    na = math.sqrt(sum(v * v for v in a.values()))
+    nb = math.sqrt(sum(v * v for v in b.values()))
+    return dot / (na * nb) if na and nb else 0.0
+
+
+# ── ingestion ────────────────────────────────────────────────────────────────────────
+
+def ingest_datasets(region: str, delay: int, instrument: str, universe: str, rows: list) -> None:
+    if not rows:
+        return
+    now = time.time()
+    with SessionLocal() as db:
+        for r in rows:
+            did = str(r.get("id") or "").strip()
+            if not did:
+                continue
+            existing = db.scalar(select(M.Dataset).where(
+                M.Dataset.dataset_id == did, M.Dataset.region == region, M.Dataset.delay == delay))
+            if existing:
+                existing.fetch_count += 1
+                existing.last_seen = now
+                existing.category = r.get("category_id") or existing.category
+                existing.value_score = float(r.get("valueScore") or existing.value_score or 0)
+                existing.alpha_count = int(r.get("alphaCount") or existing.alpha_count or 0)
+            else:
+                db.add(M.Dataset(
+                    dataset_id=did, region=region, delay=delay, instrument=instrument,
+                    universe=universe, category=str(r.get("category_id") or ""),
+                    name=str(r.get("name") or ""), description=str(r.get("description") or ""),
+                    coverage=float(r.get("coverage") or 0), value_score=float(r.get("valueScore") or 0),
+                    alpha_count=int(r.get("alphaCount") or 0)))
+        db.commit()
+
+
+def ingest_fields(region: str, delay: int, dataset_ids: list, rows: list) -> None:
+    if not rows:
+        return
+    now = time.time()
+    with SessionLocal() as db:
+        for r in rows:
+            fid = str(r.get("id") or "").strip()
+            if not fid:
+                continue
+            existing = db.scalar(select(M.Field).where(
+                M.Field.field_id == fid, M.Field.region == region, M.Field.delay == delay))
+            if existing:
+                existing.last_seen = now
+            else:
+                db.add(M.Field(
+                    field_id=fid, dataset_id=str(r.get("dataset_id") or (dataset_ids[0] if dataset_ids else "")),
+                    region=region, delay=delay, type=str(r.get("type") or "MATRIX").upper(),
+                    prefix=str(r.get("prefix") or fid[:3]).lower(),
+                    description=str(r.get("description") or ""),
+                    alpha_count=int(r.get("alphaCount") or 0), is_virgin=bool(r.get("is_virgin"))))
+        db.commit()
+
+
+# ── queries ──────────────────────────────────────────────────────────────────────────
+
+def overview() -> dict:
+    with SessionLocal() as db:
+        n_ds = db.scalar(select(func.count()).select_from(M.Dataset)) or 0
+        n_fields = db.scalar(select(func.count()).select_from(M.Field)) or 0
+        regions = [r for (r,) in db.execute(select(M.Dataset.region).distinct())]
+        # datasets seen in more than one region (by shared id) = cross-region concepts
+        by_id = db.execute(
+            select(M.Dataset.dataset_id, func.count(func.distinct(M.Dataset.region)).label("nreg"))
+            .group_by(M.Dataset.dataset_id)).all()
+        cross = [d for d, nreg in by_id if nreg > 1]
+        cats = db.execute(
+            select(M.Dataset.category, func.count()).where(M.Dataset.category != "")
+            .group_by(M.Dataset.category)).all()
+    return {
+        "datasets": n_ds, "fields": n_fields, "regions": sorted(regions),
+        "cross_region_concepts": len(cross),
+        "categories": sorted([{"category": c, "count": n} for c, n in cats],
+                             key=lambda x: -x["count"]),
+    }
+
+
+def dataset_twins(dataset_id: str, region: str, delay: int, min_score: float = 0.45) -> dict:
+    """Find the same concept in OTHER regions: exact-id matches first (strongest), then
+    name/description-similar datasets above a threshold."""
+    with SessionLocal() as db:
+        base = db.scalar(select(M.Dataset).where(
+            M.Dataset.dataset_id == dataset_id, M.Dataset.region == region, M.Dataset.delay == delay))
+        if base is None:
+            base = db.scalar(select(M.Dataset).where(M.Dataset.dataset_id == dataset_id))
+        if base is None:
+            return {"dataset_id": dataset_id, "twins": []}
+        base_tok = _tokens(base.name, base.description)
+        others = db.scalars(select(M.Dataset).where(M.Dataset.region != region)).all()
+        twins = []
+        for o in others:
+            exact = o.dataset_id == dataset_id
+            score = 1.0 if exact else _cosine(base_tok, _tokens(o.name, o.description))
+            if exact or score >= min_score:
+                twins.append({"dataset_id": o.dataset_id, "region": o.region, "delay": o.delay,
+                              "name": o.name, "category": o.category, "exact": exact,
+                              "score": round(score, 3)})
+        twins.sort(key=lambda t: (-t["exact"], -t["score"]))
+        return {"dataset_id": dataset_id, "region": region,
+                "name": base.name, "category": base.category, "twins": twins[:30]}
+
+
+def field_equivalents(field_id: str, region: str, delay: int) -> dict:
+    """Fields that represent the same signal in other regions — exact id first, then
+    same-prefix/type/description-similar fields."""
+    with SessionLocal() as db:
+        base = db.scalar(select(M.Field).where(
+            M.Field.field_id == field_id, M.Field.region == region)) or \
+               db.scalar(select(M.Field).where(M.Field.field_id == field_id))
+        if base is None:
+            return {"field_id": field_id, "equivalents": []}
+        base_tok = _tokens(base.description)
+        others = db.scalars(select(M.Field).where(M.Field.region != region)).all()
+        out = []
+        for o in others:
+            exact = o.field_id == field_id
+            score = 1.0 if exact else (
+                _cosine(base_tok, _tokens(o.description)) if o.type == base.type and o.prefix == base.prefix else 0.0)
+            if exact or score >= 0.5:
+                out.append({"field_id": o.field_id, "region": o.region, "type": o.type,
+                            "exact": exact, "score": round(score, 3)})
+        out.sort(key=lambda t: (-t["exact"], -t["score"]))
+        return {"field_id": field_id, "region": region, "type": base.type, "equivalents": out[:30]}
+
+
+def similar_datasets(dataset_id: str, region: str, delay: int, top: int = 8) -> list:
+    """Datasets in the SAME region most similar in concept — helps spread research across
+    related-but-different data rather than fixating on one dataset."""
+    with SessionLocal() as db:
+        base = db.scalar(select(M.Dataset).where(
+            M.Dataset.dataset_id == dataset_id, M.Dataset.region == region))
+        if base is None:
+            return []
+        base_tok = _tokens(base.name, base.description)
+        rows = db.scalars(select(M.Dataset).where(
+            M.Dataset.region == region, M.Dataset.dataset_id != dataset_id)).all()
+        scored = [{"dataset_id": r.dataset_id, "name": r.name, "category": r.category,
+                   "score": round(_cosine(base_tok, _tokens(r.name, r.description)), 3)} for r in rows]
+        scored.sort(key=lambda x: -x["score"])
+        return [s for s in scored if s["score"] > 0.2][:top]

@@ -23,8 +23,19 @@ async function request<T = any>(path: string, init?: RequestInit): Promise<ApiRe
   }
 }
 
+async function upload<T = any>(path: string, form: FormData): Promise<ApiResult<T>> {
+  let res: Response;
+  try { res = await fetch(`/api${path}`, { method: "POST", body: form }); }
+  catch { return { error: "network error — is the ACE Studio server running?" } as ApiResult<T>; }
+  const text = await res.text();
+  if (!text) return (res.ok ? {} : { error: `server error ${res.status}` }) as ApiResult<T>;
+  try { return JSON.parse(text) as ApiResult<T>; } catch { return { error: text.slice(0, 200) } as ApiResult<T>; }
+}
+
 export const api = {
   get: <T = any>(path: string) => request<T>(path),
   post: <T = any>(path: string, body?: unknown) =>
     request<T>(path, { method: "POST", body: JSON.stringify(body ?? {}) }),
+  upload,
 };
+

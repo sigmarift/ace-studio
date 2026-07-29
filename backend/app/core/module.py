@@ -52,6 +52,12 @@ def register_modules(app: FastAPI, names: list[str]) -> list[str]:
             continue
         app.include_router(lm.router, prefix=lm.prefix, tags=[name])
         if lm.on_startup:
-            app.add_event_handler("startup", lm.on_startup)
+            # Run the hook now (during app construction). Our hooks — e.g. init_db — are
+            # idempotent and have no ordering needs, so this is simpler and more robust
+            # than the deprecated startup-event machinery.
+            try:
+                lm.on_startup()
+            except Exception as e:  # noqa: BLE001
+                print(f"[modules] {name} on_startup failed: {e}")
         loaded.append(name)
     return loaded

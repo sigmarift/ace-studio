@@ -10,4 +10,6 @@ ENABLED = [
     "meta",
     "session",
     "data",
+    "knowledge",
+    "research",
 ]

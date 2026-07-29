@@ -22,8 +22,8 @@ NAV = [
     ]},
     {"group": "Research", "items": [
         {"id": "data", "path": "/data", "label": "Data Explorer", "icon": "database", "ready": True},
-        {"id": "knowledge", "path": "/knowledge", "label": "Knowledge Graph", "icon": "share", "ready": False},
-        {"id": "research", "path": "/research", "label": "Research Lab", "icon": "flask", "ready": False},
+        {"id": "knowledge", "path": "/knowledge", "label": "Knowledge Graph", "icon": "share", "ready": True},
+        {"id": "research", "path": "/research", "label": "Research Lab", "icon": "flask", "ready": True},
         {"id": "strategies", "path": "/strategies", "label": "Strategy Atlas", "icon": "compass", "ready": False},
         {"id": "prompts", "path": "/prompts", "label": "Prompt Library", "icon": "bookmark", "ready": False},
     ]},
