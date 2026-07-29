@@ -12,4 +12,5 @@ ENABLED = [
     "data",
     "knowledge",
     "research",
+    "generate",
 ]

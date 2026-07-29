@@ -1,0 +1,304 @@
+"""Generation engine (v2).
+
+Two grounded modes, both LLM-driven and both validated/repaired before anything is shown:
+
+  single  — DEEP signal extraction from ONE field per expression, covering every structural
+            mechanism (arithmetic, time-series, cross-sectional, group-relative, logical),
+            not just a couple of operators.
+  multi   — combine fields, but STRICTLY from at most TWO data categories. Enforced in the
+            prompt AND by a hard post-validation reject, so a 3+-category expression never
+            slips through either path.
+
+A diversity engine reads the local usage table to steer each user's generation toward
+under-used operators and fields (and records what this batch used), so two users — and the
+same user over time — diverge rather than converging on a few favourites.
+
+Reuses the studio engine (validator, llm_providers, wqb_llm, keys) via the brain adapter.
+"""
+
+from __future__ import annotations
+
+import time
+
+from app.brain import engine  # ensures studio/ is importable + gives cached operators
+
+import validator as V      # noqa: E402
+import llm_providers as L  # noqa: E402
+import wqb_llm             # noqa: E402
+import keys as keymgr      # noqa: E402
+
+from app.db.base import SessionLocal
+from app.db import models as M
+from sqlalchemy import select
+
+
+# ── registry / validator ─────────────────────────────────────────────────────────────
+
+def _registry(scope: str = "REGULAR") -> V.OperatorRegistry:
+    ops = engine.operators_df()
+    df = ops[ops["scope"] == scope] if ("scope" in ops.columns and (ops["scope"] == scope).any()) else ops
+    return V.OperatorRegistry.from_dataframe(df)
+
+
+def _clamp_ops(n) -> int:
+    try:
+        return max(1, min(20, int(n)))
+    except (TypeError, ValueError):
+        return 3
+
+
+def _validator(fields: list, max_operators: int, multi_field: bool) -> V.Validator:
+    ftypes = {f["id"]: str(f.get("type", "MATRIX")).upper() for f in fields}
+    known = None if multi_field else {f["id"] for f in fields}
+    return V.Validator(
+        _registry("REGULAR"), known_fields=known, field_types=ftypes,
+        check_unknown_kwargs=True, require_single_field=not multi_field,
+        max_operators=_clamp_ops(max_operators),
+        op_count_ignore_prefixes=("vec_",))
+
+
+# ── AST helpers (extract the raw fields an expression uses) ───────────────────────────
+
+def _fields_in(expr: str, field_ids: set) -> list:
+    try:
+        ast = V.parse(expr)
+    except Exception:
+        return []
+    out, stack = [], [ast]
+    while stack:
+        n = stack.pop()
+        if isinstance(n, V.Ident):
+            if n.name in field_ids:
+                out.append(n.name)
+        elif isinstance(n, V.Call):
+            stack.extend(n.args)
+        elif isinstance(n, V.KwArg):
+            stack.append(n.value)
+        elif isinstance(n, V.Unary):
+            stack.append(n.operand)
+        elif isinstance(n, V.BinOp):
+            stack.extend([n.left, n.right])
+        elif isinstance(n, V.Seq):
+            stack.extend(n.statements)
+    return list(dict.fromkeys(out))
+
+
+def _operators_in(expr: str) -> list:
+    try:
+        ast = V.parse(expr)
+    except Exception:
+        return []
+    out, stack = [], [ast]
+    while stack:
+        n = stack.pop()
+        if isinstance(n, V.Call):
+            out.append(n.name)
+            stack.extend(n.args)
+        elif isinstance(n, V.KwArg):
+            stack.append(n.value)
+        elif isinstance(n, V.Unary):
+            stack.append(n.operand)
+        elif isinstance(n, V.BinOp):
+            stack.extend([n.left, n.right])
+        elif isinstance(n, V.Seq):
+            stack.extend(n.statements)
+    return list(dict.fromkeys(out))
+
+
+# ── diversity engine ─────────────────────────────────────────────────────────────────
+
+def usage_snapshot(region: str) -> dict:
+    with SessionLocal() as db:
+        rows = db.scalars(select(M.Usage).where(M.Usage.region == region)).all()
+        ops = {r.key: r.count for r in rows if r.kind == "operator"}
+        fields = {r.key: r.count for r in rows if r.kind == "field"}
+    return {"operators": ops, "fields": fields}
+
+
+def _diversity_hint(region: str, available_ops: list) -> str:
+    snap = usage_snapshot(region)
+    used = snap["operators"]
+    if not used:
+        return ""
+    over = sorted(used, key=lambda k: -used[k])[:8]
+    under = [o for o in available_ops if o not in used][:14]
+    parts = []
+    if over:
+        parts.append("You have leaned on these operators a lot already — use them SPARINGLY now: "
+                     + ", ".join(over) + ".")
+    if under:
+        parts.append("PREFER these operators you have barely used, to widen your coverage: "
+                     + ", ".join(under) + ".")
+    return ("\n=== DIVERSITY (personal to you) ===\n" + " ".join(parts) + "\n") if parts else ""
+
+
+def record_usage(region: str, operators: list, fields: list) -> None:
+    """Credit this batch so the diversity engine keeps pushing the user outward. Called at
+    generation time as a proxy for 'explored'; simulation results will later refine it."""
+    now = time.time()
+    with SessionLocal() as db:
+        for kind, keys in (("operator", operators), ("field", fields)):
+            for k in keys:
+                row = db.scalar(select(M.Usage).where(
+                    M.Usage.kind == kind, M.Usage.key == k, M.Usage.region == region))
+                if row:
+                    row.count += 1
+                    row.last_at = now
+                else:
+                    db.add(M.Usage(kind=kind, key=k, region=region, count=1, last_at=now))
+        db.commit()
+
+
+# ── prompts ──────────────────────────────────────────────────────────────────────────
+
+def _field_summary(fields: list, categories: dict, max_fields: int = 60) -> str:
+    lines = []
+    for f in fields[:max_fields]:
+        t = str(f.get("type", "MATRIX")).upper()
+        desc = str(f.get("description", ""))[:70]
+        cat = categories.get(f["id"], "")
+        tag = f"[{'VECTOR' if t == 'VECTOR' else 'MATRIX'}{('|' + cat) if cat else ''}]"
+        lines.append(f"  {tag} {f['id']}: {desc}")
+    return "\n".join(lines) or "(no fields)"
+
+
+_SINGLE_RULES = (
+    "- EXACTLY ONE raw datafield per expression (mandatory). Operators needing 2+ inputs must\n"
+    "  reuse the SAME field with a DIFFERENT transformation, never two different fields.\n"
+    "- Extract signal from that one field in as MANY structural ways as possible across the\n"
+    "  batch: arithmetic (differences, ratios, spreads of its own transforms), time-series\n"
+    "  (momentum, reversal, decay, volatility, seasonality), cross-sectional (rank, zscore,\n"
+    "  scale, winsorize, normalize), group-relative (industry/sector neutralise & compare),\n"
+    "  and logical/conditional (regime gates, if_else, sign, clamp). Do NOT repeat one shape.\n"
+)
+_MULTI_RULES = (
+    "- You MAY combine two or more datafields, but STRICTLY from AT MOST TWO data categories\n"
+    "  (each field's category is shown in its tag as [TYPE|category]). NEVER mix three or more\n"
+    "  categories — such expressions are rejected. Combining more than two categories overfits.\n"
+    "- Combine them meaningfully: correlation, ratio, spread, conditioning — e.g.\n"
+    "  ts_corr(a, b, 60), subtract(rank(a), rank(b)).\n"
+)
+_COMMON_RULES = (
+    "- Use each operator STRICTLY per its signature; windows/lookbacks and groups are POSITIONAL\n"
+    "  bare values: ts_rank(x, 20), group_zscore(x, industry). A group is one of industry,\n"
+    "  subindustry, sector, market, exchange, currency — NEVER a number.\n"
+    "- VECTOR fields are reduced automatically; do NOT write any vec_* operator, and NEVER use\n"
+    "  the bucket() operator.\n"
+    "- DIVERSIFY: every expression must use a DIFFERENT core operator/structure and express a\n"
+    "  DIFFERENT economic idea. Spread across ALL the datafields provided — use as many\n"
+    "  different fields as there are expressions; if several datasets are present, each must\n"
+    "  contribute.\n"
+)
+
+
+def build_prompt(*, mode, prompt, region, delay, instrument, universe, dataset_names,
+                 fields, categories, max_operators, n, region_note) -> str:
+    ops = engine.operators_df()
+    ops = ops[ops["scope"] == "REGULAR"] if ("scope" in ops.columns and (ops["scope"] == "REGULAR").any()) else ops
+    op_summary = wqb_llm._build_operator_summary(ops)
+    op_names = [str(x) for x in (ops["name"].tolist() if "name" in ops.columns else [])]
+    head = (f"Generate EXACTLY {n} distinct WorldQuant FastExpr alpha expressions.\n"
+            f"Market: region {region}, universe {universe}, delay {delay}, {instrument}. "
+            f"Datasets: {', '.join(dataset_names) or 'unspecified'}.\n")
+    if str(delay) == "0":
+        head += ("This is DELAY 0 — favour ideas with a strong risk-adjusted return (Sharpe), "
+                 "since delay-0 alphas are judged primarily on Sharpe.\n")
+    if region_note:
+        head += region_note + "\n"
+    task = (prompt + "\n\n") if prompt else ""
+    rules = ("=== RULES (invalid expressions are discarded) ===\n"
+             + f"- Output EXACTLY {n} expressions.\n"
+             + f"- Use AT MOST {_clamp_ops(max_operators)} operators per expression.\n"
+             + (_SINGLE_RULES if mode == "single" else _MULTI_RULES)
+             + _COMMON_RULES
+             + "Return ONLY a JSON array of expression strings.")
+    div = _diversity_hint(region, op_names)
+    return (f"{head}{task}=== AVAILABLE OPERATORS ===\n{op_summary}\n\n"
+            f"=== DATAFIELDS (type|category tagged) ===\n{_field_summary(fields, categories)}\n\n{rules}{div}")
+
+
+# ── run ──────────────────────────────────────────────────────────────────────────────
+
+def run_generation(*, mode, prompt, region, delay, instrument, universe, dataset_names,
+                   fields, categories, max_operators, n, repair_rounds, region_note, progress) -> dict:
+    chain = L.default_chain(keymgr.get_preferred())
+    if not chain:
+        raise RuntimeError("No LLM providers set up. Add an API key in Settings.")
+    progress(message=f"generating with {', '.join(p.name for p in chain)}…")
+    val = _validator(fields, max_operators, multi_field=(mode == "multi"))
+    full = build_prompt(mode=mode, prompt=prompt, region=region, delay=delay, instrument=instrument,
+                        universe=universe, dataset_names=dataset_names, fields=fields,
+                        categories=categories, max_operators=max_operators, n=n, region_note=region_note)
+    multi = L.MultiLLM(chain)
+    out = L.generate_valid(multi, val, full, repair_rounds=repair_rounds)
+
+    valid = out.get("valid", [])
+    rejected = list(out.get("rejected", []))
+    field_ids = {f["id"] for f in fields}
+
+    # Hard ≤2-category guard for multi-field (belt-and-braces beyond the prompt).
+    kept = []
+    if mode == "multi" and categories:
+        for e in valid:
+            cats = {categories.get(fid) for fid in _fields_in(e, field_ids) if categories.get(fid)}
+            if len(cats) > 2:
+                rejected.append((e, [type("I", (), {"code": "MULTI_CATEGORY"})()]))
+            else:
+                kept.append(e)
+        valid = kept
+
+    # Diversity credit + report.
+    all_ops, all_fields = [], []
+    for e in valid:
+        all_ops += _operators_in(e)
+        all_fields += _fields_in(e, field_ids)
+    if valid:
+        try:
+            record_usage(region, list(set(all_ops)), list(set(all_fields)))
+        except Exception:
+            pass
+
+    progress(message=f"{len(valid)} valid via {out.get('provider')}")
+    return {
+        "valid": valid,
+        "rejected": [{"expr": e, "issues": [getattr(i, "code", str(i)) for i in iss]} for e, iss in rejected],
+        "provider": out.get("provider"), "model": out.get("model"),
+        "report": {"total": len(valid) + len(rejected), "valid": len(valid), "rejected": len(rejected)},
+        "operators_used": sorted(set(all_ops)),
+        "fields_used": sorted(set(all_fields)),
+    }
+
+
+def validate_expressions(exprs: list, fields: list, max_operators: int, multi_field: bool) -> dict:
+    val = _validator(fields, max_operators, multi_field)
+    results = [{"expr": e, "ok": (r := val.validate(e)).ok,
+                "issues": [{"code": i.code, "message": i.message} for i in r.issues]} for e in exprs]
+    return {"results": results, "report": val.report(exprs)}
+
+
+def operators_list() -> list:
+    reg = _registry("REGULAR")
+    return [{"name": n, "min": s.min_args, "max": s.max_args, "params": s.param_names}
+            for n, s in sorted(reg._sigs.items())]
+
+
+# ── prompt library ───────────────────────────────────────────────────────────────────
+
+def list_prompts(scope: str = "") -> list:
+    with SessionLocal() as db:
+        q = select(M.Prompt).order_by(M.Prompt.created_at.desc())
+        if scope:
+            q = q.where(M.Prompt.scope == scope)
+        rows = db.scalars(q.limit(100)).all()
+        import json
+        return [{"id": r.id, "name": r.name, "scope": r.scope, "category": r.category,
+                 "region": r.region, "body": r.body, "created_at": r.created_at,
+                 "datasets": json.loads(r.datasets_json or "[]")} for r in rows]
+
+
+def delete_prompt(pid: int) -> None:
+    with SessionLocal() as db:
+        row = db.get(M.Prompt, pid)
+        if row:
+            db.delete(row)
+            db.commit()

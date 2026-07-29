@@ -25,11 +25,11 @@ NAV = [
         {"id": "knowledge", "path": "/knowledge", "label": "Knowledge Graph", "icon": "share", "ready": True},
         {"id": "research", "path": "/research", "label": "Research Lab", "icon": "flask", "ready": True},
         {"id": "strategies", "path": "/strategies", "label": "Strategy Atlas", "icon": "compass", "ready": False},
-        {"id": "prompts", "path": "/prompts", "label": "Prompt Library", "icon": "bookmark", "ready": False},
+        {"id": "prompts", "path": "/prompts", "label": "Prompt Library", "icon": "bookmark", "ready": True},
     ]},
     {"group": "Build", "items": [
         {"id": "templates", "path": "/templates", "label": "Template Studio", "icon": "layout", "ready": False},
-        {"id": "generate", "path": "/generate", "label": "Generation", "icon": "sparkles", "ready": False},
+        {"id": "generate", "path": "/generate", "label": "Generation", "icon": "sparkles", "ready": True},
     ]},
     {"group": "Run", "items": [
         {"id": "simulate", "path": "/simulate", "label": "Simulation", "icon": "play", "ready": False},

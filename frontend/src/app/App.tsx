@@ -6,6 +6,8 @@ import { CommandCenter } from "../features/command/CommandCenter";
 import { DataExplorer } from "../features/data/DataExplorer";
 import { KnowledgeGraph } from "../features/knowledge/KnowledgeGraph";
 import { ResearchLab } from "../features/research/ResearchLab";
+import { Generation } from "../features/generate/Generation";
+import { PromptLibrary } from "../features/prompts/PromptLibrary";
 import { Placeholder } from "../features/common/Placeholder";
 import { useAutoScale } from "../lib/useAutoScale";
 import { ResearchProvider } from "../lib/store";
@@ -19,6 +21,8 @@ const SCREENS: Record<string, ComponentType> = {
   "/data": DataExplorer,
   "/knowledge": KnowledgeGraph,
   "/research": ResearchLab,
+  "/generate": Generation,
+  "/prompts": PromptLibrary,
 };
 
 export function App() {
