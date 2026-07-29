@@ -32,7 +32,7 @@ NAV = [
         {"id": "generate", "path": "/generate", "label": "Generation", "icon": "sparkles", "ready": True},
     ]},
     {"group": "Run", "items": [
-        {"id": "simulate", "path": "/simulate", "label": "Simulation", "icon": "play", "ready": False},
+        {"id": "simulate", "path": "/simulate", "label": "Simulation", "icon": "play", "ready": True},
         {"id": "super", "path": "/super", "label": "SuperAlpha", "icon": "star", "ready": False},
     ]},
     {"group": "Analyse", "items": [

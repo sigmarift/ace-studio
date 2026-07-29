@@ -7,6 +7,7 @@ import { DataExplorer } from "../features/data/DataExplorer";
 import { KnowledgeGraph } from "../features/knowledge/KnowledgeGraph";
 import { ResearchLab } from "../features/research/ResearchLab";
 import { Generation } from "../features/generate/Generation";
+import { Simulation } from "../features/simulate/Simulation";
 import { PromptLibrary } from "../features/prompts/PromptLibrary";
 import { Placeholder } from "../features/common/Placeholder";
 import { useAutoScale } from "../lib/useAutoScale";
@@ -22,6 +23,7 @@ const SCREENS: Record<string, ComponentType> = {
   "/knowledge": KnowledgeGraph,
   "/research": ResearchLab,
   "/generate": Generation,
+  "/simulate": Simulation,
   "/prompts": PromptLibrary,
 };
 

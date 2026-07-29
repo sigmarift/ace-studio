@@ -1,0 +1,262 @@
+"""Simulation engine + the success gate.
+
+Simulates generated alphas (regular FastExpr) across the chosen universes and
+neutralizations, then judges each against ONE explicit gate. An alpha is a verified
+success only if EVERY metric passes (magnitudes, so a negative alpha passes in absolute
+value):
+
+  |Sharpe| >= threshold   (delay 0: 2.69, else 1.58)
+  |Fitness| >= threshold  (delay 0: 1.5,  else 1.0)
+  |Turnover| < 0.70
+  in-sample tests: no FAIL
+  self / prod / powerpool correlation < 0.70   (only when the submission check is run)
+
+Winners (|fitness| over a user threshold) and every kept alpha are tagged with the user's
+OWN chosen tags — nothing hardcoded. Passing/strong alphas also credit the diversity
+engine's usage table by |fitness|, so what actually WORKED steers future generation.
+
+Reuses the studio engine (ace_lib) via the brain adapter.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import re
+import time
+from functools import partial
+from multiprocessing.pool import ThreadPool
+
+from app.brain import engine
+import ace_lib as ace  # noqa: E402
+
+from app.db.base import SessionLocal
+from app.db import models as M
+from app.generation.service import _operators_in, _fields_in  # reuse AST walkers
+from sqlalchemy import select, desc, func
+
+
+def gate_thresholds(delay: int) -> dict:
+    """Delay-0 alphas are judged far more strictly on Sharpe (and Fitness)."""
+    if int(delay) == 0:
+        return {"sharpe": 2.69, "fitness": 1.5}
+    return {"sharpe": 1.58, "fitness": 1.0}
+
+
+def _num(v):
+    try:
+        f = float(v)
+        return None if (math.isnan(f) or math.isinf(f)) else f
+    except (TypeError, ValueError):
+        return None
+
+
+def _norm_turnover(t):
+    if t is None:
+        return None
+    t = abs(t)
+    return t / 100.0 if t > 1.5 else t   # BRAIN may give 0.42 or 42
+
+
+def _corr_from_submission(df, *needles) -> float | None:
+    """Pull a correlation value out of the submission-check DataFrame by fuzzy name match."""
+    if df is None or getattr(df, "empty", True) or "name" not in df.columns:
+        return None
+    for _, row in df.iterrows():
+        nm = str(row.get("name", "")).lower()
+        if all(n in nm for n in needles):
+            return _num(row.get("value"))
+    return None
+
+
+def _credit_usage(region: str, operators: list, fields: list, fitness: float) -> None:
+    now = time.time()
+    with SessionLocal() as db:
+        for kind, keys in (("operator", operators), ("field", fields)):
+            for k in keys:
+                row = db.scalar(select(M.Usage).where(
+                    M.Usage.kind == kind, M.Usage.key == k, M.Usage.region == region))
+                if row:
+                    row.count += 1
+                    row.sum_abs_fitness += abs(fitness or 0)
+                    row.last_at = now
+                else:
+                    db.add(M.Usage(kind=kind, key=k, region=region, count=1,
+                                   sum_abs_fitness=abs(fitness or 0), last_at=now))
+        db.commit()
+
+
+def run_simulation(*, expressions, region, delay, universes, neutralizations, decay, truncation,
+                   test_period, pasteurization, unit_handling, nan_handling, max_trade, visualization,
+                   concurrency, limit_of_multi, max_turnover, min_sharpe, min_fitness, max_corr,
+                   tag, winner_tag, winner_color, tag_winners_above,
+                   check_submission, get_pnl, get_stats, progress, should_cancel) -> dict:
+    import multiprocessing
+    s = engine.require_session()
+    exprs = [e.strip() for e in expressions if e.strip()]
+    if not exprs:
+        raise RuntimeError("No expressions to simulate.")
+
+    alpha_list = [
+        ace.generate_alpha(expr, alpha_type="REGULAR", region=region, universe=u, delay=delay,
+                           decay=decay, neutralization=n, truncation=truncation,
+                           pasteurization=pasteurization, test_period=test_period,
+                           unit_handling=unit_handling, nan_handling=nan_handling,
+                           max_trade=max_trade, visualization=visualization)
+        for expr in exprs for u in universes for n in neutralizations
+    ]
+    conc = max(1, min(8, concurrency))
+    multi = max(2, min(10, limit_of_multi))
+    batches = [alpha_list[i:i + multi] for i in range(0, len(alpha_list), multi)]
+    progress(total=len(alpha_list), message=f"{len(alpha_list)} configs · {len(batches)} batches ×{multi} · conc {conc}",
+             log=f"{len(exprs)} expr × {len(universes)} universe × {len(neutralizations)} neut = {len(alpha_list)} configs")
+
+    flat, done, cancelled, errors = [], 0, False, []
+    with ThreadPool(conc) as pool:
+        it = pool.imap_unordered(partial(ace.simulate_multi_alpha, s), batches)
+        while True:
+            if should_cancel():
+                cancelled = True
+                pool.terminate()
+                progress(log="STOP requested")
+                break
+            try:
+                res = it.next(timeout=1)
+            except StopIteration:
+                break
+            except multiprocessing.TimeoutError:
+                continue
+            except Exception as e:  # noqa: BLE001
+                msg = str(e).strip().splitlines()[0][:180] if str(e).strip() else type(e).__name__
+                if msg not in errors:
+                    errors.append(msg)
+                progress(log=f"BATCH ERROR: {msg}")
+                continue
+            flat.extend(res)
+            done += len(res)
+            progress(done=done, log=f"+{len(res)} simulated ({done}/{len(alpha_list)})")
+
+    ok = [x for x in flat if x.get("alpha_id")]
+    if not ok:
+        return {"configs": len(alpha_list), "simulated": 0, "passed": 0, "cancelled": cancelled,
+                "errors": errors[:20], "results": []}
+
+    sim_cfg = {"get_pnl": get_pnl, "get_stats": get_stats, "check_submission": check_submission,
+               "check_self_corr": check_submission, "check_prod_corr": check_submission}
+    progress(message=f"fetching stats for {len(ok)} alpha(s)…", log=f"fetching stats ({len(ok)})")
+
+    def fetch(x):
+        try:
+            return ace.get_specified_alpha_stats(s, x["alpha_id"], x["simulate_data"], **sim_cfg)
+        except Exception:
+            return {"alpha_id": x.get("alpha_id"), "simulate_data": x.get("simulate_data"),
+                    "is_stats": None, "is_tests": None}
+
+    stats_list = []
+    with ThreadPool(3) as pool:
+        for r in pool.imap(fetch, ok):
+            stats_list.append(r)
+    result = ace._delete_duplicates_from_result(stats_list)
+
+    thr_sharpe, thr_fit = min_sharpe, min_fitness
+    rows, passed, tagged = [], 0, 0
+    for r in result:
+        aid = r.get("alpha_id")
+        cfg = r.get("simulate_data", {}) or {}
+        settings = cfg.get("settings", {}) if isinstance(cfg.get("settings"), dict) else {}
+        expr = cfg.get("regular") or ""
+        st = r.get("is_stats")
+        sharpe = fitness = turnover = returns = None
+        if hasattr(st, "empty") and not st.empty:
+            d = st.iloc[0].to_dict()
+            sharpe, fitness, turnover, returns = _num(d.get("sharpe")), _num(d.get("fitness")), _num(d.get("turnover")), _num(d.get("returns"))
+        tests = r.get("is_tests")
+        tests_failed = int((tests["result"] == "FAIL").sum()) if (hasattr(tests, "empty") and not tests.empty and "result" in tests.columns) else 0
+
+        sub = r.get("check_submission") if check_submission else None
+        self_c = _corr_from_submission(sub, "self") if check_submission else None
+        prod_c = _corr_from_submission(sub, "prod") if check_submission else None
+        pool_c = _corr_from_submission(sub, "pool") or _corr_from_submission(sub, "power") if check_submission else None
+        sub_fail = bool(hasattr(sub, "empty") and not sub.empty and "result" in sub.columns and (sub["result"] == "FAIL").any())
+
+        turn = _norm_turnover(turnover)
+        reasons = []
+        if sharpe is None or abs(sharpe) < thr_sharpe:
+            reasons.append(f"|Sharpe| {abs(sharpe):.2f}<{thr_sharpe}" if sharpe is not None else "no Sharpe")
+        if fitness is None or abs(fitness) < thr_fit:
+            reasons.append(f"|Fitness| {abs(fitness):.2f}<{thr_fit}" if fitness is not None else "no Fitness")
+        if turn is not None and turn >= max_turnover:
+            reasons.append(f"turnover {turn:.0%}≥{max_turnover:.0%}")
+        if tests_failed:
+            reasons.append(f"{tests_failed} IS test fail")
+        if check_submission:
+            if sub_fail:
+                reasons.append("submission check FAIL")
+            for label, val in (("self", self_c), ("prod", prod_c), ("powerpool", pool_c)):
+                if val is not None and abs(val) >= max_corr:
+                    reasons.append(f"{label}-corr {abs(val):.2f}≥{max_corr}")
+        ok_gate = not reasons
+
+        n_ops = len(_operators_in(expr))
+
+        # tag FIRST (winner tag if strong & passing, else the plain tag — both user-chosen),
+        # so the applied tag is recorded on the stored row.
+        tag_used = ""
+        if aid:
+            try:
+                if ok_gate and fitness is not None and abs(fitness) >= tag_winners_above and winner_tag:
+                    ace.set_alpha_properties(s, aid, color=winner_color or "GREEN", tags=[winner_tag])
+                    tag_used = winner_tag; tagged += 1
+                elif tag:
+                    ace.set_alpha_properties(s, aid, tags=[tag])
+                    tag_used = tag
+            except Exception:
+                pass
+
+        with SessionLocal() as db:
+            db.add(M.SimResult(alpha_id=aid or "", expression=expr, region=region, delay=delay,
+                               universe=settings.get("universe", ""), neutralization=settings.get("neutralization", ""),
+                               sharpe=sharpe, fitness=fitness, turnover=turn, returns=returns,
+                               self_corr=self_c, prod_corr=prod_c, powerpool_corr=pool_c,
+                               tests_failed=tests_failed, passed_gate=ok_gate,
+                               gate_reasons=json.dumps(reasons), n_ops=n_ops, tagged=tag_used))
+            db.commit()
+
+        if fitness is not None and abs(fitness) > 0:
+            try:
+                # Credit the operators this alpha used, weighted by |fitness|, so the
+                # diversity engine learns what actually WORKED (not just what was tried).
+                _credit_usage(region, list(set(_operators_in(expr))), [], fitness)
+            except Exception:
+                pass
+
+        if ok_gate:
+            passed += 1
+        rows.append({"alpha_id": aid, "expr": expr, "universe": settings.get("universe"),
+                     "neutralization": settings.get("neutralization"), "sharpe": sharpe,
+                     "fitness": fitness, "turnover": turn, "self_corr": self_c, "prod_corr": prod_c,
+                     "powerpool_corr": pool_c, "tests_failed": tests_failed, "passed": ok_gate,
+                     "reasons": reasons, "tag": tag_used})
+
+    rows.sort(key=lambda x: (-(x["passed"]), -(abs(x["fitness"]) if x["fitness"] is not None else 0)))
+    progress(log=f"done: {len(rows)} simulated · {passed} passed the gate · {tagged} tagged")
+    return {"configs": len(alpha_list), "simulated": len(rows), "passed": passed, "tagged": tagged,
+            "cancelled": cancelled, "errors": errors[:20], "thresholds": {"sharpe": thr_sharpe, "fitness": thr_fit},
+            "results": rows}
+
+
+# ── stored results + success rate ────────────────────────────────────────────────────
+
+def list_results(limit: int = 200) -> dict:
+    with SessionLocal() as db:
+        rows = db.scalars(select(M.SimResult).order_by(desc(M.SimResult.created_at)).limit(limit)).all()
+        out = [{"alpha_id": r.alpha_id, "expr": r.expression, "region": r.region, "delay": r.delay,
+                "universe": r.universe, "neutralization": r.neutralization, "sharpe": r.sharpe,
+                "fitness": r.fitness, "turnover": r.turnover, "self_corr": r.self_corr,
+                "prod_corr": r.prod_corr, "powerpool_corr": r.powerpool_corr,
+                "tests_failed": r.tests_failed, "passed": r.passed_gate,
+                "reasons": json.loads(r.gate_reasons or "[]"), "tag": r.tagged} for r in rows]
+        n_all = db.scalar(select(func.count()).select_from(M.SimResult)) or 0
+        n_pass = db.scalar(select(func.count()).select_from(M.SimResult).where(M.SimResult.passed_gate.is_(True))) or 0
+    return {"results": out, "total": n_all, "passed": n_pass,
+            "success_rate": round(n_pass / n_all, 3) if n_all else 0.0}

@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { api } from "../../lib/api";
 import { useResearch } from "../../lib/store";
 import { useToast } from "../../lib/toast";
@@ -7,6 +8,7 @@ import { useToast } from "../../lib/toast";
 // validated/repaired server-side, and steered by the personal diversity engine.
 export function Generation() {
   const R = useResearch();
+  const nav = useNavigate();
   const { toast, toastErr } = useToast();
   const [mode, setMode] = useState<"single" | "multi">("single");
   const [prompt, setPrompt] = useState("");
@@ -87,8 +89,10 @@ export function Generation() {
       <div className="panel" style={{ padding: 14 }}>
         <div className="dx-head"><b>Expressions</b>
           {valid.length ? <span className="mut">{valid.length} valid · {rejected.length} rejected</span> : null}
-          {valid.length ? <button className="btn ghost sm" style={{ marginLeft: "auto" }}
-            onClick={() => { navigator.clipboard?.writeText(valid.join("\n")); toast("Copied — paste into Simulation (coming soon)."); }}>Copy all</button> : null}
+          {valid.length ? <button className="btn sm" style={{ marginLeft: "auto" }}
+            onClick={() => { R.setPending(valid); nav("/simulate"); }}>Send {valid.length} to Simulate →</button> : null}
+          {valid.length ? <button className="btn ghost sm"
+            onClick={() => { navigator.clipboard?.writeText(valid.join("\n")); toast("Copied."); }}>Copy</button> : null}
         </div>
         <div className="panel-scroll">
           {!valid.length && !rejected.length ? <div className="empty">Pick fields, choose a mode, and Generate. Single-field extracts signal from one field every way; multi-field combines up to two categories.</div> :

@@ -1,0 +1,96 @@
+"""Simulate module — run alphas across universes/neutralizations, judge them against the
+success gate, tag with the user's own tags, and store results. The gate thresholds default
+by delay (delay 0 is strict on Sharpe/Fitness) but the caller may override."""
+
+from __future__ import annotations
+
+from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel
+
+from app.core.jobs import jobs
+from app.simulation import service
+
+PREFIX = "/api/simulate"
+router = APIRouter()
+
+
+@router.get("/gate")
+def gate(delay: int = 1):
+    """The default gate thresholds for a delay — the UI shows these and lets the user edit."""
+    t = service.gate_thresholds(delay)
+    return {"delay": delay, "sharpe": t["sharpe"], "fitness": t["fitness"],
+            "max_turnover": 0.70, "max_corr": 0.70}
+
+
+class SimReq(BaseModel):
+    expressions: list[str]
+    region: str = "USA"
+    delay: int = 1
+    universes: list[str] = ["TOP3000"]
+    neutralizations: list[str] = ["INDUSTRY"]
+    decay: int = 4
+    truncation: float = 0.08
+    test_period: str = "P0Y"
+    pasteurization: str = "ON"
+    unit_handling: str = "VERIFY"
+    nan_handling: str = "OFF"
+    max_trade: str = "OFF"
+    visualization: bool = False
+    concurrency: int = 3
+    limit_of_multi: int = 10
+    max_turnover: float = 0.70
+    max_corr: float = 0.70
+    # thresholds — default by delay when not supplied
+    min_sharpe: float | None = None
+    min_fitness: float | None = None
+    # user-chosen tags (nothing hardcoded)
+    tag: str = ""
+    winner_tag: str = ""
+    winner_color: str = "GREEN"
+    tag_winners_above: float = 1.0
+    # optional deeper checks (correlations live in the submission check)
+    check_submission: bool = False
+    get_pnl: bool = False
+    get_stats: bool = False
+
+
+@router.post("/run")
+def run(req: SimReq):
+    if not req.expressions:
+        raise HTTPException(400, "No expressions to simulate.")
+    t = service.gate_thresholds(req.delay)
+    min_sharpe = req.min_sharpe if req.min_sharpe is not None else t["sharpe"]
+    min_fitness = req.min_fitness if req.min_fitness is not None else t["fitness"]
+
+    def task(progress, should_cancel):
+        return service.run_simulation(
+            expressions=req.expressions, region=req.region, delay=req.delay,
+            universes=req.universes or ["TOP3000"], neutralizations=req.neutralizations or ["INDUSTRY"],
+            decay=req.decay, truncation=req.truncation, test_period=req.test_period,
+            pasteurization=req.pasteurization, unit_handling=req.unit_handling, nan_handling=req.nan_handling,
+            max_trade=req.max_trade, visualization=req.visualization, concurrency=req.concurrency,
+            limit_of_multi=req.limit_of_multi, max_turnover=req.max_turnover, min_sharpe=min_sharpe,
+            min_fitness=min_fitness, max_corr=req.max_corr, tag=req.tag, winner_tag=req.winner_tag,
+            winner_color=req.winner_color, tag_winners_above=req.tag_winners_above,
+            check_submission=req.check_submission, get_pnl=req.get_pnl, get_stats=req.get_stats,
+            progress=progress, should_cancel=should_cancel)
+
+    return {"job_id": jobs.submit("simulate", task)}
+
+
+@router.get("/jobs/{jid}")
+def job(jid: str):
+    j = jobs.get(jid)
+    if not j:
+        raise HTTPException(404, "no such job")
+    return j
+
+
+@router.post("/jobs/{jid}/cancel")
+def cancel(jid: str):
+    return {"cancelled": jobs.cancel(jid)}
+
+
+@router.get("/results")
+def results(limit: int = 200):
+    return service.list_results(limit)

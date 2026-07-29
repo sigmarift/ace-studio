@@ -13,4 +13,5 @@ ENABLED = [
     "knowledge",
     "research",
     "generate",
+    "simulate",
 ]

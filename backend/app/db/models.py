@@ -93,6 +93,34 @@ class ResearchSession(Base):
     templates_json: Mapped[str] = mapped_column(Text, default="[]")
 
 
+class SimResult(Base):
+    """A simulated alpha and its verdict against the success gate. `passed_gate` and
+    `gate_reasons` capture exactly which metrics passed/failed, so the success-rate engine
+    and the donation trigger can reason over real, per-metric outcomes."""
+    __tablename__ = "sim_results"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    created_at: Mapped[float] = mapped_column(Float, default=_now, index=True)
+    alpha_id: Mapped[str] = mapped_column(String, default="", index=True)
+    expression: Mapped[str] = mapped_column(Text, default="")
+    region: Mapped[str] = mapped_column(String, default="", index=True)
+    delay: Mapped[int] = mapped_column(Integer, default=1)
+    universe: Mapped[str] = mapped_column(String, default="")
+    neutralization: Mapped[str] = mapped_column(String, default="")
+    sharpe: Mapped[float] = mapped_column(Float, nullable=True)
+    fitness: Mapped[float] = mapped_column(Float, nullable=True)
+    turnover: Mapped[float] = mapped_column(Float, nullable=True)
+    returns: Mapped[float] = mapped_column(Float, nullable=True)
+    self_corr: Mapped[float] = mapped_column(Float, nullable=True)
+    prod_corr: Mapped[float] = mapped_column(Float, nullable=True)
+    powerpool_corr: Mapped[float] = mapped_column(Float, nullable=True)
+    tests_failed: Mapped[int] = mapped_column(Integer, default=0)
+    passed_gate: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
+    gate_reasons: Mapped[str] = mapped_column(Text, default="[]")
+    n_ops: Mapped[int] = mapped_column(Integer, default=0)
+    tagged: Mapped[str] = mapped_column(String, default="")
+
+
 class Prompt(Base):
     __tablename__ = "prompts"
 

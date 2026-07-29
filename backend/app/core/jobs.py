@@ -23,15 +23,20 @@ class JobManager:
         jid = uuid.uuid4().hex[:12]
         ev = threading.Event()
         job = {"id": jid, "kind": kind, "status": "running", "message": "",
+               "total": 0, "done": 0,
                "result": None, "error": None, "trace": None, "created": time.time(), "log": []}
         with self._lock:
             self._jobs[jid] = job
             self._cancels[jid] = ev
 
-        def progress(message=None, log=None):
+        def progress(message=None, log=None, total=None, done=None):
             with self._lock:
                 if message is not None:
                     job["message"] = message
+                if total is not None:
+                    job["total"] = total
+                if done is not None:
+                    job["done"] = done
                 if log is not None:
                     job["log"].append({"t": time.time(), "msg": str(log)[:500]})
                     if len(job["log"]) > 200:

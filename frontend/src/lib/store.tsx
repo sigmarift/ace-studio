@@ -25,6 +25,7 @@ interface Research {
   fields: Field[]; setFields: (f: Field[]) => void;
   selDatasets: string[]; setSelDatasets: (v: string[]) => void;
   selFields: string[]; setSelFields: (v: string[]) => void;
+  pending: string[]; setPending: (v: string[]) => void;   // expressions handed off to Simulation
   // derived option helpers
   regions: (inst: string) => string[];
   delays: (inst: string, region: string) => number[];
@@ -50,6 +51,7 @@ export function ResearchProvider({ children }: { children: ReactNode }) {
   const [fields, setFields] = useState<Field[]>(saved.fields || []);
   const [selDatasets, setSelDatasets] = useState<string[]>(saved.selDatasets || []);
   const [selFields, setSelFields] = useState<string[]>(saved.selFields || []);
+  const [pending, setPending] = useState<string[]>(saved.pending || []);
 
   useEffect(() => {
     api.get<{ records: OptRecord[] }>("/data/options").then((d) => setOptions(d.records || []));
@@ -57,17 +59,17 @@ export function ResearchProvider({ children }: { children: ReactNode }) {
 
   // persist (skip the big datasets/fields arrays if they blow the quota)
   useEffect(() => {
-    const snap = { ctx, selDatasets, selFields, datasets, fields };
+    const snap = { ctx, selDatasets, selFields, datasets, fields, pending };
     try { localStorage.setItem(KEY, JSON.stringify(snap)); }
-    catch { try { localStorage.setItem(KEY, JSON.stringify({ ctx, selDatasets, selFields })); } catch {} }
-  }, [ctx, selDatasets, selFields, datasets, fields]);
+    catch { try { localStorage.setItem(KEY, JSON.stringify({ ctx, selDatasets, selFields, pending })); } catch {} }
+  }, [ctx, selDatasets, selFields, datasets, fields, pending]);
 
   const setCtx = (patch: Partial<Ctx>) => setCtxState((c) => ({ ...c, ...patch }));
 
   const uniq = <T,>(a: T[]) => [...new Set(a)];
   const value = useMemo<Research>(() => ({
     ctx, setCtx, options, datasets, setDatasets, fields, setFields,
-    selDatasets, setSelDatasets, selFields, setSelFields,
+    selDatasets, setSelDatasets, selFields, setSelFields, pending, setPending,
     instruments: () => uniq(options.map((r) => r.instrument)),
     regions: (inst) => uniq(options.filter((r) => !inst || r.instrument === inst).map((r) => r.region)),
     delays: (inst, region) =>
@@ -77,7 +79,7 @@ export function ResearchProvider({ children }: { children: ReactNode }) {
       if (!rr.length) rr = options.filter((r) => r.instrument === inst && r.region === region);
       return uniq(rr.flatMap((r) => r.universes));
     },
-  }), [ctx, options, datasets, fields, selDatasets, selFields]);
+  }), [ctx, options, datasets, fields, selDatasets, selFields, pending]);
 
   return <ResearchCtx.Provider value={value}>{children}</ResearchCtx.Provider>;
 }
