@@ -31,42 +31,75 @@ def providers() -> dict:
             "used": [p.name for p in L.default_chain(preferred)]}
 
 
-def _field_summary(fields: list, max_fields: int = 40) -> str:
+def _field_summary(fields: list, categories: dict | None = None, max_fields: int = 40) -> str:
+    categories = categories or {}
     lines = []
     for f in fields[:max_fields]:
         t = str(f.get("type", "MATRIX")).upper()
         desc = str(f.get("description", ""))[:70]
-        tag = "VECTOR" if t == "VECTOR" else "MATRIX"
+        cat = categories.get(f.get("id"), "")
+        tag = ("VECTOR" if t == "VECTOR" else "MATRIX") + (("|" + cat) if cat else "")
         lines.append(f"  [{tag}] {f.get('id')}: {desc}")
     return "\n".join(lines) or "(no fields provided)"
 
 
-def _prompt(category, region, delay, instrument, dataset_names, fields, goal, paper_text, n) -> str:
+_MODE_RULES = {
+    "single": (
+        "FIELD USE — SINGLE FIELD (default): each candidate FastExpr uses EXACTLY ONE datafield. "
+        "Operators needing 2+ inputs reuse that SAME field under a DIFFERENT transformation — never a "
+        "second field."),
+    "multi_single_dataset": (
+        "FIELD USE — MULTI-FIELD, ONE DATASET: each candidate MAY combine two or more datafields, but ALL "
+        "from the SAME dataset. Combine them meaningfully (ratio, spread, ts_corr, conditioning)."),
+    "multi_two_categories": (
+        "FIELD USE — MULTI-FIELD, TWO CATEGORIES: each candidate MAY combine datafields from AT MOST TWO "
+        "categories (each field's category is in its [TYPE|category] tag). NEVER mix three or more "
+        "categories — that overfits and is rejected."),
+}
+
+
+def _prompt(category, region, delay, instrument, dataset_names, fields, categories, goal,
+            paper_text, paper_is_community, mode, max_operators, n) -> str:
     paper_block = ""
     if paper_text:
-        paper_block = ("\n=== RESEARCH PAPER EXCERPT (extract the economic mechanism; adapt it to the "
-                       "datafields below — do NOT invent fields it mentions but you were not given) ===\n"
+        which = ("This is a WorldQuant COMMUNITY paper — map its mechanism ONLY onto the specific datasets/"
+                 "fields the user selected for it. " if paper_is_community else
+                 "This is the user's own paper. ")
+        paper_block = ("\n=== RESEARCH PAPER EXCERPT ===\n" + which +
+                       "Extract the underlying economic mechanism and adapt it to the datafields below. "
+                       "Do NOT invent or reference any field the paper mentions but that is not in the list.\n"
                        + paper_text[:6000] + "\n")
     goal_line = f"User goal: {goal}\n" if goal else ""
+    mode_rule = _MODE_RULES.get(mode, _MODE_RULES["single"])
     return (
-        "You are a quantitative researcher designing alpha ideas for the WorldQuant BRAIN platform.\n"
+        "You are a senior quantitative researcher designing alpha ideas for the WorldQuant BRAIN platform. "
+        "Your hypotheses must be concrete, mechanism-first, and directly testable — not generic.\n"
         f"Market context: region {region}, delay {delay}, {instrument}. "
         f"Data category: {category or 'unspecified'}. Datasets: {', '.join(dataset_names) or 'unspecified'}.\n"
-        "Think about what actually drives THIS market and region (liquidity, microstructure, "
-        "settlement/delay conventions, how information diffuses) and how the fields below capture it.\n"
+        "Reason explicitly about what drives THIS market and region — liquidity and microstructure, who "
+        "trades and why, settlement/delay conventions, how and how fast information diffuses into prices — "
+        "and about which of the fields below actually captures that force, on what horizon, and why the "
+        "effect should persist rather than be arbitraged away.\n"
         + (f"NOTE: delay {delay} — for delay 0, favour ideas whose edge is a strong risk-adjusted return "
-           "(Sharpe), since delay-0 alphas are judged on Sharpe.\n" if str(delay) == "0" else "")
+           "(Sharpe), since delay-0 alphas are judged primarily on Sharpe.\n" if str(delay) == "0" else "")
         + goal_line + paper_block +
-        f"\nPropose {n} DISTINCT, testable hypotheses. Each must exploit a DIFFERENT economic mechanism and a "
-        "DIFFERENT operator family; extract signal from the fields in varied ways (arithmetic, time-series, "
-        "cross-sectional rank/zscore, group-relative, logical/conditional), not just one shape. Ground every "
-        "hypothesis in the specific fields provided and in this region's characteristics.\n"
-        "Do NOT use the bucket() operator or any vec_* operator in a candidate (VECTOR fields are reduced "
-        "automatically by the system).\n\n"
-        f"=== DATAFIELDS (type-tagged) ===\n{_field_summary(fields)}\n\n"
+        f"\nPropose {n} DISTINCT, testable hypotheses. Each must exploit a DIFFERENT economic mechanism AND a "
+        "DIFFERENT operator family; extract signal in varied ways (arithmetic, time-series momentum/reversal/"
+        "seasonality, cross-sectional rank/zscore/scale, group-relative neutralisation, logical/conditional "
+        "regime gates) — never repeat one shape. Ground every hypothesis in the SPECIFIC fields provided.\n"
+        "=== HARD RULES FOR THE CANDIDATE EXPRESSION ===\n"
+        f"- {mode_rule}\n"
+        "- Use ONLY the datafields listed below. NEVER invent, rename, or assume any other field.\n"
+        "- FIELD TYPE MATTERS: a [VECTOR] field MUST be wrapped in a vec_* operator (vec_avg, vec_sum, "
+        "vec_max, vec_min, vec_stddev, vec_norm, …) to reduce it to a scalar BEFORE any other operator uses "
+        "it — e.g. ts_zscore(vec_avg(field), 120), never ts_zscore(field, 120) for a VECTOR field. A "
+        "[MATRIX] field is used directly and must NOT be wrapped in vec_*.\n"
+        f"- Use AT MOST {max_operators} operators. Windows/groups are POSITIONAL bare values; a group is an "
+        "identifier (industry/subindustry/sector/market), never a number. NEVER use bucket().\n\n"
+        f"=== DATAFIELDS (type|category tagged) ===\n{_field_summary(fields, categories)}\n\n"
         f"Return ONLY a JSON array of {n} strings. Each string MUST use this exact delimited form:\n"
         f"  idea {DELIM} mechanism (why it predicts returns, region-aware) {DELIM} expected sign {DELIM} "
-        f"horizon in days {DELIM} one candidate FastExpr using ONE datafield\n"
+        f"horizon in days {DELIM} candidate FastExpr (following ALL rules above)\n"
     )
 
 
@@ -87,17 +120,47 @@ def _parse(items: list) -> tuple[list, list]:
     return hypotheses, expressions
 
 
-def run_research(*, category, region, delay, instrument, dataset_names, fields, goal,
-                 paper_text, n, progress) -> dict:
+def run_research(*, category, region, delay, instrument, dataset_names, fields, categories, goal,
+                 paper_text, paper_is_community, mode, max_operators, n, progress) -> dict:
     chain = L.default_chain(keymgr.get_preferred())
     if not chain:
         raise RuntimeError("No LLM providers set up. Add an API key in Settings "
                            "(Claude, Gemini, OpenAI, DeepSeek, Groq, or Hugging Face).")
     progress(message=f"researching with {', '.join(p.name for p in chain)}…")
-    meta = _prompt(category, region, delay, instrument, dataset_names, fields, goal, paper_text, n)
+    meta = _prompt(category, region, delay, instrument, dataset_names, fields, categories, goal,
+                   paper_text, paper_is_community, mode, max_operators, n)
     res = L.MultiLLM(chain).generate_list(meta, n=n)
-    hypotheses, expressions = _parse(res.expressions)
-    progress(message=f"got {len(hypotheses)} hypotheses via {res.provider}")
+    hypotheses, _ = _parse(res.expressions)
+
+    # Validate every candidate against the EXACT fields provided (types + vector wrapping) so a
+    # hypothesis can never carry an invented field or an unwrapped VECTOR into generation/simulation.
+    from app.generation import service as gen
+    multi = mode != "single"
+    val = gen._validator(fields, max_operators=max_operators, multi_field=multi)
+    field_ids = {f["id"] for f in fields}
+    two_cat = mode == "multi_two_categories" and bool(categories)
+
+    expressions = []
+    for h in hypotheses:
+        e = (h.get("expression") or "").strip()
+        if not e:
+            h["expression_valid"] = False
+            continue
+        r = val.validate(e)
+        ok = r.ok
+        issues = [i.code for i in r.issues]
+        if ok and two_cat:
+            used = {categories.get(fid) for fid in gen._fields_in(e, field_ids) if categories.get(fid)}
+            if len(used) > 2:
+                ok = False
+                issues.append("MULTI_CATEGORY")
+        h["expression_valid"] = ok
+        if not ok:
+            h["expression_issues"] = issues
+        else:
+            expressions.append(e)
+
+    progress(message=f"{len(expressions)} valid of {len(hypotheses)} hypotheses via {res.provider}")
     return {"hypotheses": hypotheses, "expressions": expressions,
             "provider": res.provider, "model": res.model}
 

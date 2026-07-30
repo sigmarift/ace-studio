@@ -49,7 +49,10 @@ def _clamp_ops(n) -> int:
 
 def _validator(fields: list, max_operators: int, multi_field: bool) -> V.Validator:
     ftypes = {f["id"]: str(f.get("type", "MATRIX")).upper() for f in fields}
-    known = None if multi_field else {f["id"] for f in fields}
+    # ALWAYS restrict to the provided fields — in both single AND multi mode — so an LLM can
+    # never introduce a datafield it wasn't given (UNKNOWN_FIELD then rejects it). Multi mode
+    # only relaxes the single-field rule, never the which-fields-are-allowed rule.
+    known = {f["id"] for f in fields}
     return V.Validator(
         _registry("REGULAR"), known_fields=known, field_types=ftypes,
         check_unknown_kwargs=True, require_single_field=not multi_field,
@@ -182,8 +185,12 @@ _COMMON_RULES = (
     "- Use each operator STRICTLY per its signature; windows/lookbacks and groups are POSITIONAL\n"
     "  bare values: ts_rank(x, 20), group_zscore(x, industry). A group is one of industry,\n"
     "  subindustry, sector, market, exchange, currency — NEVER a number.\n"
-    "- VECTOR fields are reduced automatically; do NOT write any vec_* operator, and NEVER use\n"
-    "  the bucket() operator.\n"
+    "- Use ONLY the datafields listed below — NEVER invent, rename, or assume any other field.\n"
+    "- FIELD TYPE MATTERS. A field tagged [VECTOR] holds many values per instrument and MUST be\n"
+    "  reduced to a scalar by wrapping it in a vec_* operator (vec_avg, vec_sum, vec_max, vec_min,\n"
+    "  vec_stddev, vec_norm, …) BEFORE any other operator touches it — e.g. ts_rank(vec_avg(f), 60),\n"
+    "  never ts_rank(f, 60) for a VECTOR f. A field tagged [MATRIX] is used directly and must NOT\n"
+    "  be wrapped in vec_*. NEVER use the bucket() operator.\n"
     "- DIVERSIFY: every expression must use a DIFFERENT core operator/structure and express a\n"
     "  DIFFERENT economic idea. Spread across ALL the datafields provided — use as many\n"
     "  different fields as there are expressions; if several datasets are present, each must\n"
@@ -331,23 +338,40 @@ def suggest_templates(*, region, delay, instrument, universe, dataset_names, fie
     if not chain:
         raise RuntimeError("No LLM providers set up. Add an API key in Settings.")
     n_ops = _clamp_ops(max_operators)
-    slot = ("Each template uses {field} and MAY use {field2} for two-field ideas." if multi_field
-            else "Each template MUST contain {field} exactly once.")
+    slot = ("Every template MUST contain BOTH {field} and {field2} (a two-field idea) — this is the "
+            "MULTI-FIELD mode, so make the two placeholders interact meaningfully (ratio, spread, "
+            "correlation, conditioning). Produce MANY structurally different two-field combinations."
+            if multi_field
+            else "Each template MUST contain {field} EXACTLY once and MUST NOT contain {field2}.")
     ops = _scoped = engine.operators_df()
     op_summary = wqb_llm._build_operator_summary(ops[ops["scope"] == "REGULAR"] if ("scope" in ops.columns and (ops["scope"] == "REGULAR").any()) else ops)
     meta = (
         "Design reusable WorldQuant FastExpr alpha TEMPLATES.\n"
         f"Region {region}, universe {universe}, delay {delay}, {instrument}. Datasets: {', '.join(dataset_names) or 'unspecified'}.\n"
         f"Propose {n} templates. {slot} Use EXACTLY {n_ops} operators per template.\n"
+        "CRITICAL: a template is an abstract pattern, so use ONLY the literal placeholders {field}"
+        + (" and {field2}" if multi_field else "") + " where a datafield goes. NEVER write an actual "
+        "field id, dataset name, or any concrete data value in a template — placeholders only.\n"
         "DIVERSIFY: every template a DIFFERENT economic idea AND operator family. NEVER use bucket() or any "
-        "vec_* operator (VECTOR fields are reduced automatically). Windows/groups positional; groups are "
-        "identifiers (industry/sector/…), never numbers.\n"
-        f"=== OPERATORS ===\n{op_summary}\n=== DATAFIELDS ===\n{_field_summary(fields, categories)}\n"
-        "Return ONLY a JSON array of template strings, each containing {field} and none containing bucket( or vec_.")
+        "vec_* operator (the placeholder is substituted with an already-reduced field, so VECTOR handling is "
+        "applied at expansion time). Windows/groups positional; groups are identifiers (industry/sector/…), "
+        "never numbers.\n"
+        f"=== OPERATORS ===\n{op_summary}\n=== DATAFIELDS (for context only — do NOT put these ids in a template) ===\n{_field_summary(fields, categories)}\n"
+        "Return ONLY a JSON array of template strings using placeholders only.")
     progress(message="suggesting templates…")
     res = L.MultiLLM(chain).generate_list(meta, n=n)
     banned = __import__("re").compile(r"\bbucket\s*\(|\bvec_[A-Za-z0-9_]*\s*\(", __import__("re").IGNORECASE)
-    tmpls = [t for t in res.expressions if "{field}" in t and not banned.search(t)]
+    field_ids = {str(f.get("id")) for f in fields if f.get("id")}
+
+    def literal_free(t: str) -> bool:
+        # Reject any template that inlined a concrete field id instead of a placeholder.
+        toks = set(__import__("re").findall(r"[A-Za-z_][A-Za-z0-9_]*", t))
+        return not (toks & field_ids)
+
+    need2 = "{field2}" if multi_field else None
+    tmpls = [t for t in res.expressions
+             if "{field}" in t and (need2 is None or need2 in t)
+             and not banned.search(t) and literal_free(t)]
     return {"templates": tmpls[:max(1, n * 2)], "provider": res.provider, "model": res.model}
 
 

@@ -29,22 +29,31 @@ class RunReq(BaseModel):
     instrument: str = "EQUITY"
     dataset_names: list[str] = []
     fields: list[dict] = []
+    categories: dict = {}                 # field_id -> category (for two-category mode)
     goal: str = ""
     paper_text: str = ""
     paper_name: str = ""
+    paper_is_community: bool = False      # WorldQuant community paper → stricter grounding
     n: int = 6
+    # single (default) | multi_single_dataset | multi_two_categories — multi only when chosen
+    mode: str = "single"
+    max_operators: int = 6
 
 
 @router.post("/run")
 def run(req: RunReq):
     if not req.fields:
         raise HTTPException(400, "Select some datafields first so the research is grounded in your data.")
+    if req.paper_is_community and req.paper_text and not req.fields:
+        raise HTTPException(400, "For a WorldQuant community paper, first select the datasets/fields it "
+                                 "suggests so the research maps to the right data.")
 
     def task(progress, should_cancel):
         out = service.run_research(
             category=req.category, region=req.region, delay=req.delay, instrument=req.instrument,
-            dataset_names=req.dataset_names, fields=req.fields, goal=req.goal,
-            paper_text=req.paper_text, n=req.n, progress=progress)
+            dataset_names=req.dataset_names, fields=req.fields, categories=req.categories, goal=req.goal,
+            paper_text=req.paper_text, paper_is_community=req.paper_is_community,
+            mode=req.mode, max_operators=req.max_operators, n=req.n, progress=progress)
         sid = service.save_session({**req.model_dump(), **out})
         out["session_id"] = sid
         return out
