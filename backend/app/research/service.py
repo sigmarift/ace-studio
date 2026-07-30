@@ -71,6 +71,10 @@ def _prompt(category, region, delay, instrument, dataset_names, fields, categori
                        + paper_text[:6000] + "\n")
     goal_line = f"User goal: {goal}\n" if goal else ""
     mode_rule = _MODE_RULES.get(mode, _MODE_RULES["single"])
+    from app.generation import service as gen
+    from app.knowledge import categories as cats
+    op_block = gen.operator_summary()
+    cat_guide = cats.combination_guidance(mode, list((categories or {}).values()))
     return (
         "You are a senior quantitative researcher designing alpha ideas for the WorldQuant BRAIN platform. "
         "Your hypotheses must be concrete, mechanism-first, and directly testable — not generic.\n"
@@ -94,10 +98,13 @@ def _prompt(category, region, delay, instrument, dataset_names, fields, categori
         "vec_max, vec_min, vec_stddev, vec_norm, …) to reduce it to a scalar BEFORE any other operator uses "
         "it — e.g. ts_zscore(vec_avg(field), 120), never ts_zscore(field, 120) for a VECTOR field. A "
         "[MATRIX] field is used directly and must NOT be wrapped in vec_*.\n"
-        f"- Use AT MOST {max_operators} operators. Windows/groups are POSITIONAL bare values; a group is an "
-        "identifier (industry/subindustry/sector/market), never a number. NEVER use bucket().\n\n"
-        f"=== DATAFIELDS (type|category tagged) ===\n{_field_summary(fields, categories)}\n\n"
-        f"Return ONLY a JSON array of {n} strings. Each string MUST use this exact delimited form:\n"
+        f"- Use AT MOST {max_operators} operators. Pass NAMED parameters as keywords (name=value); windows/"
+        "groups are positional bare values; a group is an identifier (industry/subindustry/sector/market), "
+        "never a number. NEVER use bucket().\n\n"
+        + cat_guide + "\n"
+        + f"=== OPERATORS (use ONLY these, with correct arity) ===\n{op_block}\n\n"
+        + f"=== DATAFIELDS (type|category tagged) ===\n{_field_summary(fields, categories)}\n\n"
+        + f"Return ONLY a JSON array of {n} strings. Each string MUST use this exact delimited form:\n"
         f"  idea {DELIM} mechanism (why it predicts returns, region-aware) {DELIM} expected sign {DELIM} "
         f"horizon in days {DELIM} candidate FastExpr (following ALL rules above)\n"
     )

@@ -17,6 +17,15 @@ import keys as keymgr       # noqa: E402
 DELIM = "|||"
 
 
+def _op_ref() -> str:
+    """Operator reference for the strategy prompt (best-effort — never block exploration)."""
+    try:
+        from app.generation import service as gen
+        return gen.operator_summary()
+    except Exception:
+        return "(operator list unavailable — use only standard BRAIN operators)"
+
+
 def explore(category: str, region: str, delay: int, instrument: str, n: int, progress) -> dict:
     chain = L.default_chain(keymgr.get_preferred())
     if not chain:
@@ -47,6 +56,8 @@ def explore(category: str, region: str, delay: int, instrument: str, n: int, pro
         "DIFFERENT market mechanism, name the SPECIFIC dataset(s) from the list it relies on, and reason "
         "about what actually drives THIS region (liquidity, microstructure, how information diffuses). "
         "Avoid overfitting-prone combinations.\n"
+        f"=== OPERATORS (reference the correct ones; pass named params as keywords) ===\n"
+        f"{_op_ref()}\n"
         f"Return ONLY a JSON array of {n} strings, each in this EXACT delimited form:\n"
         f"  name {DELIM} economic thesis: the mechanism, why it predicts returns, why it persists rather "
         f"than being arbitraged, and the expected sign + horizon (region-aware, 2-4 sentences) {DELIM} "

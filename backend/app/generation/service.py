@@ -232,8 +232,12 @@ def build_prompt(*, mode, prompt, region, delay, instrument, universe, dataset_n
              + _COMMON_RULES
              + "Return ONLY a JSON array of expression strings.")
     div = _diversity_hint(region, op_names)
+    guide = ""
+    if mode == "multi":
+        from app.knowledge import categories as cats
+        guide = cats.combination_guidance("multi_two_categories", list((categories or {}).values())) + "\n"
     return (f"{head}{task}=== AVAILABLE OPERATORS ===\n{op_summary}\n\n"
-            f"=== DATAFIELDS (type|category tagged) ===\n{_field_summary(fields, categories)}\n\n{rules}{div}")
+            f"=== DATAFIELDS (type|category tagged) ===\n{_field_summary(fields, categories)}\n\n{guide}{rules}{div}")
 
 
 # ── run ──────────────────────────────────────────────────────────────────────────────
@@ -385,6 +389,14 @@ def suggest_templates(*, region, delay, instrument, universe, dataset_names, fie
              if "{field}" in t and (need2 is None or need2 in t)
              and not banned.search(t) and literal_free(t)]
     return {"templates": tmpls[:max(1, n * 2)], "provider": res.provider, "model": res.model}
+
+
+def operator_summary() -> str:
+    """Compact REGULAR-operator reference (name + signature) other LLM screens can inject so
+    the model only uses operators that actually exist with correct arity."""
+    ops = engine.operators_df()
+    scoped = ops[ops["scope"] == "REGULAR"] if ("scope" in ops.columns and (ops["scope"] == "REGULAR").any()) else ops
+    return wqb_llm._build_operator_summary(scoped)
 
 
 def operators_list() -> list:
