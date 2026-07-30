@@ -28,6 +28,8 @@ export function Simulation() {
   const [gate, setGate] = usePersistentState("sim:gate", { sharpe: 1.58, fitness: 1.0, max_turnover: 0.7, max_corr: 0.7 });
   const [winAbove, setWinAbove] = usePersistentState("sim:winabove", 2.0);
   const [checkSub, setCheckSub] = usePersistentState("sim:checksub", false);
+  const [rangeFrom, setRangeFrom] = usePersistentState("sim:rangefrom", 1);
+  const [rangeTo, setRangeTo] = usePersistentState("sim:rangeto", 0);   // 0 = to the end
   // engine settings — every one is toggleable and persisted
   const [pasteur, setPasteur] = usePersistentState("sim:pasteur", "ON");
   const [nanH, setNanH] = usePersistentState("sim:nan", "OFF");
@@ -86,7 +88,11 @@ export function Simulation() {
     set(arr.includes(v) ? arr.filter((x) => x !== v) : [...arr, v]);
   const flip = (v: string, on: string, off: string) => (v === on ? off : on);
 
-  const exprs = expr.split("\n").map((s) => s.trim()).filter(Boolean);
+  const allExprs = expr.split("\n").map((s) => s.trim()).filter(Boolean);
+  // Simulate only a slice (1-based, inclusive); rangeTo 0 means "to the end".
+  const from = Math.max(1, rangeFrom);
+  const to = rangeTo > 0 ? rangeTo : allExprs.length;
+  const exprs = allExprs.slice(from - 1, to);
 
   async function poll(id: string) {
     let s: any = {};
@@ -133,7 +139,7 @@ export function Simulation() {
       {/* settings */}
       <div className="panel" style={{ padding: 14 }}>
         <div className="dx-head"><b>Simulation</b>
-          <span className="mut">{R.ctx.region} · D{R.ctx.delay} · {exprs.length} expr</span>
+          <span className="mut">{R.ctx.region} · D{R.ctx.delay} · {exprs.length}{exprs.length !== allExprs.length ? ` of ${allExprs.length}` : ""} expr</span>
           {busy ? <span className="badge ok" style={{ marginLeft: "auto" }}>running</span> : null}</div>
         <label className="fld"><span>Expressions (One Per Line — From Generation)</span>
           <textarea value={expr} onChange={(e) => setExpr(e.target.value)} style={{ minHeight: 92 }} /></label>
@@ -174,6 +180,13 @@ export function Simulation() {
         <div className="dx-filters" style={{ marginTop: 8 }}>
           <span className={"pill" + (checkSub ? " on" : "")} onClick={() => setCheckSub((v) => !v)}
             title="Runs BRAIN's submission checks so self/prod/powerpool correlations join the gate. Slower.">Correlation & Submission Checks</span>
+        </div>
+
+        <div className="section" style={{ fontSize: 11, color: "var(--mut)", textTransform: "uppercase", letterSpacing: ".5px", marginTop: 10 }}>Simulate A Range (Of {allExprs.length})</div>
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr auto", gap: 8, alignItems: "end" }}>
+          <label className="fld"><span>From (1-based)</span><input type="number" min={1} value={rangeFrom} onChange={(e) => setRangeFrom(Math.max(1, intOr(e.target.value, 1)))} /></label>
+          <label className="fld"><span>To (0 = end)</span><input type="number" min={0} value={rangeTo} onChange={(e) => setRangeTo(Math.max(0, intOr(e.target.value, 0)))} /></label>
+          <button className="btn ghost sm" onClick={() => { setRangeFrom(1); setRangeTo(0); }}>All</button>
         </div>
 
         <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
