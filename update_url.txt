@@ -1,1 +1,1 @@
-https://api.github.com/repos/ngari-qds/ACE---Studio-/zipball/main
+https://api.github.com/repos/ngari-qds/ace-studio/zipball/main
