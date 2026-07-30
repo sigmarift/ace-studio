@@ -65,6 +65,8 @@ export function KnowledgeGraph() {
   }
 
   const quick = R.selDatasets.slice(0, 8);
+  const regionsFetched = ov?.regions?.length ?? 0;
+  const enoughRegions = regionsFetched >= 2;   // cross-region twins need ≥2 regions fetched
   const showTwins = (twins || []).filter((t) => !aiOnly || t.ai_related !== false);
   const showSim = similar.filter((t) => !aiOnly || t.ai_related !== false);
 
@@ -113,8 +115,9 @@ export function KnowledgeGraph() {
                 <span className={"pill" + (aiOnly ? " on" : "")} onClick={() => setAiOnly((v) => !v)}>AI-approved only</span> : null}
             </div>}
           <div className="panel-scroll">
-            {twins === null ? <div className="empty">Enter a dataset id (fetch datasets in the Data Explorer first, in one or more regions).</div> :
-              !showTwins.length ? <div className="empty">No twins for “{name}”. Fetch datasets in other regions so the DB can link them.</div> :
+            {!enoughRegions ? <div className="empty">Cross-region twins need datasets fetched in at least 2 regions — you currently have {regionsFetched}. Fetch datasets in another region (Data Explorer) first.</div> :
+              twins === null ? <div className="empty">Enter a dataset id (fetch datasets in the Data Explorer first, in two or more regions).</div> :
+              !showTwins.length ? <div className="empty">No same-category twins for “{name}” in your other fetched regions yet.</div> :
                 <table><thead><tr><th>Region</th><th>Dataset</th><th>Match</th><th></th></tr></thead>
                   <tbody>{showTwins.map((t, i) => (
                     <tr key={i}><td>{t.region}</td>
@@ -147,14 +150,16 @@ export function KnowledgeGraph() {
 
             <div className="dx-head" style={{ marginTop: 12 }}><b>How This Works</b></div>
             <div className="mut" style={{ fontSize: 12, lineHeight: 1.7 }}>
-              Relationships are found in two stages. First a fast <b>lexical pass</b> compares dataset names and
-              descriptions (token cosine similarity) to propose candidates. Because words can overlap by
-              coincidence, <b>Verify With AI</b> then asks the model whether each candidate is genuinely the
-              same or a substitutable concept, and drops the ones that don't make sense (with a reason).
+              Matches are found in stages. Candidates are first restricted to the <b>same data category</b> —
+              so an Analyst dataset only matches other Analyst datasets, never a Sentiment one that merely
+              shares a word. Within that category a fast <b>lexical pass</b> (token cosine over names/
+              descriptions) proposes candidates, and <b>Verify With AI</b> then confirms each is genuinely the
+              same or a substitutable concept (with a reason), dropping coincidental matches.
               <br /><br />
-              <b>Cross-region:</b> a “twin” is the same concept catalogued in another region. Use <b>Research
-              Here</b> to switch your working region to a twin's region — then research the same idea there,
-              or build it for that region in Super Alpha, to test faster and diversify across markets.
+              <b>Cross-region:</b> a “twin” is the same concept catalogued in another region — this needs
+              datasets fetched in at least two regions. Use <b>Research Here</b> to switch your working region
+              to a twin's region, then research the same idea there (or build it in Super Alpha) to test faster
+              and diversify across markets.
             </div>
 
             {ov?.categories?.length ? <>

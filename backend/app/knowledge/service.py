@@ -197,17 +197,25 @@ def dataset_twins(dataset_id: str, region: str, delay: int, min_score: float = 0
         if base is None:
             return {"dataset_id": dataset_id, "twins": []}
         base_tok = _tokens(base.name, base.description)
+        base_cat = (base.category or "").strip().lower()
         others = db.scalars(select(M.Dataset).where(M.Dataset.region != region)).all()
+        n_regions = db.scalar(select(func.count(func.distinct(M.Dataset.region)))) or 0
         twins = []
         for o in others:
             exact = o.dataset_id == dataset_id
+            # Only compare WITHIN the same category (or an exact id match). A shared word across
+            # different categories — "analyst" text appearing in a sentiment dataset — must NOT
+            # create a bogus twin, so cross-category lexical matches are excluded up front.
+            same_cat = bool(base_cat) and (o.category or "").strip().lower() == base_cat
+            if not exact and not same_cat:
+                continue
             score = 1.0 if exact else _cosine(base_tok, _tokens(o.name, o.description))
             if exact or score >= min_score:
                 twins.append({"dataset_id": o.dataset_id, "region": o.region, "delay": o.delay,
                               "name": o.name, "category": o.category, "exact": exact,
                               "score": round(score, 3)})
         twins.sort(key=lambda t: (-t["exact"], -t["score"]))
-        return {"dataset_id": dataset_id, "region": region,
+        return {"dataset_id": dataset_id, "region": region, "regions_known": n_regions,
                 "name": base.name, "category": base.category, "twins": twins[:30]}
 
 
