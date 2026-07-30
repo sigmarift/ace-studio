@@ -198,6 +198,15 @@ _COMMON_RULES = (
     "- If the instruction includes example expressions, treat them ONLY as ILLUSTRATIONS of the\n"
     "  idea/mechanism — NOT as a restriction on which fields to use. Pick the best datafields for\n"
     "  each hypothesis from the list below; your job is to TEST the hypotheses, not copy examples.\n"
+    "- ARGUMENTS: pass any NAMED parameter as a KEYWORD (name=value), never positionally — e.g.\n"
+    "  keep(x, period=5), ts_regression(y, x, 120, lag=0, rettype=0). Only a plain window/lookback or\n"
+    "  a group that the signature lists as positional stays positional. Do not drop a required keyword.\n"
+    "- ts_regression(y, x, d, …): x MUST be a DIFFERENT signal from y — a TRANSFORM of the field (or\n"
+    "  another field). Never make x identical to y (that regression is degenerate). Options like lag/\n"
+    "  rettype are keywords.\n"
+    "- densify() applies ONLY to a GROUP (e.g. a bucket()/group identifier), never to a raw datafield.\n"
+    "- bucket() BUILDS a group; it is NEVER a standalone alpha expression. Use its output only as the\n"
+    "  GROUP argument of a group_* operator, e.g. group_zscore(x, bucket(rank(y), range=\"0,1,0.1\")).\n"
 )
 
 

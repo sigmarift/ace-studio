@@ -36,24 +36,39 @@ def explore(category: str, region: str, delay: int, instrument: str, n: int, pro
     else:
         ds_rule = "No datasets are catalogued for this category yet — reason from the category name.\n"
 
+    ds_names = [d["name"] or d["id"] for d in ds]
     meta = (
-        "You are a quant strategist mapping the strategy space for a WorldQuant BRAIN data category.\n"
+        "You are a senior quant strategist mapping the strategy space for a WorldQuant BRAIN data "
+        "category. Produce DEEP, specific, immediately-actionable strategies — not generic textbook lines.\n"
         f"Category: {category}. Region: {region}, delay {delay}, {instrument}.\n"
-        f"Exploration seed: {seed} — let it push you toward LESS obvious, more varied angles than the "
-        "textbook ones; be original.\n" + d0 + ds_rule +
+        f"Exploration seed: {seed} — let it push you toward LESS obvious, more varied angles; be original.\n"
+        + d0 + ds_rule +
         f"Propose {n} DISTINCT strategy archetypes for this category and region. Each must exploit a "
-        "DIFFERENT market mechanism and consider what actually drives THIS region (liquidity, "
-        "microstructure, how information diffuses). Avoid overfitting-prone combinations.\n"
-        f"Return ONLY a JSON array of {n} strings, each in this exact form:\n"
-        f"  name {DELIM} economic thesis (why it predicts returns, region-aware) {DELIM} how to build it "
-        "(which dataset(s)/datafields/operators to use, at a high level)\n")
+        "DIFFERENT market mechanism, name the SPECIFIC dataset(s) from the list it relies on, and reason "
+        "about what actually drives THIS region (liquidity, microstructure, how information diffuses). "
+        "Avoid overfitting-prone combinations.\n"
+        f"Return ONLY a JSON array of {n} strings, each in this EXACT delimited form:\n"
+        f"  name {DELIM} economic thesis: the mechanism, why it predicts returns, why it persists rather "
+        f"than being arbitraged, and the expected sign + horizon (region-aware, 2-4 sentences) {DELIM} "
+        f"how to build it: representative datafields, the operator families to use, neutralization/decay "
+        f"hints, and one concrete example expression {DELIM} datasets: the EXACT dataset name(s) from the "
+        f"list above that this strategy needs (comma-separated)\n")
     progress(message=f"exploring {category} across {len(ds)} dataset(s)…")
     res = L.MultiLLM(chain).generate_list(meta, n=n)
+
+    def match_datasets(raw: str) -> list:
+        # Keep only dataset names we actually catalogued, so the fetch step is grounded.
+        low = raw.lower()
+        hits = [nm for nm in ds_names if nm and nm.lower() in low]
+        return list(dict.fromkeys(hits))
+
     strategies = []
     for s in res.expressions:
         parts = [p.strip() for p in str(s).split(DELIM)]
+        raw_ds = parts[3] if len(parts) > 3 else ""
         strategies.append({"name": parts[0] if parts else str(s),
                            "thesis": parts[1] if len(parts) > 1 else "",
-                           "build": parts[2] if len(parts) > 2 else ""})
+                           "build": parts[2] if len(parts) > 2 else "",
+                           "datasets": match_datasets(raw_ds) or match_datasets(parts[2] if len(parts) > 2 else "")})
     return {"category": category, "region": region, "strategies": strategies,
             "datasets_explored": len(ds), "provider": res.provider, "model": res.model}

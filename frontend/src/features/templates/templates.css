@@ -11,6 +11,14 @@
 }
 .tpl-body { flex: 1; min-height: 0; min-width: 0; overflow-y: auto; overflow-x: hidden; padding: 12px 14px; }
 
+/* For a panel whose body is a table, drop the top padding so the sticky column header sits
+   flush under the panel header (no gap for rows to scroll through). */
+.tpl-body.flush { padding: 0; }
+.tpl-body.flush > .empty { margin: 12px 14px; }
+.tpl-body.flush table th { top: 0; }
+.tpl-body.flush table th:first-child, .tpl-body.flush table td:first-child { padding-left: 14px; }
+.tpl-body.flush table th:last-child, .tpl-body.flush table td:last-child { padding-right: 14px; }
+
 /* editor + autocomplete */
 .tpl-editor { position: relative; }
 .tpl-editor textarea {

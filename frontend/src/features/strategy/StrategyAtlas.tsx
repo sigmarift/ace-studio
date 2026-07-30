@@ -4,7 +4,7 @@ import { useResearch } from "../../lib/store";
 import { usePersistentState } from "../../lib/persist";
 import { useToast } from "../../lib/toast";
 
-interface Strat { name: string; thesis: string; build: string; }
+interface Strat { name: string; thesis: string; build: string; datasets?: string[]; }
 
 const FALLBACK = ["Analyst", "Broker", "Earnings", "Fundamental", "Imbalance", "Insiders",
   "Institutions", "Macro", "Model", "News", "Option", "Price Volume", "Risk", "Sentiment",
@@ -36,10 +36,16 @@ export function StrategyAtlas() {
   }
 
   function pushToResearch(st: Strat) {
+    const ds = st.datasets || [];
+    const body = `Strategy: ${st.name}\nThesis: ${st.thesis}\nBuild: ${st.build}` +
+      (ds.length ? `\nRequired datasets: ${ds.join(", ")} — build alphas that test this thesis using the fields of these dataset(s).` : "");
     api.post("/research/push", {
       name: `${active} · ${st.name}`, scope: "generate", category: active, region: R.ctx.region,
-      body: `Strategy: ${st.name}\nThesis: ${st.thesis}\nBuild: ${st.build}`, dataset_names: [],
-    }).then((d) => d.error ? toastErr(d.error) : toast("Saved to Prompt Library — open Generation to build it."));
+      body, dataset_names: ds,
+    }).then((d) => d.error ? toastErr(d.error) :
+      toast(ds.length
+        ? `Saved. In the Data Explorer, fetch: ${ds.join(", ")} — then build it in Generation.`
+        : "Saved to Prompt Library — open Generation to build it.", "ok"));
   }
 
   return (
@@ -69,7 +75,11 @@ export function StrategyAtlas() {
                     <button className="btn ghost sm" style={{ marginLeft: "auto" }} onClick={() => pushToResearch(st)}>Push to build →</button>
                   </div>
                   <div className="mut" style={{ fontSize: 12, marginTop: 4 }}>{st.thesis}</div>
-                  {st.build ? <div style={{ fontSize: 12, marginTop: 4 }}><span className="mut">build: </span>{st.build}</div> : null}
+                  {st.build ? <div style={{ fontSize: 12, marginTop: 4 }}><span className="mut">Build: </span>{st.build}</div> : null}
+                  {st.datasets?.length ? <div className="dx-filters wrap" style={{ marginTop: 6 }}>
+                    <span className="mut" style={{ fontSize: 11 }}>Datasets to fetch:</span>
+                    {st.datasets.map((d) => <span key={d} className="chip">{d}</span>)}
+                  </div> : null}
                 </div>))}
             </div>}
       </div>

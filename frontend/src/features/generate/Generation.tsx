@@ -21,7 +21,8 @@ export function Generation() {
   const [meta, setMeta] = usePersistentState<{ provider?: string; used?: string[] }>("gen:meta", {});
   const [jobId, setJobId] = usePersistentState<string>("gen:job", "");
   const [busy, setBusy] = useState(false);
-  const [libPrompts, setLibPrompts] = useState<{ id: number; name: string; body: string }[]>([]);
+  const [libPrompts, setLibPrompts] = useState<{ id: number; name: string; body: string; datasets?: string[] }[]>([]);
+  const [reqDatasets, setReqDatasets] = usePersistentState<string[]>("gen:reqds", []);
 
   useEffect(() => { api.get<any>("/generate/prompts?scope=generate").then((d) => setLibPrompts(d.prompts || [])); }, []);
   // Reconnect a running generation job on return / reload.
@@ -44,6 +45,10 @@ export function Generation() {
   selFields.forEach((f) => { const c = f.dataset_id && dsById[f.dataset_id]?.category_id; if (c) fieldCategory[f.id] = c; });
   const dsNames = R.datasets.filter((d) => R.selDatasets.includes(d.id)).map((d) => d.name || d.id);
   const nCats = new Set(Object.values(fieldCategory)).size;
+
+  // Which datasets a saved strategy prompt needs but that aren't fetched yet.
+  const fetchedNames = R.datasets.map((d) => (d.name || d.id).toLowerCase());
+  const missingDs = reqDatasets.filter((d) => !fetchedNames.some((f) => f.includes(d.toLowerCase())));
 
   async function run() {
     if (!selFields.length) return toast("Select datafields in the Data Explorer first.", "warn");
@@ -80,8 +85,11 @@ export function Generation() {
         {libPrompts.length > 0 &&
           <div className="dx-filters wrap" style={{ marginTop: 8 }}>
             <span className="mut" style={{ fontSize: 11 }}>From Library:</span>
-            {libPrompts.slice(0, 6).map((p) => <span key={p.id} className="pill" onClick={() => setPrompt(p.body)}>{p.name.slice(0, 22)}</span>)}
+            {libPrompts.slice(0, 6).map((p) => <span key={p.id} className="pill" onClick={() => { setPrompt(p.body); setReqDatasets(p.datasets || []); }}>{p.name.slice(0, 22)}</span>)}
           </div>}
+        {missingDs.length ? <div className="mut" style={{ fontSize: 12, color: "var(--warn)", marginTop: 8 }}>
+          ⚠ This strategy needs data you haven't fetched: <b>{missingDs.join(", ")}</b>. Fetch it in the Data Explorer and select its fields before generating.
+        </div> : null}
 
         <div style={{ display: "flex", gap: 8, alignItems: "end", marginTop: 10 }}>
           <label className="fld" style={{ width: 84 }}><span>Max Ops</span>

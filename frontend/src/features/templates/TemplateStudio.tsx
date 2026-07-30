@@ -219,7 +219,7 @@ export function TemplateStudio() {
           {valid.length ? <button className="btn sm" style={{ marginLeft: "auto" }}
             onClick={() => { R.setPending(valid); nav("/simulate"); }}>Send {valid.length} To Simulate →</button> : null}
         </div>
-        <div className="tpl-body">
+        <div className="tpl-body flush">
           {!out ? <div className="empty">Select fields, write a template, and Preview. VECTOR fields fan out across your vec_* choices; multi-field takes a bounded product.</div> :
             <table><thead><tr><th></th><th>Expansion</th><th>Issues</th></tr></thead>
               <tbody>{out.results.map((r: any, i: number) => (
