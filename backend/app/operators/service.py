@@ -133,6 +133,26 @@ def list_ops(scope: str = "") -> list:
                  "notes": r.notes, "user_edited": r.user_edited} for r in rows]
 
 
+def param_spec_map() -> dict:
+    """{operator: {"positional": count, "keywords": set(names)}} — drives the validator's
+    keyword-argument enforcement."""
+    try:
+        _ensure_seeded()
+        with SessionLocal() as db:
+            rows = db.scalars(select(M.OperatorRef)).all()
+    except Exception:
+        return {}
+    out = {}
+    for r in rows:
+        params = json.loads(r.params_json or "[]")
+        pos = sum(1 for p in params if p.get("kind") == "positional")
+        kws = {p.get("name") for p in params if p.get("kind") == "keyword"}
+        # Only enforce when the signature actually declared keyword params (else too strict).
+        if kws:
+            out[r.name] = {"positional": pos, "keywords": kws}
+    return out
+
+
 def update_op(name: str, example: str | None = None, notes: str | None = None) -> dict:
     with SessionLocal() as db:
         row = db.get(M.OperatorRef, name)

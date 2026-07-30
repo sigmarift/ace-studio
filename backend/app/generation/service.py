@@ -108,6 +108,81 @@ def _operators_in(expr: str) -> list:
     return list(dict.fromkeys(out))
 
 
+# ── operator keyword / semantic enforcement (driven by the Operator Lab metadata) ────
+
+_GROUP_IDENTS = {"industry", "subindustry", "sector", "market", "exchange", "country", "currency", "sedol"}
+
+
+def _same_ast(a, b) -> bool:
+    # Dataclass AST nodes have value-based repr, so equal structure => equal repr. Safe: only
+    # ever flags when the two subtrees are genuinely identical.
+    return repr(a) == repr(b)
+
+
+def operator_issues(expr: str, specs: dict) -> list:
+    """Metadata-driven checks the vendored validator doesn't do: keyword params must be passed
+    by keyword (not positionally), plus the semantic rules for bucket/densify/ts_regression.
+    Returns a list of (code, message)."""
+    try:
+        ast = V.parse(expr)
+    except Exception:
+        return []
+    issues, stack = [], [(ast, None)]
+    while stack:
+        node, parent = stack.pop()
+        if isinstance(node, V.Call):
+            nm = node.name
+            pos_args = [a for a in node.args if not isinstance(a, V.KwArg)]
+            kw_args = [a for a in node.args if isinstance(a, V.KwArg)]
+            spec = specs.get(nm)
+            if spec:
+                if len(pos_args) > spec["positional"]:
+                    issues.append(("KEYWORD_REQUIRED",
+                                   f"{nm}: pass its keyword parameter(s) by name (e.g. {sorted(spec['keywords'])[0]}=…), "
+                                   "not positionally"))
+                for kw in kw_args:
+                    if getattr(kw, "name", None) and kw.name not in spec["keywords"]:
+                        issues.append(("UNKNOWN_KWARG", f"{nm}: '{kw.name}=' is not a parameter of this operator"))
+            low = nm.lower()
+            if low == "densify" and pos_args:
+                a = pos_args[0]
+                ok = (isinstance(a, V.Call) and a.name.lower() == "bucket") or \
+                     (isinstance(a, V.Ident) and a.name.lower() in _GROUP_IDENTS)
+                if not ok:
+                    issues.append(("DENSIFY_NEEDS_GROUP", "densify() must wrap a group (a bucket(...) or a group identifier)"))
+            if low == "bucket":
+                pl = parent.name.lower() if isinstance(parent, V.Call) else ""
+                if not (pl.startswith("group_") or pl == "densify"):
+                    issues.append(("BUCKET_NOT_GROUP", "bucket() builds a group — use it only as the group argument of a group_* operator (or inside densify)"))
+            if low == "ts_regression" and len(pos_args) >= 2 and _same_ast(pos_args[0], pos_args[1]):
+                issues.append(("TS_REGRESSION_XY_SAME", "ts_regression: x must be a transform of / different from y, not identical"))
+            for a in node.args:
+                stack.append((a, node))
+        elif isinstance(node, V.KwArg):
+            stack.append((node.value, parent))
+        elif isinstance(node, V.Unary):
+            stack.append((node.operand, parent))
+        elif isinstance(node, V.BinOp):
+            stack.append((node.left, parent)); stack.append((node.right, parent))
+        elif isinstance(node, V.Seq):
+            for s in node.statements:
+                stack.append((s, parent))
+    # de-dup preserving order
+    seen, out = set(), []
+    for code, msg in issues:
+        if (code, msg) not in seen:
+            seen.add((code, msg)); out.append((code, msg))
+    return out
+
+
+def _param_specs() -> dict:
+    try:
+        from app.operators import service as opsvc
+        return opsvc.param_spec_map()
+    except Exception:
+        return {}
+
+
 # ── diversity engine ─────────────────────────────────────────────────────────────────
 
 def usage_snapshot(region: str) -> dict:
@@ -264,6 +339,18 @@ def run_generation(*, mode, prompt, region, delay, instrument, universe, dataset
     rejected = list(out.get("rejected", []))
     field_ids = {f["id"] for f in fields}
 
+    # Operator keyword / semantic enforcement (keyword-required args, bucket-as-group,
+    # densify-on-group, ts_regression x!=y) — reject anything the LLM got wrong.
+    specs = _param_specs()
+    kept2 = []
+    for e in valid:
+        extra = operator_issues(e, specs)
+        if extra:
+            rejected.append((e, [type("I", (), {"code": c})() for c, _ in extra]))
+        else:
+            kept2.append(e)
+    valid = kept2
+
     # Hard ≤2-category guard for multi-field (belt-and-braces beyond the prompt).
     kept = []
     if mode == "multi" and categories:
@@ -299,9 +386,17 @@ def run_generation(*, mode, prompt, region, delay, instrument, universe, dataset
 
 def validate_expressions(exprs: list, fields: list, max_operators: int, multi_field: bool) -> dict:
     val = _validator(fields, max_operators, multi_field)
-    results = [{"expr": e, "ok": (r := val.validate(e)).ok,
-                "issues": [{"code": i.code, "message": i.message} for i in r.issues]} for e in exprs]
-    return {"results": results, "report": val.report(exprs)}
+    specs = _param_specs()
+    results = []
+    for e in exprs:
+        r = val.validate(e)
+        extra = operator_issues(e, specs) if r.ok else []
+        ok = r.ok and not extra
+        issues = [{"code": i.code, "message": i.message} for i in r.issues] + \
+                 [{"code": c, "message": m} for c, m in extra]
+        results.append({"expr": e, "ok": ok, "issues": issues})
+    valid = sum(1 for x in results if x["ok"])
+    return {"results": results, "report": {"total": len(exprs), "valid": valid, "rejected": len(exprs) - valid}}
 
 
 _SLOT_RE = __import__("re").compile(r"\{(field\d*)(?::([A-Za-z]+))?\}")
@@ -354,8 +449,16 @@ def expand_templates(templates: list, field_ids: list, fields: list, vec_ops: li
                     break
     # Validate against ALL fields that can appear (field1 + field2 pools + any custom).
     val = _validator(fields, max_operators, multi_field)
-    results = [{"expr": e, "ok": (r := val.validate(e)).ok, "issues": [i.code for i in r.issues]} for e in exprs]
-    return {"expressions": exprs, "results": results, "report": val.report(exprs)}
+    specs = _param_specs()
+    results = []
+    for e in exprs:
+        r = val.validate(e)
+        extra = operator_issues(e, specs) if r.ok else []
+        ok = r.ok and not extra
+        results.append({"expr": e, "ok": ok, "issues": [i.code for i in r.issues] + [c for c, _ in extra]})
+    valid = sum(1 for x in results if x["ok"])
+    return {"expressions": exprs, "results": results,
+            "report": {"total": len(exprs), "valid": valid, "rejected": len(exprs) - valid}}
 
 
 def suggest_templates(*, region, delay, instrument, universe, dataset_names, fields, categories,
