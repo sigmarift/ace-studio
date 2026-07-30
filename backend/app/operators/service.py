@@ -75,19 +75,29 @@ def _cols(df):
 
 
 def seed() -> dict:
-    """(Re)seed the reference from the live operator list. Protects user-edited rows."""
+    """(Re)seed the reference from the live operator list. Protects user-edited rows.
+
+    Only REGULAR-scope operators are stored: the same operator name (add, multiply, …) also
+    appears under COMBO/SELECTION scope, and since `name` is the primary key, seeding every
+    scope collides. The Operator Lab exists to steer regular alpha generation, so REGULAR is
+    exactly the right set."""
     ops = engine.operators_df()   # requires a session; cached after first call
     name_col, def_col, scope_col = _cols(ops)
     if not name_col:
         return {"error": "operator list has no name column"}
     added = updated = 0
+    seen: set = set()
     with SessionLocal() as db:
         for _, r in ops.iterrows():
             name = str(r[name_col]).strip()
-            if not name or name == "nan":
+            if not name or name == "nan" or name in seen:
                 continue
-            defn = str(r[def_col]).strip() if def_col else ""
             scope = str(r[scope_col]).strip() if scope_col else "REGULAR"
+            if scope_col and scope.upper() != "REGULAR":
+                continue                       # skip COMBO / SELECTION duplicates
+            seen.add(name)
+            defn = str(r[def_col]).strip() if def_col else ""
+            scope = "REGULAR"
             params = _parse_definition(defn)
             example = CURATED.get(name, (None, None))[0] or (defn if "(" in defn else f"{name}(x)")
             notes = CURATED.get(name, (None, None))[1] or ""
