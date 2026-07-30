@@ -2,20 +2,27 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { api } from "../../lib/api";
 import { useResearch } from "../../lib/store";
+import { usePersistentState } from "../../lib/persist";
 import { useToast } from "../../lib/toast";
+import "./templates.css";
 
 interface Op { name: string; params: string[]; }
 const lines = (s: string) => s.split("\n").map((x) => x.trim()).filter(Boolean);
+
+// The starting example switches with the mode so the placeholders always match: one {field}
+// for single-field, {field} + {field2} for multi-field.
+const SINGLE_EX = "group_zscore(ts_rank({field}, 60), subindustry)";
+const MULTI_EX = "group_zscore(ts_regression({field}, {field2}, 120), subindustry)";
 
 // Structural check (not a full parser): unbalanced brackets, empty call, dangling comma,
 // missing {field} slot.
 function checkExpr(e: string): string[] {
   const iss: string[] = []; let depth = 0;
-  for (const ch of e) { if (ch === "(") depth++; else if (ch === ")") { depth--; if (depth < 0) { iss.push("a ')' has no matching '('"); break; } } }
+  for (const ch of e) { if (ch === "(") depth++; else if (ch === ")") { depth--; if (depth < 0) { iss.push("A ')' has no matching '('"); break; } } }
   if (depth > 0) iss.push(depth + " unclosed '('");
-  if (/\(\s*\)/.test(e)) iss.push("empty ( ) — missing input");
-  if (/,\s*\)/.test(e) || /\(\s*,/.test(e) || /,\s*,/.test(e)) iss.push("stray comma");
-  if (!/\{field\d*(:\w+)?\}/.test(e)) iss.push("no {field} slot");
+  if (/\(\s*\)/.test(e)) iss.push("Empty ( ) — missing input");
+  if (/,\s*\)/.test(e) || /\(\s*,/.test(e) || /,\s*,/.test(e)) iss.push("Stray comma");
+  if (!/\{field\d*(:\w+)?\}/.test(e)) iss.push("No {field} slot");
   return iss;
 }
 
@@ -23,53 +30,93 @@ export function TemplateStudio() {
   const R = useResearch();
   const nav = useNavigate();
   const { toast, toastErr } = useToast();
-  const [tmpl, setTmpl] = useState("group_zscore(ts_rank({field}, 60), subindustry)");
-  const [vecOps, setVecOps] = useState(["vec_avg", "vec_max", "vec_min", "vec_norm"]);
-  const [multi, setMulti] = useState(false);
-  const [maxOps, setMaxOps] = useState(4);
+
+  // Persisted so leaving and returning (or a reload) keeps the template, mode and results.
+  const [tmpl, setTmpl] = usePersistentState("tpl:text", SINGLE_EX);
+  const [vecOps, setVecOps] = usePersistentState<string[]>("tpl:vecops", ["vec_avg", "vec_max", "vec_min", "vec_norm"]);
+  const [multi, setMulti] = usePersistentState("tpl:multi", false);
+  const [maxOps, setMaxOps] = usePersistentState("tpl:maxops", 4);
+  const [out, setOut] = usePersistentState<any | null>("tpl:out", null);
+
   const [ops, setOps] = useState<Op[]>([]);
-  const [out, setOut] = useState<any | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState(false);       // Preview & validate
+  const [busyS, setBusyS] = useState(false);     // Suggest from data
   const taRef = useRef<HTMLTextAreaElement>(null);
-  const ac = useRef<{ start: number; end: number; base: string; idx: number } | null>(null);
+
+  // ── operator autocomplete ────────────────────────────────────────────────────────
+  const [ac, setAc] = useState<{ open: boolean; matches: Op[]; idx: number; start: number; end: number }>(
+    { open: false, matches: [], idx: 0, start: 0, end: 0 });
 
   useEffect(() => { api.get<{ operators: Op[] }>("/generate/operators").then((d) => setOps(d.operators || [])); }, []);
-  const opNames = useMemo(() => ops.map((o) => o.name), [ops]);
   const VEC = ["vec_avg", "vec_max", "vec_min", "vec_norm", "vec_sum", "vec_count", "vec_stddev", "vec_range"];
 
   const selFields = R.fields.filter((f) => R.selFields.includes(f.id));
   const dsById = Object.fromEntries(R.datasets.map((d) => [d.id, d]));
   const fieldCats: Record<string, string> = {};
   selFields.forEach((f) => { const c = f.dataset_id && dsById[f.dataset_id]?.category_id; if (c) fieldCats[f.id] = c; });
+  const nVec = selFields.filter((f) => String(f.type).toUpperCase() === "VECTOR").length;
 
   const syntax = useMemo(() => {
     const ls = lines(tmpl); let bad = 0; const detail: string[] = [];
-    ls.forEach((e, i) => { const is = checkExpr(e); if (is.length) { bad++; if (detail.length < 2) detail.push(`line ${i + 1}: ${is[0]}`); } });
+    ls.forEach((e, i) => { const is = checkExpr(e); if (is.length) { bad++; if (detail.length < 2) detail.push(`Line ${i + 1}: ${is[0]}`); } });
     return { bad, total: ls.length, detail };
   }, [tmpl]);
 
-  function onTab(ev: React.KeyboardEvent<HTMLTextAreaElement>) {
-    if (ev.key !== "Tab" || ev.shiftKey) return;
-    const ta = ev.currentTarget, pos = ta.selectionStart;
-    if (pos !== ta.selectionEnd) return;
-    const cont = ac.current && ac.current.end === pos;
-    let base: string, start: number;
-    if (cont) { base = ac.current!.base; start = ac.current!.start; }
-    else { const m = ta.value.slice(0, pos).match(/([A-Za-z_][A-Za-z0-9_]*)$/); if (!m) { ac.current = null; return; } base = m[1]; start = pos - base.length; }
-    const matches = opNames.filter((nm) => nm.toLowerCase().startsWith(base.toLowerCase())).sort((a, b) => a.length - b.length || a.localeCompare(b));
-    if (!matches.length) { ac.current = null; return; }
-    ev.preventDefault();
-    const idx = cont ? (ac.current!.idx + 1) % matches.length : 0;
-    const ins = matches[idx] + "(";
-    const v = ta.value.slice(0, start) + ins + ta.value.slice(pos);
+  // Rank matches: exact-prefix first (shortest first), then operators that merely contain it.
+  function computeMatches(token: string): Op[] {
+    const t = token.toLowerCase();
+    const pre = ops.filter((o) => o.name.toLowerCase().startsWith(t));
+    const mid = ops.filter((o) => !o.name.toLowerCase().startsWith(t) && o.name.toLowerCase().includes(t));
+    pre.sort((a, b) => a.name.length - b.name.length || a.name.localeCompare(b.name));
+    mid.sort((a, b) => a.name.localeCompare(b.name));
+    return [...pre, ...mid].slice(0, 40);
+  }
+
+  // After any edit / caret move, recompute the token under the caret and the suggestion list.
+  function refreshAc(ta: HTMLTextAreaElement) {
+    const pos = ta.selectionStart;
+    if (pos !== ta.selectionEnd) return setAc((a) => ({ ...a, open: false }));
+    const m = ta.value.slice(0, pos).match(/([A-Za-z_][A-Za-z0-9_]*)$/);
+    if (!m) return setAc((a) => ({ ...a, open: false }));
+    const token = m[1], start = pos - token.length;
+    const matches = computeMatches(token);
+    setAc({ open: matches.length > 0, matches, idx: 0, start, end: pos });
+  }
+
+  function insertOp(op: Op) {
+    const ta = taRef.current; if (!ta) return;
+    const ins = op.name + "(";
+    const v = tmpl.slice(0, ac.start) + ins + tmpl.slice(ac.end);
     setTmpl(v);
-    const end = start + ins.length;
-    requestAnimationFrame(() => { ta.selectionStart = ta.selectionEnd = end; });
-    ac.current = { start, end, base, idx };
+    const caret = ac.start + ins.length;
+    setAc((a) => ({ ...a, open: false }));
+    requestAnimationFrame(() => { ta.focus(); ta.selectionStart = ta.selectionEnd = caret; });
+  }
+
+  function onKeyDown(ev: React.KeyboardEvent<HTMLTextAreaElement>) {
+    if (!ac.open) {
+      if (ev.key === "Tab" && !ev.shiftKey) { const ta = ev.currentTarget; refreshAc(ta); }
+      return;
+    }
+    if (ev.key === "ArrowDown") { ev.preventDefault(); setAc((a) => ({ ...a, idx: (a.idx + 1) % a.matches.length })); }
+    else if (ev.key === "ArrowUp") { ev.preventDefault(); setAc((a) => ({ ...a, idx: (a.idx - 1 + a.matches.length) % a.matches.length })); }
+    else if (ev.key === "Enter" || ev.key === "Tab") { ev.preventDefault(); insertOp(ac.matches[ac.idx]); }
+    else if (ev.key === "Escape") { ev.preventDefault(); setAc((a) => ({ ...a, open: false })); }
+  }
+
+  // Switching the mode swaps in the matching example (only if the text is still an untouched
+  // example, so a user's own work is never overwritten).
+  function toggleMulti() {
+    setMulti((was) => {
+      const now = !was;
+      setTmpl((cur) => (cur.trim() === SINGLE_EX || cur.trim() === MULTI_EX || !cur.trim())
+        ? (now ? MULTI_EX : SINGLE_EX) : cur);
+      return now;
+    });
   }
 
   async function expand() {
-    if (!selFields.length) return toast("Select datafields in Data Explorer first.", "warn");
+    if (!selFields.length) return toast("Select datafields in the Data Explorer first.", "warn");
     if (syntax.bad) return toast(`Fix the template first — ${syntax.detail[0]}.`, "warn");
     setBusy(true);
     const d = await api.post<any>("/generate/templates/expand", {
@@ -82,16 +129,20 @@ export function TemplateStudio() {
     setOut(d);
     toast(`${d.report.valid} valid of ${d.report.total} expansions.`);
   }
+
   async function suggest() {
     if (!selFields.length) return toast("Select datafields first.", "warn");
+    setBusyS(true);
     const start = await api.post<any>("/generate/templates/suggest", {
       region: R.ctx.region, delay: R.ctx.delay, instrument: R.ctx.instrument, universe: R.ctx.universe,
       dataset_names: R.datasets.filter((d) => R.selDatasets.includes(d.id)).map((d) => d.name || d.id),
       fields: selFields.map((f) => ({ id: f.id, type: f.type, description: f.description })),
-      categories: fieldCats, max_operators: maxOps, n: 6, multi_field: multi,
+      categories: fieldCats, max_operators: maxOps, n: 8, multi_field: multi,
     });
-    if (start.error || !start.job_id) return toastErr(start.error || "could not start");
-    let s: any = {}; for (; ;) { s = await api.get(`/generate/jobs/${start.job_id}`); if (s.status !== "running") break; await new Promise((r) => setTimeout(r, 1400)); }
+    if (start.error || !start.job_id) { setBusyS(false); return toastErr(start.error || "Could not start."); }
+    let s: any = {};
+    for (; ;) { s = await api.get(`/generate/jobs/${start.job_id}`); if (s.status !== "running") break; await new Promise((r) => setTimeout(r, 1400)); }
+    setBusyS(false);
     if (s.status !== "done") return toastErr(s.error || s.status);
     const t = (s.result?.templates || []);
     if (t.length) { setTmpl(t.join("\n")); toast(`${t.length} templates suggested via ${s.result.provider}.`); }
@@ -102,35 +153,80 @@ export function TemplateStudio() {
 
   return (
     <div className="dx-split" style={{ flex: 1, minHeight: 0 }}>
-      <div className="panel panel-scroll" style={{ padding: 14 }}>
-        <div className="dx-head"><b>Template</b>
-          <span className="mut">{"{field}"} single · {"{field2}"} multi · Tab to autocomplete</span></div>
-        <textarea ref={taRef} value={tmpl} spellCheck={false} onChange={(e) => setTmpl(e.target.value)} onKeyDown={onTab} style={{ minHeight: 90 }} />
-        <div style={{ fontSize: 12, marginTop: 4, color: syntax.bad ? "var(--bad)" : "var(--ok)" }}>
-          {syntax.bad ? `⚠ ${syntax.bad} of ${syntax.total} need a fix — ${syntax.detail.join("; ")}` : `✓ ${syntax.total} template(s) look OK`}
+      {/* ── editor ── */}
+      <div className="panel tpl-panel">
+        <div className="dx-head">
+          <b>Template</b>
+          <span className="tpl-tag">{"{field}"} single · {"{field2}"} multi · type an operator, Tab / ↑↓ + Enter</span>
         </div>
-        <div className="dx-filters" style={{ marginTop: 8 }}>
-          <span className={"pill" + (multi ? " on" : "")} onClick={() => setMulti((v) => !v)}>multi-field</span>
-          <label className="fld" style={{ width: 90 }}><span>Max ops</span><input type="number" min={1} max={12} value={maxOps} onChange={(e) => setMaxOps(Math.max(1, Math.min(12, +e.target.value || 4)))} /></label>
-        </div>
-        <div className="mut" style={{ fontSize: 11, marginTop: 8, marginBottom: 4 }}>vec_* for VECTOR fields</div>
-        <div className="dx-filters wrap">{VEC.map((v) => <span key={v} className={"pill" + (vecOps.includes(v) ? " on" : "")} onClick={() => setVecOps((x) => x.includes(v) ? x.filter((y) => y !== v) : [...x, v])}>{v}</span>)}</div>
-        <div className="dx-filters" style={{ marginTop: 10 }}>
-          <button className="btn" onClick={expand} disabled={busy}>{busy ? <><span className="spin" /> expanding…</> : "Preview & validate"}</button>
-          <button className="btn ghost sm" onClick={suggest}>✦ Suggest from data</button>
+        <div className="tpl-body">
+          <div className="tpl-editor">
+            <textarea
+              ref={taRef} value={tmpl} spellCheck={false}
+              onChange={(e) => { setTmpl(e.target.value); refreshAc(e.currentTarget); }}
+              onKeyDown={onKeyDown}
+              onKeyUp={(e) => { if (["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) refreshAc(e.currentTarget); }}
+              onBlur={() => setTimeout(() => setAc((a) => ({ ...a, open: false })), 120)}
+            />
+            {ac.open ? (
+              <div className="tpl-ac">
+                {ac.matches.map((o, i) => (
+                  <div key={o.name} className={"tpl-ac-item" + (i === ac.idx ? " on" : "")}
+                    onMouseEnter={() => setAc((a) => ({ ...a, idx: i }))}
+                    onMouseDown={(e) => { e.preventDefault(); insertOp(o); }}>
+                    <span>{o.name}</span>
+                    <span className="sig">({(o.params || []).join(", ")})</span>
+                  </div>
+                ))}
+                <div className="tpl-ac-hint">↑↓ to move · Enter / Tab to insert · Esc to dismiss</div>
+              </div>
+            ) : null}
+          </div>
+
+          <div style={{ fontSize: 12, marginTop: 6, color: syntax.bad ? "var(--bad)" : "var(--ok)" }}>
+            {syntax.bad ? `⚠ ${syntax.bad} of ${syntax.total} need a fix — ${syntax.detail.join("; ")}` : `✓ ${syntax.total} template(s) look OK`}
+          </div>
+
+          <div className="dx-filters" style={{ marginTop: 10 }}>
+            <span className={"pill" + (multi ? " on" : "")} onClick={toggleMulti}>Multi-field</span>
+            <label className="fld" style={{ width: 96 }}><span>Max ops</span>
+              <input type="number" min={1} max={12} value={maxOps}
+                onChange={(e) => setMaxOps(Math.max(1, Math.min(12, +e.target.value || 4)))} /></label>
+          </div>
+
+          <div className="mut" style={{ fontSize: 11, marginTop: 10, marginBottom: 4 }}>
+            Vector operators — VECTOR fields ({nVec} selected) are wrapped in one of these
+          </div>
+          <div className="dx-filters wrap">
+            {VEC.map((v) => <span key={v} className={"pill" + (vecOps.includes(v) ? " on" : "")}
+              onClick={() => setVecOps((x) => x.includes(v) ? x.filter((y) => y !== v) : [...x, v])}>{v}</span>)}
+          </div>
+
+          <div className="dx-filters" style={{ marginTop: 12 }}>
+            <button className="btn" onClick={expand} disabled={busy || busyS}>
+              {busy ? <><span className="spin" /> Expanding…</> : "Preview & Validate"}</button>
+            <button className="btn ghost" onClick={suggest} disabled={busy || busyS}>
+              {busyS ? <><span className="spin" /> Suggesting…</> : "✦ Suggest From Data"}</button>
+          </div>
         </div>
       </div>
 
-      <div className="panel panel-scroll" style={{ padding: 14 }}>
-        <div className="dx-head"><b>Expansions</b>
+      {/* ── expansions (header sticks; only the table scrolls) ── */}
+      <div className="panel tpl-panel">
+        <div className="dx-head">
+          <b>Expansions</b>
           {out ? <span className="mut">{out.report.valid} valid · {out.report.rejected} rejected</span> : null}
-          {valid.length ? <button className="btn sm" style={{ marginLeft: "auto" }} onClick={() => { R.setPending(valid); nav("/simulate"); }}>Send {valid.length} to Simulate →</button> : null}</div>
-        {!out ? <div className="empty">Select fields, write a template, and Preview. VECTOR fields fan out across your vec_* choices; multi-field takes a bounded product.</div> :
-          <table><thead><tr><th></th><th>expansion</th><th>issues</th></tr></thead>
-            <tbody>{out.results.map((r: any, i: number) => (
-              <tr key={i}><td><span className={"badge " + (r.ok ? "ok" : "bad")}>{r.ok ? "ok" : "rej"}</span></td>
-                <td><code style={{ fontSize: 11 }}>{r.expr}</code></td>
-                <td className="mut" style={{ fontSize: 11 }}>{(r.issues || []).join(", ")}</td></tr>))}</tbody></table>}
+          {valid.length ? <button className="btn sm" style={{ marginLeft: "auto" }}
+            onClick={() => { R.setPending(valid); nav("/simulate"); }}>Send {valid.length} To Simulate →</button> : null}
+        </div>
+        <div className="tpl-body">
+          {!out ? <div className="empty">Select fields, write a template, and Preview. VECTOR fields fan out across your vec_* choices; multi-field takes a bounded product.</div> :
+            <table><thead><tr><th></th><th>Expansion</th><th>Issues</th></tr></thead>
+              <tbody>{out.results.map((r: any, i: number) => (
+                <tr key={i}><td><span className={"badge " + (r.ok ? "ok" : "bad")}>{r.ok ? "ok" : "rej"}</span></td>
+                  <td><code style={{ fontSize: 11 }}>{r.expr}</code></td>
+                  <td className="mut" style={{ fontSize: 11 }}>{(r.issues || []).join(", ")}</td></tr>))}</tbody></table>}
+        </div>
       </div>
     </div>
   );

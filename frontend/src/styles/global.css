@@ -52,11 +52,16 @@ button { font-family: inherit; }
   border-radius: var(--radius);
   box-shadow: var(--shadow);
   min-height: 0;                    /* lets it shrink inside a grid without overflowing */
+  min-width: 0;                     /* …and stops wide content forcing horizontal overflow */
   display: flex;
   flex-direction: column;
   overflow: auto;                   /* a panel taller than its slot scrolls INSIDE itself */
 }
-.panel-scroll { flex: 1; min-height: 0; overflow: auto; }
+.panel-scroll { flex: 1; min-height: 0; min-width: 0; overflow-y: auto; overflow-x: hidden; }
+
+/* Long expressions / ids wrap instead of forcing a horizontal scrollbar inside a panel. */
+.panel code, td code, .panel-scroll code { overflow-wrap: anywhere; word-break: break-word; }
+td { word-break: break-word; }
 
 .btn {
   display: inline-flex; align-items: center; gap: 7px;

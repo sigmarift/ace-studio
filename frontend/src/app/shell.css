@@ -27,8 +27,9 @@
   flex-direction: column;
 }
 /* The single screen mounted here fills the content box and is bounded to it, so its own
-   .panel-scroll / .panel children are the only things that scroll. */
-.shell-content > * { flex: 1; min-height: 0; }
+   .panel-scroll / .panel children are the only things that scroll. min-width:0 stops wide
+   content (long expressions, tables) from forcing horizontal overflow. */
+.shell-content > * { flex: 1; min-height: 0; min-width: 0; }
 
 /* thin footer strip */
 .shell-foot {
