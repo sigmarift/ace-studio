@@ -36,11 +36,14 @@ button { font-family: inherit; }
 
 ::selection { background: var(--acc); color: var(--acc-fg); }
 
-/* thin, unobtrusive scrollbars for the panels that do scroll */
-*::-webkit-scrollbar { width: 9px; height: 9px; }
-*::-webkit-scrollbar-thumb { background: #ffffff1f; border-radius: 20px; }
-*::-webkit-scrollbar-thumb:hover { background: #ffffff33; }
+/* Thin, fully transparent-track scrollbars. The thumb is a faint translucent overlay that
+   only firms up on hover, so scrolling never adds a solid gutter to a panel. */
+* { scrollbar-width: thin; scrollbar-color: rgba(255, 255, 255, .16) transparent; }
+*::-webkit-scrollbar { width: 8px; height: 8px; background: transparent; }
 *::-webkit-scrollbar-track { background: transparent; }
+*::-webkit-scrollbar-corner { background: transparent; }
+*::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, .14); border-radius: 20px; }
+*::-webkit-scrollbar-thumb:hover { background: rgba(255, 255, 255, .30); }
 
 /* ── shared primitives ─────────────────────────────────────────────────────────── */
 .panel {

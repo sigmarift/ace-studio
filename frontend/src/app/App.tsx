@@ -15,7 +15,6 @@ import { PromptLibrary } from "../features/prompts/PromptLibrary";
 import { SuperAlpha } from "../features/super/SuperAlpha";
 import { OperatorAtlas } from "../features/operators/OperatorAtlas";
 import { Settings } from "../features/settings/Settings";
-import { Support } from "../features/support/Support";
 import { StrategyAtlas } from "../features/strategy/StrategyAtlas";
 import { RegionAtlas } from "../features/regions/RegionAtlas";
 import { SuccessDonation } from "../features/tier/SuccessDonation";
@@ -45,7 +44,6 @@ const SCREENS: Record<string, ComponentType> = {
   "/super": SuperAlpha,
   "/operators": OperatorAtlas,
   "/settings": Settings,
-  "/support": Support,
   "/strategies": StrategyAtlas,
   "/regions": RegionAtlas,
   "/tier": SuccessDonation,

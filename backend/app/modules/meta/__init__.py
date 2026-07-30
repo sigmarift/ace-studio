@@ -44,7 +44,6 @@ NAV = [
     {"group": "System", "items": [
         {"id": "tier", "path": "/tier", "label": "Success & Donation", "icon": "heart", "ready": True},
         {"id": "settings", "path": "/settings", "label": "Settings", "icon": "settings", "ready": True},
-        {"id": "support", "path": "/support", "label": "Support", "icon": "help", "ready": True},
     ]},
 ]
 
