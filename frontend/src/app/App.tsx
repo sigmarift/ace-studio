@@ -25,7 +25,7 @@ import { Placeholder } from "../features/common/Placeholder";
 import { useAutoScale } from "../lib/useAutoScale";
 import { ResearchProvider } from "../lib/store";
 import { ToastProvider } from "../lib/toast";
-import { SessionProvider } from "../lib/session";
+import { SessionProvider, useSession } from "../lib/session";
 import { LoginGate } from "./LoginGate";
 import { CommandPalette } from "./CommandPalette";
 import { api } from "../lib/api";
@@ -85,16 +85,26 @@ export function App() {
                 </Routes>
               </ErrorBoundary>
             </main>
-            <footer className="shell-foot">
-              <span>ACE Studio</span><span className="sep">·</span>
-              <span>local alpha research studio</span>
-              <span className="right">Happy researching — may your alphas be many and uncorrelated ✦ · ⌘K to search</span>
-            </footer>
+            <ShellFooter />
           </div>
         </div>
         <CommandPalette nav={nav} open={cmdOpen} setOpen={setCmdOpen} />
         </SessionProvider>
       </ResearchProvider>
     </ToastProvider>
+  );
+}
+
+// Footer is hidden while the "no session" login banner is up, so the yellow prompt owns the
+// bottom of the shell and nothing competes with it. It returns once a session exists.
+function ShellFooter() {
+  const { s, loading } = useSession();
+  if (!loading && !s.ok) return null;
+  return (
+    <footer className="shell-foot">
+      <span>ACE Studio</span><span className="sep">·</span>
+      <span>local alpha research studio</span>
+      <span className="right">Happy researching — may your alphas be many and uncorrelated ✦ · ⌘K to search</span>
+    </footer>
   );
 }
