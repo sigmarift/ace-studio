@@ -160,7 +160,9 @@ def suggest(kind, region, delay, instrument, universe, n, own, progress) -> dict
             pass
         op_summary = wqb_llm._build_operator_summary(_scoped_ops("SELECTION"))
         own_rule = ("EVERY selection MUST begin with the bare token `own &&` so ONLY the user's own alphas "
-                    "are selected.\n" if own else "")
+                    "are selected. When filtering to `own`, keep the rest SIMPLE — one or two plain conditions "
+                    "(e.g. `own && turnover < 0.3`); do NOT stack complicated multi-clause filters.\n"
+                    if own else "")
         meta = ("You are writing SELECTION expressions for a WorldQuant BRAIN SuperAlpha — a boolean filter over "
                 "ALPHA ATTRIBUTES (not datafields) choosing which of the user's alphas combine.\n"
                 f"Region {region}, delay {delay}, {instrument}. Categories: {', '.join(cats) or 'unknown'}.\n"
@@ -168,23 +170,44 @@ def suggest(kind, region, delay, instrument, universe, n, own, progress) -> dict
                 f"These do NOT exist and are rejected: {', '.join(V.SELECTION_NON_VARIABLES)} — there is NO way "
                 "to filter on performance (sharpe/fitness/returns).\n"
                 f"Propose {n} DIVERSE selections. " + own_rule +
-                f"Each needs >= {SUPER_MIN_COMPONENTS} components, so keep them broad (2-3 conditions). String "
+                f"Each needs >= {SUPER_MIN_COMPONENTS} components, so keep them broad. String "
                 'values in double quotes (in(datacategories, "news")), numbers bare (turnover < 0.3).\n'
                 f"=== SELECTION OPERATORS ===\n{op_summary}\nReturn ONLY a JSON array of selection strings.")
     else:
         op_summary = wqb_llm._build_operator_summary(_scoped_ops("COMBO"))
         meta = ("You are writing COMBO expressions for a WorldQuant BRAIN SuperAlpha — they weight the selected "
-                "component alphas.\n"
-                f"Propose {n} DIVERSE combos. Reference forms: `1` (equal weight); "
-                "`stats = generate_stats(alpha); ts_ir(stats.returns, 500)` (info-ratio weight). `alpha` is the "
-                "component; generate_stats(alpha) has .returns/.pnl/.sharpe; statements chain with ; the LAST "
-                "being the weight.\n"
-                f"=== COMBO OPERATORS ===\n{op_summary}\nReturn ONLY a JSON array of combo strings.")
+                "component alphas. Combos operate on the component `alpha` and its STATISTICS, never on datafields.\n"
+                "HARD RULES — follow EXACTLY, anything else is rejected:\n"
+                "1. The ONLY way to get statistics is `s = generate_stats(alpha)`. generate_stats takes EXACTLY "
+                "ONE argument, the bare token `alpha` — never a number, field, or anything else.\n"
+                "2. The stats object `s` exposes ONLY these members (attribute access): s.returns, s.pnl, "
+                "s.sharpe. NEVER invent any other stat (no s.fitness, s.turnover, s.ir, …) — that is a hallucination.\n"
+                "3. Build the weight from those stats using the COMBO operators listed below — but NEVER any "
+                "group_* operator (groups don't exist for combos).\n"
+                "4. Allowed shapes: `1` (equal weight); the predefined `combo_a`; or "
+                "`s = generate_stats(alpha); <op>(s.returns|s.pnl|s.sharpe, <window>)` where the LAST statement is "
+                "the weight, e.g. `s = generate_stats(alpha); ts_arg_max(s.returns, 120)` or "
+                "`s = generate_stats(alpha); ts_ir(s.returns, 500)`.\n"
+                f"Propose {n} DIVERSE, VALID combos following the shapes above.\n"
+                f"=== COMBO OPERATORS (non-group only) ===\n{op_summary}\nReturn ONLY a JSON array of combo strings.")
     progress(message=f"writing {kind} expressions…")
     res = L.MultiLLM(chain).generate_list(meta, n=n)
     exprs = [e.strip() for e in res.expressions if e.strip()]
     if kind == "selection" and own:
         exprs = [e if _HAS_OWN.search(e) else f"own && {e}" for e in exprs]
+    if kind == "combo":
+        import re as _re
+        def _combo_ok(e: str) -> bool:
+            if _re.search(r"\bgroup_\w+\s*\(", e, _re.I):         # no group operators in combos
+                return False
+            for arg in _re.findall(r"generate_stats\s*\(([^)]*)\)", e, _re.I):
+                if arg.strip() != "alpha":                       # generate_stats takes ONLY alpha
+                    return False
+            for member in _re.findall(r"\bstats?\s*\.\s*(\w+)", e) + _re.findall(r"\bs\s*\.\s*(\w+)", e):
+                if member.lower() not in ("returns", "pnl", "sharpe"):   # no hallucinated stats
+                    return False
+            return True
+        exprs = [e for e in exprs if _combo_ok(e)] or ["1"]      # never return nothing
     val = _validator(kind.upper())
     valid, rejected = val.partition(exprs)
     return {"kind": kind, "expressions": valid, "provider": res.provider, "model": res.model,
