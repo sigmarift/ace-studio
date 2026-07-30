@@ -87,6 +87,25 @@ def status() -> dict:
     }
 
 
+def activate(licence: dict) -> dict:
+    """Redeem a signed licence for THIS device: verify offline, and only if it matches this
+    device write it locally so the unlock persists. Returns the fresh status either way."""
+    did = device_id()
+    ok = bool(licence) and not _placeholder_key() and _verify(licence, did)
+    if ok:
+        try:
+            _licence_path().write_text(json.dumps(licence))
+        except Exception:
+            pass
+    st = status()
+    st["activated"] = ok
+    if not ok:
+        st["reason"] = ("licensing isn't enabled on this build yet"
+                        if _placeholder_key() else
+                        "that licence doesn't match this device")
+    return st
+
+
 def is_premium() -> bool:
     """Shared gate other modules can consult. Never blocks core research — only
     scale/convenience features should call this."""

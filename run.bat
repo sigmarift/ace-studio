@@ -10,6 +10,18 @@ echo(
 echo   ACE Studio v2
 echo   -------------
 
+REM ---- Auto-update (recipients only) --------------------------------------
+REM  On a shared install (no .git folder) with an update_url.txt, pull the latest
+REM  code and overlay it — local state (data\, .venv, node_modules, session) is kept.
+REM  Skipped automatically on a dev machine, where a .git folder is present.
+if not exist ".git" if exist "update_url.txt" (
+  echo [update] checking for a newer version...
+  set "UPD_TOKEN="
+  if exist "update_token.txt" set /p UPD_TOKEN=<update_token.txt
+  set /p UPD_URL=<update_url.txt
+  powershell -NoProfile -ExecutionPolicy Bypass -File "_update.ps1" -Url "%UPD_URL%" -Dest "%~dp0" -Token "%UPD_TOKEN%"
+)
+
 REM ---- Python backend: venv + deps ----------------------------------------
 if not exist "backend\.venv\Scripts\python.exe" (
   echo [setup] creating Python virtual environment...
@@ -28,9 +40,17 @@ if not exist "frontend\node_modules" (
   popd
 )
 
-REM ---- Launch both --------------------------------------------------------
+REM ---- Launch: backend FIRST, then wait until it answers, then frontend -----
 echo [run] starting backend on http://127.0.0.1:8766
 start "ACE backend" cmd /c ""%PY%" -m uvicorn app.main:app --app-dir backend --host 127.0.0.1 --port 8766 --reload"
+
+echo [run] waiting for the backend to come up...
+powershell -NoProfile -Command "$n=0; while($n -lt 90){ try{ (Invoke-WebRequest -UseBasicParsing 'http://127.0.0.1:8766/api' -TimeoutSec 2) | Out-Null; exit 0 }catch{ Start-Sleep -Milliseconds 800; $n++ } }; exit 1"
+if errorlevel 1 (
+  echo [warn] backend did not respond in time. Check the "ACE backend" window for errors.
+) else (
+  echo [run] backend is up.
+)
 
 echo [run] starting frontend on http://localhost:5173
 pushd frontend

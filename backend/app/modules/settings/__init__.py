@@ -9,7 +9,7 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-from app.brain import engine  # noqa: F401 — puts studio/ on the path + loads keys into env
+from app.brain import engine  # noqa: F401 — loads the vendored engine + keys into env
 
 import keys as keymgr          # noqa: E402
 import session_manager as sm   # noqa: E402

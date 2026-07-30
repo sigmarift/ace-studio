@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import json
 
-from app.brain import engine  # noqa: F401  — ensures studio/ is importable
+from app.brain import engine  # noqa: F401  — loads the vendored engine
 
 import llm_providers as L  # noqa: E402
 import keys as keymgr       # noqa: E402

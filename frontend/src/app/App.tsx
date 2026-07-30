@@ -1,5 +1,6 @@
 import { useEffect, useState, type ComponentType } from "react";
-import { Routes, Route } from "react-router-dom";
+import { Routes, Route, useLocation } from "react-router-dom";
+import { ErrorBoundary } from "./ErrorBoundary";
 import { Sidebar } from "./layout/Sidebar";
 import { Header } from "./layout/Header";
 import { CommandCenter } from "../features/command/CommandCenter";
@@ -54,6 +55,7 @@ export function App() {
   useTheme();   // apply the remembered light/dark theme on load
   const [nav, setNav] = useState<NavGroup[]>([]);
   const [cmdOpen, setCmdOpen] = useState(false);
+  const { pathname } = useLocation();
   useEffect(() => { api.get<{ nav: NavGroup[] }>("/meta/nav").then((d) => setNav(d.nav ?? [])); }, []);
   const items = nav.flatMap((g) => g.items);
 
@@ -65,22 +67,24 @@ export function App() {
           <div className="shell-main">
             <Header nav={nav} onSearch={() => setCmdOpen(true)} />
             <main className="shell-content">
-              <Routes>
-                {items.map((it) => {
-                  const Screen = SCREENS[it.path];
-                  return (
-                    <Route key={it.id} path={it.path}
-                      element={Screen ? <Screen /> : <Placeholder title={it.label} ready={it.ready} />} />
-                  );
-                })}
-                <Route path="/" element={<CommandCenter />} />
-                <Route path="*" element={<Placeholder title="Not found" ready={false} />} />
-              </Routes>
+              <ErrorBoundary key={pathname}>
+                <Routes>
+                  {items.map((it) => {
+                    const Screen = SCREENS[it.path];
+                    return (
+                      <Route key={it.id} path={it.path}
+                        element={Screen ? <Screen /> : <Placeholder title={it.label} ready={it.ready} />} />
+                    );
+                  })}
+                  <Route path="/" element={<CommandCenter />} />
+                  <Route path="*" element={<Placeholder title="Not found" ready={false} />} />
+                </Routes>
+              </ErrorBoundary>
             </main>
             <footer className="shell-foot">
               <span>ACE Studio</span><span className="sep">·</span>
               <span>local alpha research studio</span>
-              <span className="right">runs entirely on your machine · press ⌘K to search</span>
+              <span className="right">Happy researching — may your alphas be many and uncorrelated ✦ · ⌘K to search</span>
             </footer>
           </div>
         </div>

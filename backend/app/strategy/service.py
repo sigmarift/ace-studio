@@ -7,7 +7,7 @@ concrete way to build it, and can be pushed to the Research Lab or Generation.
 
 from __future__ import annotations
 
-from app.brain import engine  # noqa: F401 — studio path
+from app.brain import engine  # noqa: F401 — loads the vendored engine
 from app.core.device import device_seed
 
 import llm_providers as L  # noqa: E402

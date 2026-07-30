@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import time
 
-from app.brain import engine  # ensures studio/ is importable + gives cached operators
+from app.brain import engine  # loads the vendored engine + gives cached operators
 
 import validator as V      # noqa: E402
 import llm_providers as L  # noqa: E402

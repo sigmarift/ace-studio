@@ -30,8 +30,8 @@ export function DataExplorer() {
   async function fetchDatasets() {
     setBusyDs(true);
     const q = new URLSearchParams({
-      region: R.ctx.region, universe: R.ctx.universe, delay: String(R.ctx.delay),
-      instrument_type: R.ctx.instrument,
+      region: R.ctx.region || "USA", universe: R.ctx.universe || "TOP3000", delay: String(R.ctx.delay ?? 1),
+      instrument_type: R.ctx.instrument || "EQUITY",
     });
     const d = await api.get<{ datasets: Dataset[]; error?: string }>(`/data/datasets?${q}`);
     setBusyDs(false);

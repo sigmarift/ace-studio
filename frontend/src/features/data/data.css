@@ -3,8 +3,11 @@
 .dx-ctx { padding: 12px 14px; }
 .dx-ctx-row { display: grid; grid-template-columns: repeat(4, 1fr) auto; gap: 10px; align-items: end; }
 
-.dx-split { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; flex: 1; min-height: 0; }
-.dx-panel { padding: 12px 14px; }
+/* minmax(0,1fr) is the key: without it the grid row sizes to CONTENT, so a tall panel
+   overflows the screen instead of scrolling inside. This constrains every dx-split panel
+   to the row height and lets its own overflow (or a .panel-scroll child) scroll. */
+.dx-split { display: grid; grid-template-columns: 1fr 1fr; grid-auto-rows: minmax(0, 1fr); gap: 12px; flex: 1; min-height: 0; }
+.dx-panel { padding: 12px 14px; min-height: 0; }
 
 .dx-head { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
 .dx-head b { font-size: 14px; }

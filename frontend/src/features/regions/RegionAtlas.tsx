@@ -21,8 +21,12 @@ export function RegionAtlas() {
   const cur = regions.find((r) => r.region === sel);
 
   function useRegion(r: Reg) {
-    R.setCtx({ region: r.region, delay: r.delays.includes(R.ctx.delay) ? R.ctx.delay : r.delays[0], universe: r.universes[0] });
-    toast(`Working region set to ${r.region}.`);
+    // Robust even when options are thin: fall back to a sensible delay/universe so a
+    // dataset fetch from the Data Explorer always has a valid context.
+    const delay = (r.delays && r.delays.includes(R.ctx.delay)) ? R.ctx.delay : (r.delays?.[0] ?? 1);
+    const universe = (r.universes && r.universes[0]) || R.ctx.universe || "TOP3000";
+    R.setCtx({ region: r.region, delay, universe });
+    toast(`Working region set to ${r.region} · ${universe} · D${delay}. Fetch datasets in the Data Explorer.`);
   }
 
   return (

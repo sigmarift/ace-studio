@@ -17,7 +17,8 @@ export function CommandCenter() {
   const [up, setUp] = useState(false);
 
   useEffect(() => {
-    api.get<Summary>("/analytics/summary").then(setS);
+    // only accept a well-formed summary; an error response (backend down) has no diversity
+    api.get<Summary & { error?: string }>("/analytics/summary").then((d) => { if (!d.error) setS(d); });
     api.get<{ version?: string; error?: string }>("/health/ping").then((d) => setUp(!d.error));
   }, []);
 
@@ -26,7 +27,7 @@ export function CommandCenter() {
     { label: "Success rate", value: rate == null ? "—" : `${rate}%`, hint: "passed the gate / simulated" },
     { label: "Submittable", value: s?.passed ?? "—", hint: "alphas clearing every metric" },
     { label: "Simulated", value: s?.total ?? "—", hint: "total judged so far" },
-    { label: "Diversity", value: s ? s.diversity.operators : "—", hint: "distinct operators explored" },
+    { label: "Diversity", value: s?.diversity?.operators ?? "—", hint: "distinct operators explored" },
   ];
 
   return (
@@ -67,7 +68,7 @@ export function CommandCenter() {
               <ActionCard onClick={() => nav("/research")} title="Research a new idea"
                 body="Turn a mechanism (or a research paper) into grounded hypotheses in the Research Lab." />
               <ActionCard onClick={() => nav("/generate")} title="Generate with more diversity"
-                body={`You have explored ${s?.diversity.operators ?? 0} distinct operators — the diversity engine will steer you toward the ones you haven't used.`} />
+                body={`You have explored ${s?.diversity?.operators ?? 0} distinct operators — the diversity engine will steer you toward the ones you haven't used.`} />
               <ActionCard onClick={() => nav("/knowledge")} title="Go cross-region"
                 body="The Knowledge Graph shows where your best datasets also exist in other regions — replay a winning idea there." />
               <ActionCard onClick={() => nav("/portfolio")} title="Find an uncorrelated set"
