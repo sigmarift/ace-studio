@@ -10,6 +10,8 @@ REM              session.pkl      your authenticated BRAIN session
 REM              ace.log          run logs (may contain expressions / alpha ids)
 REM              .env             any local secrets/overrides
 REM              support_token.txt
+REM              .claude          your local Claude Code config + memory (never shared)
+REM              secrets          any secrets folder that happens to sit in the tree
 REM              backend\.venv, frontend\node_modules, frontend\dist, __pycache__, .git
 REM
 REM  The recipient unzips, opens the "ACE Studio" folder, and double-clicks run.bat.
@@ -35,7 +37,7 @@ REM   /E   include subdirectories (even empty)
 REM   /XD  exclude directories   /XF exclude files
 REM Excluding "%CD%\data" by full path drops only the top-level data\ folder.
 robocopy "." "%OUTDIR%" /E ^
-  /XD ".git" ".venv" "node_modules" "__pycache__" ".ipynb_checkpoints" "dist" "%CD%\data" ^
+  /XD ".git" ".claude" "secrets" ".venv" "node_modules" "__pycache__" ".ipynb_checkpoints" "dist" "%CD%\data" ^
   /XF "session.pkl" "ace.log" "support_token.txt" ".env" "*.pyc" >nul
 if errorlevel 8 (
   echo [error] robocopy failed while copying files. Nothing was zipped.
