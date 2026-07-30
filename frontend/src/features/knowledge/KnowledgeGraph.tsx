@@ -1,47 +1,88 @@
 import { useEffect, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { api } from "../../lib/api";
 import { useResearch } from "../../lib/store";
+import { usePersistentState } from "../../lib/persist";
+import { useToast } from "../../lib/toast";
+import "../data/data.css";
 
 interface Overview {
   datasets: number; fields: number; regions: string[];
   cross_region_concepts: number; categories: { category: string; count: number }[];
 }
-interface Twin { dataset_id: string; region: string; delay: number; name: string; category: string; exact: boolean; score: number; }
+interface Twin {
+  dataset_id: string; region: string; delay: number; name: string; category: string;
+  exact: boolean; score: number; ai_related?: boolean; ai_reason?: string;
+}
+interface Sim { dataset_id: string; name: string; category?: string; score: number; ai_related?: boolean; ai_reason?: string; }
 
-// The Knowledge Graph screen surfaces what the DB has learned across every fetch: how much
-// data it knows, and — for any dataset — the same concept in OTHER regions (twins) plus
-// related datasets in the SAME region. This is the cross-region intelligence in action.
+// The Knowledge Graph surfaces what the DB has learned across every fetch. Relationships are
+// found in two stages: (1) a fast lexical pass (token cosine over names/descriptions) proposes
+// candidates, and (2) an optional AI verification prunes coincidental word-matches so only
+// genuinely related concepts remain. "Twins" are the SAME concept found in OTHER regions — the
+// basis of cross-region research.
 export function KnowledgeGraph() {
   const R = useResearch();
+  const nav = useNavigate();
+  const { toast, toastErr } = useToast();
   const [ov, setOv] = useState<Overview | null>(null);
-  const [pick, setPick] = useState("");
-  const [twins, setTwins] = useState<Twin[] | null>(null);
-  const [similar, setSimilar] = useState<{ dataset_id: string; name: string; score: number }[]>([]);
-  const [name, setName] = useState("");
+  const [pick, setPick] = usePersistentState("kg:pick", "");
+  const [twins, setTwins] = usePersistentState<Twin[] | null>("kg:twins", null);
+  const [similar, setSimilar] = usePersistentState<Sim[]>("kg:similar", []);
+  const [name, setName] = usePersistentState("kg:name", "");
+  const [aiOnly, setAiOnly] = usePersistentState("kg:aionly", false);
+  const [busy, setBusy] = useState("");   // "" | "twins" | "similar"
 
-  const refresh = () => api.get<Overview>("/knowledge/overview").then(setOv);
-  useEffect(() => { refresh(); }, []);
+  useEffect(() => { api.get<Overview>("/knowledge/overview").then(setOv); }, []);
 
   async function lookup(id: string) {
     setPick(id);
     if (!id) { setTwins(null); return; }
     const t = await api.get<{ twins: Twin[]; name: string }>(`/knowledge/dataset/${id}/twins?region=${R.ctx.region}&delay=${R.ctx.delay}`);
     setTwins(t.twins || []); setName(t.name || id);
-    const s = await api.get<{ similar: any[] }>(`/knowledge/dataset/${id}/similar?region=${R.ctx.region}&delay=${R.ctx.delay}`);
+    const s = await api.get<{ similar: Sim[] }>(`/knowledge/dataset/${id}/similar?region=${R.ctx.region}&delay=${R.ctx.delay}`);
     setSimilar(s.similar || []);
   }
 
+  async function verify(kind: "twins" | "similar") {
+    const cands = (kind === "twins" ? (twins || []) : similar).map((c: any) => ({
+      dataset_id: c.dataset_id, name: c.name, description: "", category: c.category || "",
+      region: c.region || R.ctx.region,
+    }));
+    if (!cands.length) return;
+    setBusy(kind);
+    const start = await api.post<any>("/knowledge/judge", { base_id: pick, region: R.ctx.region, delay: R.ctx.delay, candidates: cands });
+    if (start.error || !start.job_id) { setBusy(""); return toastErr(start.error || "Could not start."); }
+    let s: any = {}; for (; ;) { s = await api.get(`/knowledge/jobs/${start.job_id}`); if (s.status !== "running") break; await new Promise((r) => setTimeout(r, 1400)); }
+    setBusy("");
+    if (s.status !== "done") return toastErr(s.error || s.status);
+    const judged = s.result?.judged || [];
+    const byId: Record<string, any> = {}; judged.forEach((j: any) => { byId[j.dataset_id] = j; });
+    if (kind === "twins") setTwins((twins || []).map((t) => ({ ...t, ...byId[t.dataset_id] })));
+    else setSimilar(similar.map((t) => ({ ...t, ...byId[t.dataset_id] })));
+    const kept = judged.filter((j: any) => j.ai_related).length;
+    toast(`AI confirmed ${kept} of ${judged.length} relationships make sense.`, "ok");
+  }
+
   const quick = R.selDatasets.slice(0, 8);
+  const showTwins = (twins || []).filter((t) => !aiOnly || t.ai_related !== false);
+  const showSim = similar.filter((t) => !aiOnly || t.ai_related !== false);
+
+  function researchHere(region: string, delay: number) {
+    R.setCtx({ region, delay });
+    toast(`Working region set to ${region} · D${delay}. Fetch its datasets in the Data Explorer, then research.`);
+    nav("/data");
+  }
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 12, flex: 1, minHeight: 0 }}>
       {/* stats */}
       <div style={{ display: "grid", gridTemplateColumns: "repeat(4,1fr)", gap: 12 }}>
         {[
-          { l: "Datasets known", v: ov?.datasets ?? "—" },
-          { l: "Fields known", v: ov?.fields ?? "—" },
+          { l: "Datasets Known", v: ov?.datasets ?? "—" },
+          { l: "Fields Known", v: ov?.fields ?? "—" },
           { l: "Regions", v: ov?.regions?.length ?? "—" },
-          { l: "Cross-region concepts", v: ov?.cross_region_concepts ?? "—" },
+          { l: "Cross-Region Concepts", v: ov?.cross_region_concepts ?? "—" },
         ].map((k) => (
           <div key={k.l} className="panel" style={{ padding: 14 }}>
             <div className="mut" style={{ fontSize: 11, textTransform: "uppercase", letterSpacing: ".5px" }}>{k.l}</div>
@@ -51,46 +92,73 @@ export function KnowledgeGraph() {
       </div>
 
       <div className="dx-split" style={{ flex: 1, minHeight: 0 }}>
-        {/* lookup */}
-        <div className="panel" style={{ padding: 14 }}>
-          <div className="dx-head"><b>Cross-region twins</b>
-            <span className="mut">the same concept in other regions</span></div>
+        {/* twins */}
+        <div className="panel dx-panel">
+          <div className="dx-head"><b>Cross-Region Twins</b>
+            <span className="mut">The same concept in other regions</span>
+            {(twins || []).length ? <button className="btn ghost sm" style={{ marginLeft: "auto" }} onClick={() => verify("twins")} disabled={!!busy}>
+              {busy === "twins" ? <><span className="spin" /> Verifying…</> : "✦ Verify With AI"}</button> : null}
+          </div>
           <div style={{ display: "flex", gap: 8, marginBottom: 8 }}>
-            <input placeholder="dataset id (e.g. news18)" value={pick}
+            <input placeholder="Dataset id (e.g. news18)" value={pick}
               onChange={(e) => setPick(e.target.value)}
               onKeyDown={(e) => e.key === "Enter" && lookup(pick.trim())} style={{ flex: 1 }} />
-            <button className="btn sm" onClick={() => lookup(pick.trim())}>Find twins</button>
+            <button className="btn sm" onClick={() => lookup(pick.trim())}>Find Twins</button>
           </div>
           {quick.length > 0 &&
             <div className="dx-filters wrap" style={{ marginBottom: 8 }}>
-              <span className="mut" style={{ fontSize: 11 }}>selected:</span>
+              <span className="mut" style={{ fontSize: 11 }}>Selected:</span>
               {quick.map((d) => <span key={d} className="pill" onClick={() => lookup(d)}>{d}</span>)}
+              {(twins || []).some((t) => t.ai_related !== undefined) ?
+                <span className={"pill" + (aiOnly ? " on" : "")} onClick={() => setAiOnly((v) => !v)}>AI-approved only</span> : null}
             </div>}
           <div className="panel-scroll">
-            {twins === null ? <div className="empty">Enter a dataset id (fetch some datasets in Data Explorer first, in one or more regions).</div> :
-              !twins.length ? <div className="empty">No twins yet for “{name}”. Fetch datasets in other regions so the DB can link them.</div> :
-                <table><thead><tr><th>region</th><th>dataset</th><th>match</th></tr></thead>
-                  <tbody>{twins.map((t, i) => (
+            {twins === null ? <div className="empty">Enter a dataset id (fetch datasets in the Data Explorer first, in one or more regions).</div> :
+              !showTwins.length ? <div className="empty">No twins for “{name}”. Fetch datasets in other regions so the DB can link them.</div> :
+                <table><thead><tr><th>Region</th><th>Dataset</th><th>Match</th><th></th></tr></thead>
+                  <tbody>{showTwins.map((t, i) => (
                     <tr key={i}><td>{t.region}</td>
-                      <td><code>{t.dataset_id}</code><div className="mut sub">{(t.name || "").slice(0, 40)}</div></td>
-                      <td>{t.exact ? <span className="badge ok">exact</span> : <span className="mut">{t.score}</span>}</td></tr>))}
+                      <td><code>{t.dataset_id}</code><div className="mut sub">{(t.name || "").slice(0, 36)}</div>
+                        {t.ai_reason ? <div className="mut sub" style={{ fontStyle: "italic" }}>{t.ai_reason}</div> : null}</td>
+                      <td>{t.exact ? <span className="badge ok">exact</span> : <span className="mut">{t.score}</span>}
+                        {t.ai_related === true ? <span className="badge ok" style={{ marginLeft: 4 }}>AI ✓</span> :
+                          t.ai_related === false ? <span className="badge bad" style={{ marginLeft: 4 }}>AI ✗</span> : null}</td>
+                      <td><button className="btn ghost sm" onClick={() => researchHere(t.region, t.delay)}>Research Here →</button></td></tr>))}
                   </tbody></table>}
           </div>
         </div>
 
-        {/* similar + categories */}
-        <div className="panel" style={{ padding: 14 }}>
-          <div className="dx-head"><b>Related in this region</b>
-            <span className="mut">spread research across similar data</span></div>
+        {/* similar + explainer */}
+        <div className="panel dx-panel">
+          <div className="dx-head"><b>Related In This Region</b>
+            <span className="mut">Spread research across similar data</span>
+            {similar.length ? <button className="btn ghost sm" style={{ marginLeft: "auto" }} onClick={() => verify("similar")} disabled={!!busy}>
+              {busy === "similar" ? <><span className="spin" /> Verifying…</> : "✦ Verify With AI"}</button> : null}
+          </div>
           <div className="panel-scroll">
-            {!similar.length ? <div className="empty">Pick a dataset on the left to see related datasets in {R.ctx.region}.</div> :
-              <table><thead><tr><th>dataset</th><th>category</th><th>similarity</th></tr></thead>
-                <tbody>{similar.map((s, i) => (
-                  <tr key={i}><td><code>{s.dataset_id}</code><div className="mut sub">{(s.name || "").slice(0, 38)}</div></td>
-                    <td className="mut">{(s as any).category || "—"}</td><td className="mut">{s.score}</td></tr>))}
+            {!showSim.length ? <div className="empty">Pick a dataset on the left to see related datasets in {R.ctx.region}.</div> :
+              <table><thead><tr><th>Dataset</th><th>Category</th><th>Match</th></tr></thead>
+                <tbody>{showSim.map((s, i) => (
+                  <tr key={i}><td><code>{s.dataset_id}</code><div className="mut sub">{(s.name || "").slice(0, 34)}</div>
+                    {s.ai_reason ? <div className="mut sub" style={{ fontStyle: "italic" }}>{s.ai_reason}</div> : null}</td>
+                    <td className="mut">{s.category || "—"}</td>
+                    <td className="mut">{s.score}{s.ai_related === true ? <span className="badge ok" style={{ marginLeft: 4 }}>AI ✓</span> : s.ai_related === false ? <span className="badge bad" style={{ marginLeft: 4 }}>AI ✗</span> : null}</td></tr>))}
                 </tbody></table>}
+
+            <div className="dx-head" style={{ marginTop: 12 }}><b>How This Works</b></div>
+            <div className="mut" style={{ fontSize: 12, lineHeight: 1.7 }}>
+              Relationships are found in two stages. First a fast <b>lexical pass</b> compares dataset names and
+              descriptions (token cosine similarity) to propose candidates. Because words can overlap by
+              coincidence, <b>Verify With AI</b> then asks the model whether each candidate is genuinely the
+              same or a substitutable concept, and drops the ones that don't make sense (with a reason).
+              <br /><br />
+              <b>Cross-region:</b> a “twin” is the same concept catalogued in another region. Use <b>Research
+              Here</b> to switch your working region to a twin's region — then research the same idea there,
+              or build it for that region in Super Alpha, to test faster and diversify across markets.
+            </div>
+
             {ov?.categories?.length ? <>
-              <div className="dx-head" style={{ marginTop: 12 }}><b>Categories learned</b></div>
+              <div className="dx-head" style={{ marginTop: 12 }}><b>Categories Learned</b></div>
               <div className="dx-filters wrap">
                 {ov.categories.slice(0, 18).map((c) =>
                   <span key={c.category} className="pill">{c.category} <span className="mut">{c.count}</span></span>)}

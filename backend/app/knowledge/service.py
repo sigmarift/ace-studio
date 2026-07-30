@@ -116,6 +116,57 @@ def overview() -> dict:
     }
 
 
+def judge_relationships(base_id: str, region: str, delay: int, candidates: list, progress=None) -> dict:
+    """AI check over lexical candidates: the cosine step finds datasets whose NAMES/DESCRIPTIONS
+    overlap, which can surface coincidental word matches. This asks an LLM whether each candidate
+    is GENUINELY the same or a closely related concept for quant research, with a one-line reason —
+    so nonsensical links are dropped rather than shown just because they share words."""
+    from app.brain import engine  # noqa: F401 — ensures the vendored LLM stack is importable
+    import llm_providers as L
+    import keys as keymgr
+
+    with SessionLocal() as db:
+        base = db.scalar(select(M.Dataset).where(M.Dataset.dataset_id == base_id))
+    base_name = base.name if base else base_id
+    base_desc = (base.description if base else "") or ""
+
+    chain = L.default_chain(keymgr.get_preferred())
+    if not chain:
+        raise RuntimeError("No LLM providers set up. Add an API key in Settings to verify relationships.")
+    if not candidates:
+        return {"judged": []}
+    lst = "\n".join(f"{i + 1}. {c.get('name') or c.get('dataset_id')} "
+                    f"[{c.get('region', region)}] — {(c.get('description') or c.get('category') or '')[:90]}"
+                    for i, c in enumerate(candidates))
+    meta = (
+        "You are validating candidate relationships between WorldQuant BRAIN datasets. A lexical filter "
+        "already proposed these because their names/descriptions overlap, but some overlaps are "
+        "coincidental. For EACH candidate decide whether it genuinely represents the SAME concept or a "
+        "closely related one that a quant could reasonably substitute or pair, versus an unrelated dataset "
+        "that merely shares words.\n"
+        f"BASE DATASET: {base_name} — {base_desc[:120]}\n"
+        f"CANDIDATES:\n{lst}\n"
+        f"Return ONLY a JSON array of {len(candidates)} strings, each: index ||| yes|no ||| short reason\n")
+    if progress:
+        progress(message=f"verifying {len(candidates)} relationships with AI…")
+    res = L.MultiLLM(chain).generate_list(meta, n=len(candidates))
+    verdicts = {}
+    for s in res.expressions:
+        parts = [p.strip() for p in str(s).split("|||")]
+        if len(parts) >= 2:
+            try:
+                idx = int("".join(ch for ch in parts[0] if ch.isdigit())) - 1
+            except ValueError:
+                continue
+            verdicts[idx] = {"related": parts[1].lower().startswith("y"),
+                             "reason": parts[2] if len(parts) > 2 else ""}
+    judged = []
+    for i, c in enumerate(candidates):
+        v = verdicts.get(i, {"related": True, "reason": ""})
+        judged.append({**c, "ai_related": v["related"], "ai_reason": v["reason"]})
+    return {"judged": judged, "provider": res.provider}
+
+
 def datasets_in_category(category: str, region: str = "", limit: int = 300) -> list:
     """Every catalogued dataset in a category (deduped by id) — so Strategy Atlas can explore
     the WHOLE category rather than a single dataset."""

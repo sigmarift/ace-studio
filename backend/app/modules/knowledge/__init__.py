@@ -6,8 +6,10 @@ module on every fetch). `on_startup` ensures the schema exists.
 
 from __future__ import annotations
 
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel
 
+from app.core.jobs import jobs
 from app.db.base import init_db
 from app.knowledge import service
 
@@ -37,3 +39,26 @@ def similar(dataset_id: str, region: str = "USA", delay: int = 1):
 @router.get("/field/{field_id}/equivalents")
 def field_equivalents(field_id: str, region: str = "USA", delay: int = 1):
     return service.field_equivalents(field_id, region, delay)
+
+
+class JudgeReq(BaseModel):
+    base_id: str
+    region: str = "USA"
+    delay: int = 1
+    candidates: list[dict] = []
+
+
+@router.post("/judge")
+def judge(req: JudgeReq):
+    """Run an AI relevance check over lexical candidates (background — it calls an LLM)."""
+    def task(progress, should_cancel):
+        return service.judge_relationships(req.base_id, req.region, req.delay, req.candidates, progress)
+    return {"job_id": jobs.submit("knowledge-judge", task)}
+
+
+@router.get("/jobs/{jid}")
+def job(jid: str):
+    j = jobs.get(jid)
+    if not j:
+        raise HTTPException(404, "no such job")
+    return j
