@@ -36,6 +36,8 @@ export function TemplateStudio() {
   const [vecOps, setVecOps] = usePersistentState<string[]>("tpl:vecops", ["vec_avg", "vec_max", "vec_min", "vec_norm"]);
   const [multi, setMulti] = usePersistentState("tpl:multi", false);
   const [maxOps, setMaxOps] = usePersistentState("tpl:maxops", 4);
+  const [field2Src, setField2Src] = usePersistentState("tpl:field2src", "same");   // same | <datasetId> | custom
+  const [customFields, setCustomFields] = usePersistentState("tpl:customfields", "");
   const [out, setOut] = usePersistentState<any | null>("tpl:out", null);
 
   const [ops, setOps] = useState<Op[]>([]);
@@ -55,6 +57,19 @@ export function TemplateStudio() {
   const fieldCats: Record<string, string> = {};
   selFields.forEach((f) => { const c = f.dataset_id && dsById[f.dataset_id]?.category_id; if (c) fieldCats[f.id] = c; });
   const nVec = selFields.filter((f) => String(f.type).toUpperCase() === "VECTOR").length;
+
+  // {field2} pool: the same selected fields, a specific selected dataset's fields, or the user's own field ids.
+  const selectedDatasets = R.datasets.filter((d) => R.selDatasets.includes(d.id));
+  const customList = customFields.split(/[\s,]+/).map((s) => s.trim()).filter(Boolean);
+  const field2Ids =
+    field2Src === "custom" ? customList :
+    field2Src === "same" ? selFields.map((f) => f.id) :
+    selFields.filter((f) => f.dataset_id === field2Src).map((f) => f.id);
+  // All fields the validator must know (selected + any custom, typed MATRIX by default).
+  const allFieldsPayload = [
+    ...selFields.map((f) => ({ id: f.id, type: f.type })),
+    ...customList.map((id) => ({ id, type: "MATRIX" })),
+  ];
 
   const syntax = useMemo(() => {
     const ls = lines(tmpl); let bad = 0; const detail: string[] = [];
@@ -121,7 +136,8 @@ export function TemplateStudio() {
     setBusy(true);
     const d = await api.post<any>("/generate/templates/expand", {
       templates: lines(tmpl), field_ids: selFields.map((f) => f.id),
-      fields: selFields.map((f) => ({ id: f.id, type: f.type })), vec_ops: vecOps,
+      field2_ids: multi ? field2Ids : [],
+      fields: allFieldsPayload, vec_ops: vecOps,
       max_operators: maxOps, multi_field: multi,
     });
     setBusy(false);
@@ -187,11 +203,31 @@ export function TemplateStudio() {
             {syntax.bad ? `⚠ ${syntax.bad} of ${syntax.total} need a fix — ${syntax.detail.join("; ")}` : `✓ ${syntax.total} template(s) look OK`}
           </div>
 
-          <div className="dx-filters" style={{ marginTop: 10 }}>
-            <span className={"pill" + (multi ? " on" : "")} onClick={toggleMulti}>Multi-field</span>
-            <label className="fld" style={{ width: 96 }}><span>Max ops</span>
-              <input type="number" min={1} max={12} value={maxOps}
-                onChange={(e) => setMaxOps(Math.max(1, Math.min(12, +e.target.value || 4)))} /></label>
+          <div style={{ display: "grid", gridTemplateColumns: "1fr auto", gap: 10, alignItems: "end", marginTop: 12,
+            padding: "10px 12px", border: "1px solid var(--line)", borderRadius: "var(--radius-sm)", background: "var(--surface-2)" }}>
+            <div>
+              <div className="mut" style={{ fontSize: 11, textTransform: "uppercase", letterSpacing: ".5px", marginBottom: 4 }}>Mode</div>
+              <div className="dx-filters">
+                <span className={"pill" + (!multi ? " on" : "")} onClick={() => multi && toggleMulti()}>Single {"{field}"}</span>
+                <span className={"pill" + (multi ? " on" : "")} onClick={() => !multi && toggleMulti()}>Multi {"{field}"} + {"{field2}"}</span>
+              </div>
+            </div>
+            <label className="fld" style={{ width: 88 }}><span>Max Ops</span>
+              <input type="number" min={1} value={maxOps}
+                onChange={(e) => setMaxOps(Math.max(1, +e.target.value || 4))} /></label>
+
+            {multi ? <div style={{ gridColumn: "1 / -1" }}>
+              <label className="fld"><span>{"{field2}"} source</span>
+                <select value={field2Src} onChange={(e) => setField2Src(e.target.value)}>
+                  <option value="same">Same selected fields</option>
+                  {selectedDatasets.map((d) => <option key={d.id} value={d.id}>Dataset · {d.name || d.id}</option>)}
+                  <option value="custom">My own field ids…</option>
+                </select></label>
+              {field2Src === "custom" ?
+                <label className="fld" style={{ marginTop: 6 }}><span>Your field ids (comma / space separated)</span>
+                  <input value={customFields} onChange={(e) => setCustomFields(e.target.value)} placeholder="anl4_xxx, fnd6_yyy" /></label> : null}
+              <div className="mut" style={{ fontSize: 11, marginTop: 4 }}>{"{field}"} uses your selected fields · {"{field2}"} draws from {field2Ids.length} field(s).</div>
+            </div> : null}
           </div>
 
           <div className="mut" style={{ fontSize: 11, marginTop: 10, marginBottom: 4 }}>

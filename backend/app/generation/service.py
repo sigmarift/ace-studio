@@ -303,18 +303,23 @@ _SLOT_RE = __import__("re").compile(r"\{(field\d*)(?::([A-Za-z]+))?\}")
 
 
 def expand_templates(templates: list, field_ids: list, fields: list, vec_ops: list,
-                     max_operators: int, multi_field: bool, max_combos: int = 60) -> dict:
+                     max_operators: int, multi_field: bool, max_combos: int = 60,
+                     field2_ids: list | None = None) -> dict:
     """Expand {field} templates over the selected fields. VECTOR fields fan out across each
-    vec_* reduction; multi-field templates ({field2}) take a bounded Cartesian product.
-    Everything is validated (and category is irrelevant here — that's a generation rule)."""
-    import random
+    vec_* reduction; multi-field templates ({field2}) take a bounded Cartesian product, drawing
+    {field2} from field2_ids when given (so the user can pick a different dataset — or their own
+    fields — for the second slot). Everything is validated."""
     from itertools import product
     types = {f["id"]: str(f.get("type", "MATRIX")).upper() for f in fields}
+    pool2 = field2_ids or field_ids   # {field2} pool; default to the same fields
 
     def variants(fid):
         if types.get(fid, "MATRIX") == "VECTOR":
             return [f"{op}({fid})" for op in (vec_ops or ["vec_avg"])]
         return [fid]
+
+    def pool_for(name: str) -> list:
+        return pool2 if name == "field2" else field_ids
 
     exprs, seen = [], set()
     cap = max(1, min(int(max_combos or 60), 1000))
@@ -325,14 +330,13 @@ def expand_templates(templates: list, field_ids: list, fields: list, vec_ops: li
                 seen.add(t); exprs.append(t)
             continue
         if len(names) == 1:
-            name = names[0]
-            for fid in field_ids:
+            for fid in pool_for(names[0]):
                 for v in variants(fid):
                     e = _SLOT_RE.sub(lambda m: v, t)
                     if e not in seen:
                         seen.add(e); exprs.append(e)
         else:
-            pools = [field_ids for _ in names]
+            pools = [pool_for(nm) for nm in names]
             n = 0
             for combo in product(*pools):
                 if len(set(combo)) == 1:
@@ -343,6 +347,7 @@ def expand_templates(templates: list, field_ids: list, fields: list, vec_ops: li
                     seen.add(e); exprs.append(e); n += 1
                 if n >= cap:
                     break
+    # Validate against ALL fields that can appear (field1 + field2 pools + any custom).
     val = _validator(fields, max_operators, multi_field)
     results = [{"expr": e, "ok": (r := val.validate(e)).ok, "issues": [i.code for i in r.issues]} for e in exprs]
     return {"expressions": exprs, "results": results, "report": val.report(exprs)}

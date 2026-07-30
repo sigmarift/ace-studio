@@ -67,6 +67,7 @@ def validate(req: ValidateReq):
 class TemplateExpandReq(BaseModel):
     templates: list[str]
     field_ids: list[str]
+    field2_ids: list[str] = []          # pool for {field2}; empty = same as field_ids
     fields: list[dict] = []
     vec_ops: list[str] = ["vec_avg", "vec_max", "vec_min", "vec_norm"]
     max_operators: int = 4
@@ -77,7 +78,8 @@ class TemplateExpandReq(BaseModel):
 @router.post("/templates/expand")
 def templates_expand(req: TemplateExpandReq):
     return service.expand_templates(req.templates, req.field_ids, req.fields, req.vec_ops,
-                                    req.max_operators, req.multi_field, req.max_combos)
+                                    req.max_operators, req.multi_field, req.max_combos,
+                                    field2_ids=req.field2_ids)
 
 
 class TemplateSuggestReq(BaseModel):
