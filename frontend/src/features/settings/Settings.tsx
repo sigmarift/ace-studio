@@ -21,6 +21,7 @@ export function Settings() {
   const [modelProv, setModelProv] = useState("gemini");
   const [models, setModels] = useState<{ models: string[]; current: string }>({ models: [], current: "" });
   const [testOut, setTestOut] = useState<string>("");
+  const [testing, setTesting] = useState(false);
   const [tag, setTag] = useState(() => localStorage.getItem("ace2-tag") || "");
   const [winnerTag, setWinnerTag] = useState(() => localStorage.getItem("ace2-winnertag") || "");
   const [email, setEmail] = useState("");
@@ -55,8 +56,9 @@ export function Settings() {
     setModels((s) => ({ ...s, current: m })); toast(`${modelProv} → ${m}`);
   }
   async function testKey() {
-    setTestOut("testing…");
+    setTesting(true); setTestOut("testing…");
     const r = await api.post<any>(`/settings/providers/${modelProv}/test`);
+    setTesting(false);
     setTestOut(r.ok ? `✓ works — ${r.model} replied` : `✗ ${r.error}${r.raw ? " · " + r.raw : ""}`);
   }
   function saveTags() {
@@ -96,7 +98,7 @@ export function Settings() {
           <select value={modelProv} onChange={(e) => setModelProv(e.target.value)} style={{ maxWidth: 150 }}>
             {Object.keys(PROVIDERS).map((p) => <option key={p} value={p}>{p}</option>)}
           </select>
-          <button className="btn ghost sm" onClick={testKey}>✓ Test key</button>
+          <button className="btn ghost sm" onClick={testKey} disabled={testing}>{testing ? <><span className="spin" /> Testing…</> : "✓ Test Key"}</button>
         </div>
         {testOut ? <div className="mut" style={{ fontSize: 12, marginTop: 6, color: testOut.startsWith("✓") ? "var(--ok)" : testOut.startsWith("✗") ? "var(--bad)" : "var(--mut)" }}>{testOut}</div> : null}
 
