@@ -25,6 +25,8 @@ import { Placeholder } from "../features/common/Placeholder";
 import { useAutoScale } from "../lib/useAutoScale";
 import { ResearchProvider } from "../lib/store";
 import { ToastProvider } from "../lib/toast";
+import { SessionProvider } from "../lib/session";
+import { LoginGate } from "./LoginGate";
 import { CommandPalette } from "./CommandPalette";
 import { api } from "../lib/api";
 import type { NavGroup } from "./types";
@@ -62,10 +64,12 @@ export function App() {
   return (
     <ToastProvider>
       <ResearchProvider>
+        <SessionProvider>
         <div className="shell">
           <Sidebar nav={nav} />
           <div className="shell-main">
             <Header nav={nav} onSearch={() => setCmdOpen(true)} />
+            <LoginGate />
             <main className="shell-content">
               <ErrorBoundary key={pathname}>
                 <Routes>
@@ -89,6 +93,7 @@ export function App() {
           </div>
         </div>
         <CommandPalette nav={nav} open={cmdOpen} setOpen={setCmdOpen} />
+        </SessionProvider>
       </ResearchProvider>
     </ToastProvider>
   );

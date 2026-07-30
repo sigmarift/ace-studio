@@ -28,9 +28,18 @@ export function Settings() {
   const [loginMsg, setLoginMsg] = useState("");
 
   const loadKeys = () => api.get<any>("/settings/keys").then((d) => setStatus(d.status || {}));
-  const loadProv = () => api.get<any>("/settings/providers").then((d) => { setProv(d); if (d.available[0]) setModelProv((m) => d.available.includes(m) ? m : d.available[0]); });
+  const loadProv = () => api.get<any>("/settings/providers").then((d) => {
+    // Never trust a degraded/404 response to have the shape we want — default every field
+    // so a backend still starting up can't white-screen this whole screen.
+    const av: string[] = Array.isArray(d?.available) ? d.available : [];
+    setProv({ available: av, preferred: d?.preferred ?? "", used: Array.isArray(d?.used) ? d.used : [] });
+    if (av[0]) setModelProv((m) => av.includes(m) ? m : av[0]);
+  });
   useEffect(() => { loadKeys(); loadProv(); }, []);
-  useEffect(() => { if (modelProv) api.get<any>(`/settings/providers/${modelProv}/models`).then(setModels); }, [modelProv]);
+  useEffect(() => {
+    if (modelProv) api.get<any>(`/settings/providers/${modelProv}/models`)
+      .then((d) => setModels({ models: Array.isArray(d?.models) ? d.models : [], current: d?.current ?? "" }));
+  }, [modelProv]);
 
   async function saveKey() {
     if (!keyVal.trim()) return;
