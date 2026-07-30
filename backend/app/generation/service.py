@@ -199,7 +199,7 @@ _COMMON_RULES = (
     "  idea/mechanism — NOT as a restriction on which fields to use. Pick the best datafields for\n"
     "  each hypothesis from the list below; your job is to TEST the hypotheses, not copy examples.\n"
     "- ARGUMENTS: pass any NAMED parameter as a KEYWORD (name=value), never positionally — e.g.\n"
-    "  keep(x, period=5), ts_regression(y, x, 120, lag=0, rettype=0). Only a plain window/lookback or\n"
+    "  keep(x, f, period=5), ts_regression(y, x, 120, lag=0, rettype=0). Only a plain window/lookback or\n"
     "  a group that the signature lists as positional stays positional. Do not drop a required keyword.\n"
     "- ts_regression(y, x, d, …): x MUST be a DIFFERENT signal from y — a TRANSFORM of the field (or\n"
     "  another field). Never make x identical to y (that regression is degenerate). Options like lag/\n"
