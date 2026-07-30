@@ -1,35 +1,60 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "../../lib/api";
 import { useResearch } from "../../lib/store";
+import { usePersistentState } from "../../lib/persist";
 import { useToast } from "../../lib/toast";
+import "../templates/templates.css";
 
-interface Hyp { idea: string; mechanism: string; sign: string; horizon: string; expression: string; }
+interface Hyp {
+  idea: string; mechanism: string; sign: string; horizon: string; expression: string;
+  expression_valid?: boolean; expression_issues?: string[];
+}
+
+const MODES: { id: string; label: string; hint: string }[] = [
+  { id: "single", label: "Single Field", hint: "One datafield per idea (default)" },
+  { id: "multi_single_dataset", label: "Multi-Field · One Dataset", hint: "Combine fields from the same dataset" },
+  { id: "multi_two_categories", label: "Multi-Field · Two Categories", hint: "Combine fields from at most two categories" },
+];
 
 // The Research Lab: LLM research grounded in the selected datasets/fields and region,
-// optionally seeded by a research paper. It produces structured hypotheses (mechanism,
-// sign, horizon, candidate expression) that the user then PUSHES to generation — research
-// and building are deliberately separate steps.
+// optionally seeded by a research paper. It produces structured, validated hypotheses that
+// the user then PUSHES to generation — research and building are deliberately separate steps.
+// All setup and results persist across navigation and reloads; a running job reconnects.
 export function ResearchLab() {
   const R = useResearch();
   const { toast, toastErr } = useToast();
   const [providers, setProviders] = useState<{ available: string[]; used: string[] }>({ available: [], used: [] });
-  const [goal, setGoal] = useState("");
-  const [n, setN] = useState(6);
-  const [paperText, setPaperText] = useState("");
-  const [paperName, setPaperName] = useState("");
-  const [pages, setPages] = useState("");
+
+  const [goal, setGoal] = usePersistentState("research:goal", "");
+  const [n, setN] = usePersistentState("research:n", 6);
+  const [mode, setMode] = usePersistentState("research:mode", "single");
+  const [maxOps, setMaxOps] = usePersistentState("research:maxops", 6);
+  const [paperText, setPaperText] = usePersistentState("research:paperText", "");
+  const [paperName, setPaperName] = usePersistentState("research:paperName", "");
+  const [pages, setPages] = usePersistentState("research:pages", "");
+  const [community, setCommunity] = usePersistentState("research:community", false);
+  const [hyps, setHyps] = usePersistentState<Hyp[]>("research:hyps", []);
+  const [meta, setMeta] = usePersistentState<{ provider?: string; session_id?: number }>("research:meta", {});
+  const [jobId, setJobId] = usePersistentState<string>("research:job", "");
+
   const [busy, setBusy] = useState(false);
-  const [hyps, setHyps] = useState<Hyp[]>([]);
-  const [meta, setMeta] = useState<{ provider?: string; session_id?: number }>({});
   const fileRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => { api.get<any>("/research/providers").then(setProviders); }, []);
 
   const selFields = R.fields.filter((f) => R.selFields.includes(f.id));
+  const dsById = Object.fromEntries(R.datasets.map((d) => [d.id, d]));
   const dsNames = R.datasets.filter((d) => R.selDatasets.includes(d.id)).map((d) => d.name || d.id);
-  const category = [...new Set(R.datasets.filter((d) => R.selDatasets.includes(d.id)).map((d) => d.category_id).filter(Boolean))].join(", ");
+  const categories: Record<string, string> = {};
+  selFields.forEach((f) => { const c = f.dataset_id && dsById[f.dataset_id]?.category_id; if (c) categories[f.id] = c; });
+  const category = [...new Set(Object.values(categories))].join(", ");
+
+  // Reconnect to a running research job (survives navigation + reload).
+  useEffect(() => { if (jobId) { setBusy(true); poll(jobId); } /* eslint-disable-next-line */ }, []);
 
   async function uploadPaper(file: File) {
+    if (community && !pages.trim())
+      return toast("For a WorldQuant community paper, enter the page range that describes the datasets/fields.", "warn");
     const fd = new FormData(); fd.append("file", file); fd.append("pages", pages);
     toast("Reading PDF…");
     const d = await api.upload<{ text: string; chars: number; name: string }>("/research/paper", fd);
@@ -38,85 +63,116 @@ export function ResearchLab() {
     toast(`Loaded ${d.chars.toLocaleString()} chars from ${d.name}.`);
   }
 
+  async function poll(id: string) {
+    let s: any = {};
+    for (; ;) {
+      s = await api.get(`/research/jobs/${id}`);
+      if (s.error && s.status === undefined) break;
+      if (s.status !== "running") break;
+      await new Promise((r) => setTimeout(r, 1400));
+    }
+    setBusy(false); setJobId("");
+    if (s.status !== "done") { if (s.error) toastErr(s.error); return; }
+    const r = s.result || {};
+    setHyps(r.hypotheses || []); setMeta({ provider: r.provider, session_id: r.session_id });
+    const valid = (r.expressions || []).length;
+    toast(`${(r.hypotheses || []).length} hypotheses (${valid} with valid expressions) via ${r.provider}.`);
+  }
+
   async function run() {
     if (!providers.available.length) return toast("No AI provider set up. Add a key in Settings.", "warn");
-    if (!selFields.length) return toast("Select datafields in Data Explorer first.", "warn");
+    if (!selFields.length) return toast("Select datafields in the Data Explorer first.", "warn");
+    if (community && paperText && !pages.trim())
+      return toast("A community paper needs its page range specified.", "warn");
     setBusy(true); setHyps([]);
     const start = await api.post<{ job_id: string; error?: string }>("/research/run", {
       category, region: R.ctx.region, delay: R.ctx.delay, instrument: R.ctx.instrument,
       dataset_names: dsNames, fields: selFields.map((f) => ({ id: f.id, type: f.type, description: f.description })),
-      goal, paper_text: paperText, paper_name: paperName, n,
+      categories, goal, paper_text: paperText, paper_name: paperName, paper_is_community: community,
+      mode, max_operators: maxOps, n,
     });
-    if (start.error || !start.job_id) { setBusy(false); return toastErr(start.error || "could not start"); }
-    // poll
-    let s: any = {};
-    for (;;) {
-      s = await api.get(`/research/jobs/${start.job_id}`);
-      if (s.status !== "running") break;
-      await new Promise((r) => setTimeout(r, 1400));
-    }
-    setBusy(false);
-    if (s.status !== "done") return toastErr(s.error || s.status);
-    const r = s.result || {};
-    setHyps(r.hypotheses || []); setMeta({ provider: r.provider, session_id: r.session_id });
-    toast(`${(r.hypotheses || []).length} hypotheses via ${r.provider}.`);
+    if (start.error || !start.job_id) { setBusy(false); return toastErr(start.error || "Could not start."); }
+    setJobId(start.job_id);
+    poll(start.job_id);
   }
 
   function pushToGenerate() {
-    if (!hyps.length) return;
-    const body = "Explore these researched hypotheses on the selected datafields:\n" +
-      hyps.map((h, i) => `${i + 1}. ${h.idea} — ${h.mechanism} (sign ${h.sign}, ~${h.horizon}d). e.g. ${h.expression}`).join("\n");
+    const usable = hyps.filter((h) => h.expression && h.expression_valid !== false);
+    if (!usable.length) return toast("No hypothesis has a valid expression to push yet.", "warn");
+    const body = "Explore these researched hypotheses on the selected datafields (use ONLY the fields shown in each example):\n" +
+      usable.map((h, i) => `${i + 1}. ${h.idea} — ${h.mechanism} (sign ${h.sign}, ~${h.horizon}d). e.g. ${h.expression}`).join("\n");
     api.post("/research/push", {
       name: `${category || "research"} · ${R.ctx.region}`, scope: "generate", category,
       region: R.ctx.region, body, dataset_names: dsNames, research_id: meta.session_id || 0,
-    }).then((d) => d.error ? toastErr(d.error) : toast("Saved as a generation prompt (Prompt Library).", "ok"));
+    }).then((d) => d.error ? toastErr(d.error) : toast(`Saved ${usable.length} hypotheses as a generation prompt (Prompt Library).`, "ok"));
   }
 
   return (
     <div className="dx-split" style={{ flex: 1, minHeight: 0 }}>
       {/* setup */}
-      <div className="panel" style={{ padding: 14 }}>
-        <div className="dx-head"><b>Research setup</b>
-          <span className="mut">{providers.available.length ? `via ${providers.used.join(", ") || providers.available.join(", ")}` : "no AI key"}</span></div>
-        <div className="mut" style={{ fontSize: 12, marginBottom: 8 }}>
-          {selFields.length} field(s) · {dsNames.length} dataset(s) · {R.ctx.region} D{R.ctx.delay}
-          {category ? ` · ${category}` : ""}
-          {selFields.length ? "" : " — pick fields in Data Explorer first."}
-        </div>
+      <div className="panel tpl-panel">
+        <div className="dx-head"><b>Research Setup</b>
+          <span className="mut">{providers.available.length ? `via ${providers.used.join(", ") || providers.available.join(", ")}` : "No AI key"}</span>
+          {busy ? <span className="badge ok" style={{ marginLeft: "auto" }}>running</span> : null}</div>
+        <div className="tpl-body">
+          <div className="mut" style={{ fontSize: 12, marginBottom: 8 }}>
+            {selFields.length} field(s) · {dsNames.length} dataset(s) · {R.ctx.region} D{R.ctx.delay}
+            {category ? ` · ${category}` : ""}
+            {selFields.length ? "" : " — pick fields in the Data Explorer first."}
+          </div>
 
-        <label className="fld"><span>Goal (optional)</span>
-          <textarea value={goal} onChange={(e) => setGoal(e.target.value)} style={{ minHeight: 46 }}
-            placeholder="e.g. short-horizon reaction to negative news in liquid names" /></label>
+          <label className="fld"><span>Field Combination</span>
+            <select value={mode} onChange={(e) => setMode(e.target.value)}>
+              {MODES.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
+            </select></label>
+          <div className="mut" style={{ fontSize: 11, marginTop: 3 }}>{MODES.find((m) => m.id === mode)?.hint}</div>
 
-        <div className="dx-head" style={{ marginTop: 10 }}><b>Research paper</b>
-          <span className="mut">optional — extract a mechanism to adapt</span></div>
-        <div style={{ display: "flex", gap: 8, alignItems: "end" }}>
-          <label className="fld" style={{ width: 120 }}><span>Pages (e.g. 1-3,5)</span>
-            <input value={pages} onChange={(e) => setPages(e.target.value)} placeholder="whole doc" /></label>
-          <button className="btn ghost sm" onClick={() => fileRef.current?.click()}>Upload PDF</button>
-          <input ref={fileRef} type="file" accept="application/pdf" style={{ display: "none" }}
-            onChange={(e) => { const f = e.target.files?.[0]; if (f) uploadPaper(f); }} />
-          {paperName ? <span className="badge ok">{paperName}</span> : null}
-        </div>
-        <textarea value={paperText} onChange={(e) => setPaperText(e.target.value)} style={{ minHeight: 46, marginTop: 8 }}
-          placeholder="…or paste the relevant excerpt here" />
+          <label className="fld" style={{ marginTop: 10 }}><span>Goal (Optional — More Detail Yields More Complex Hypotheses)</span>
+            <textarea value={goal} onChange={(e) => setGoal(e.target.value)} style={{ minHeight: 46 }}
+              placeholder="e.g. short-horizon reaction to negative news in liquid names" /></label>
 
-        <div style={{ display: "flex", gap: 8, alignItems: "end", marginTop: 10 }}>
-          <label className="fld" style={{ width: 90 }}><span>Hypotheses</span>
-            <input type="number" min={1} max={12} value={n} onChange={(e) => setN(Math.max(1, Math.min(12, +e.target.value || 6)))} /></label>
-          <button className="btn" onClick={run} disabled={busy} style={{ flex: 1 }}>
-            {busy ? <><span className="spin" /> researching…</> : "✦ Run research"}</button>
+          <div className="dx-head" style={{ marginTop: 12 }}><b>Research Paper</b>
+            <span className="mut">Optional — extract a mechanism to adapt</span></div>
+          <div className="dx-filters" style={{ marginBottom: 6 }}>
+            <span className={"pill" + (community ? " on" : "")} onClick={() => setCommunity((v) => !v)}
+              title="A WorldQuant community paper must be mapped to specific suggested datasets/fields and a page range.">
+              WorldQuant Community Paper</span>
+          </div>
+          <div style={{ display: "flex", gap: 8, alignItems: "end" }}>
+            <label className="fld" style={{ width: 130 }}><span>Pages{community ? " (required)" : " (e.g. 1-3,5)"}</span>
+              <input value={pages} onChange={(e) => setPages(e.target.value)} placeholder={community ? "required" : "whole doc"} /></label>
+            <button className="btn ghost sm" onClick={() => fileRef.current?.click()}>Upload PDF</button>
+            <input ref={fileRef} type="file" accept="application/pdf" style={{ display: "none" }}
+              onChange={(e) => { const f = e.target.files?.[0]; if (f) uploadPaper(f); }} />
+            {paperName ? <span className="badge ok">{paperName}</span> : null}
+          </div>
+          <div className="mut" style={{ fontSize: 11, marginTop: 4 }}>
+            {community
+              ? "Community paper: specify the datasets/fields it suggests (select them in Data Explorer) and the page range."
+              : "Your own paper: proceed with any datasets. No paper? Research is as complex as your goal implies."}
+          </div>
+          <textarea value={paperText} onChange={(e) => setPaperText(e.target.value)} style={{ minHeight: 46, marginTop: 8 }}
+            placeholder="…or paste the relevant excerpt here" />
+
+          <div style={{ display: "flex", gap: 8, alignItems: "end", marginTop: 12 }}>
+            <label className="fld" style={{ width: 92 }}><span>Hypotheses</span>
+              <input type="number" min={1} max={12} value={n} onChange={(e) => setN(Math.max(1, Math.min(12, +e.target.value || 6)))} /></label>
+            <label className="fld" style={{ width: 92 }}><span>Max Ops</span>
+              <input type="number" min={1} max={12} value={maxOps} onChange={(e) => setMaxOps(Math.max(1, Math.min(12, +e.target.value || 6)))} /></label>
+            <button className="btn" onClick={run} disabled={busy} style={{ flex: 1 }}>
+              {busy ? <><span className="spin" /> Researching…</> : "✦ Run Research"}</button>
+          </div>
         </div>
       </div>
 
       {/* results */}
-      <div className="panel" style={{ padding: 14 }}>
+      <div className="panel tpl-panel">
         <div className="dx-head"><b>Hypotheses</b>
           {meta.provider ? <span className="mut">via {meta.provider}</span> : null}
-          {hyps.length ? <button className="btn ghost sm" style={{ marginLeft: "auto" }} onClick={pushToGenerate}>Push to Generation →</button> : null}
+          {hyps.length ? <button className="btn ghost sm" style={{ marginLeft: "auto" }} onClick={pushToGenerate}>Push To Generation →</button> : null}
         </div>
-        <div className="panel-scroll">
-          {!hyps.length ? <div className="empty">Set up your research on the left and hit Run. Results are grounded in your selected fields and region, and can be pushed to generation.</div> :
+        <div className="tpl-body">
+          {!hyps.length ? <div className="empty">Set up your research on the left and hit Run. Results are grounded in your selected fields and region, validated for field type and vector wrapping, and can be pushed to generation.</div> :
             <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
               {hyps.map((h, i) => (
                 <div key={i} className="panel" style={{ padding: "10px 12px", boxShadow: "none" }}>
@@ -125,6 +181,9 @@ export function ResearchLab() {
                   <div className="dx-filters" style={{ marginTop: 6, marginBottom: 4 }}>
                     {h.sign ? <span className="badge" style={{ background: "var(--acc-weak)", color: "var(--acc)" }}>sign {h.sign}</span> : null}
                     {h.horizon ? <span className="badge" style={{ background: "var(--faint)", color: "var(--mut)" }}>~{h.horizon}d</span> : null}
+                    {h.expression ? (h.expression_valid === false
+                      ? <span className="badge bad" title={(h.expression_issues || []).join(", ")}>invalid expr</span>
+                      : <span className="badge ok">valid</span>) : null}
                   </div>
                   {h.expression ? <code style={{ display: "block", background: "var(--surface-2)", padding: "6px 8px", borderRadius: 6 }}>{h.expression}</code> : null}
                 </div>
