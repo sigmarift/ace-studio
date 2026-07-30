@@ -65,6 +65,18 @@ try {
   Write-Host "  Updated $count file(s) to the latest version."
 }
 catch {
-  Write-Host "  Update skipped: $($_.Exception.Message)"
-  Write-Host "  (Offline or bad URL? Continuing with the version you already have.)"
+  $code = $null
+  try { $code = [int]$_.Exception.Response.StatusCode } catch {}
+  if ($code -eq 401) {
+    Write-Host "  Update skipped: the update token is invalid or expired (401 Bad credentials)."
+    Write-Host "  Fix: put a fresh GitHub token in update_token.txt (see the app's update notes)."
+  }
+  elseif ($code -eq 404) {
+    Write-Host "  Update skipped: no access to the update source (404). The repo is private and"
+    Write-Host "  update_token.txt is missing or lacks 'Contents: Read' on it."
+  }
+  else {
+    Write-Host "  Update skipped: $($_.Exception.Message)"
+    Write-Host "  (Offline or bad URL? Continuing with the version you already have.)"
+  }
 }
