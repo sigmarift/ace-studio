@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api } from "../../lib/api";
 import { useResearch } from "../../lib/store";
+import { usePersistentState } from "../../lib/persist";
 import { useToast } from "../../lib/toast";
 
 interface Strat { name: string; thesis: string; build: string; }
@@ -15,10 +16,10 @@ export function StrategyAtlas() {
   const R = useResearch();
   const { toast, toastErr } = useToast();
   const [cats, setCats] = useState<{ category: string; count: number }[]>([]);
-  const [active, setActive] = useState("");
+  const [active, setActive] = usePersistentState("strategy:active", "");
   const [busy, setBusy] = useState(false);
-  const [strats, setStrats] = useState<Strat[]>([]);
-  const [meta, setMeta] = useState<{ provider?: string }>({});
+  const [strats, setStrats] = usePersistentState<Strat[]>("strategy:strats", []);
+  const [meta, setMeta] = usePersistentState<{ provider?: string; datasets?: number }>("strategy:meta", {});
 
   useEffect(() => { api.get<any>("/strategy/categories").then((d) => setCats(d.categories || [])); }, []);
   const list = cats.length ? cats.map((c) => c.category) : FALLBACK.map((c) => c.toLowerCase());
@@ -26,12 +27,12 @@ export function StrategyAtlas() {
   async function explore(cat: string) {
     setActive(cat); setBusy(true); setStrats([]);
     const start = await api.post<any>("/strategy/explore", { category: cat, region: R.ctx.region, delay: R.ctx.delay, instrument: R.ctx.instrument, n: 6 });
-    if (start.error || !start.job_id) { setBusy(false); return toastErr(start.error || "could not start"); }
+    if (start.error || !start.job_id) { setBusy(false); return toastErr(start.error || "Could not start."); }
     let s: any = {}; for (; ;) { s = await api.get(`/strategy/jobs/${start.job_id}`); if (s.status !== "running") break; await new Promise((r) => setTimeout(r, 1400)); }
     setBusy(false);
     if (s.status !== "done") return toastErr(s.error || s.status);
-    setStrats(s.result?.strategies || []); setMeta({ provider: s.result?.provider });
-    toast(`${(s.result?.strategies || []).length} strategies for ${cat}.`);
+    setStrats(s.result?.strategies || []); setMeta({ provider: s.result?.provider, datasets: s.result?.datasets_explored });
+    toast(`${(s.result?.strategies || []).length} strategies across ${s.result?.datasets_explored ?? 0} dataset(s) in ${cat}.`);
   }
 
   function pushToResearch(st: Strat) {
@@ -57,8 +58,8 @@ export function StrategyAtlas() {
 
       <div className="panel panel-scroll" style={{ padding: 14 }}>
         <div className="dx-head"><b>{active ? `Strategies · ${active}` : "Strategies"}</b>
-          {meta.provider ? <span className="mut">via {meta.provider}</span> : null}</div>
-        {busy ? <div className="mut"><span className="spin" /> exploring the strategy space…</div> :
+          {meta.provider ? <span className="mut">via {meta.provider}{meta.datasets ? ` · ${meta.datasets} datasets` : ""}</span> : null}</div>
+        {busy ? <div className="mut"><span className="spin" /> Exploring every dataset in the category…</div> :
           !strats.length ? <div className="empty">Pick a category — the model explores its strategy space, seeded to your device so it is uniquely yours. Push any idea to build it.</div> :
             <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
               {strats.map((st, i) => (

@@ -116,6 +116,25 @@ def overview() -> dict:
     }
 
 
+def datasets_in_category(category: str, region: str = "", limit: int = 300) -> list:
+    """Every catalogued dataset in a category (deduped by id) — so Strategy Atlas can explore
+    the WHOLE category rather than a single dataset."""
+    with SessionLocal() as db:
+        q = select(M.Dataset).where(M.Dataset.category == category)
+        if region:
+            q = q.where(M.Dataset.region == region)
+        rows = db.scalars(q.limit(limit * 2)).all()
+    seen, out = set(), []
+    for r in rows:
+        if r.dataset_id in seen:
+            continue
+        seen.add(r.dataset_id)
+        out.append({"id": r.dataset_id, "name": r.name, "description": r.description})
+        if len(out) >= limit:
+            break
+    return out
+
+
 def dataset_twins(dataset_id: str, region: str, delay: int, min_score: float = 0.45) -> dict:
     """Find the same concept in OTHER regions: exact-id matches first (strongest), then
     name/description-similar datasets above a threshold."""
