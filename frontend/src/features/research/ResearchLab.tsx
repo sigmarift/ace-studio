@@ -99,8 +99,12 @@ export function ResearchLab() {
   function pushToGenerate() {
     const usable = hyps.filter((h) => h.expression && h.expression_valid !== false);
     if (!usable.length) return toast("No hypothesis has a valid expression to push yet.", "warn");
-    const body = "Explore these researched hypotheses on the selected datafields (use ONLY the fields shown in each example):\n" +
-      usable.map((h, i) => `${i + 1}. ${h.idea} — ${h.mechanism} (sign ${h.sign}, ~${h.horizon}d). e.g. ${h.expression}`).join("\n");
+    const body =
+      "Build alphas that TEST each of the researched hypotheses below. Focus on the HYPOTHESIS " +
+      "(the economic mechanism) — the example expression only ILLUSTRATES the idea and is NOT a field " +
+      "restriction. Use whichever of the selected datafields best express each hypothesis, drawing on " +
+      "ALL of them across the batch where they fit.\n\n" +
+      usable.map((h, i) => `${i + 1}. ${h.idea} — ${h.mechanism} (sign ${h.sign}, ~${h.horizon}d). Illustrative form: ${h.expression}`).join("\n");
     api.post("/research/push", {
       name: `${category || "research"} · ${R.ctx.region}`, scope: "generate", category,
       region: R.ctx.region, body, dataset_names: dsNames, research_id: meta.session_id || 0,

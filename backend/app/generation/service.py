@@ -195,6 +195,9 @@ _COMMON_RULES = (
     "  DIFFERENT economic idea. Spread across ALL the datafields provided — use as many\n"
     "  different fields as there are expressions; if several datasets are present, each must\n"
     "  contribute.\n"
+    "- If the instruction includes example expressions, treat them ONLY as ILLUSTRATIONS of the\n"
+    "  idea/mechanism — NOT as a restriction on which fields to use. Pick the best datafields for\n"
+    "  each hypothesis from the list below; your job is to TEST the hypotheses, not copy examples.\n"
 )
 
 

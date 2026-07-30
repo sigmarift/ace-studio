@@ -75,7 +75,11 @@ if not defined UPD_URL (
   echo [update] update_url.txt is empty — skipping.
   goto :eof
 )
-powershell -NoProfile -ExecutionPolicy Bypass -File "_update.ps1" -Url "%UPD_URL%" -Dest "%~dp0" -Token "%UPD_TOKEN%"
+REM %~dp0 ends in a backslash; passed as -Dest "...\" the trailing \" escapes the closing
+REM quote and swallows -Token (leaving it empty -> unauthenticated -> 404). Strip it first.
+set "UPD_DEST=%~dp0"
+if "%UPD_DEST:~-1%"=="\" set "UPD_DEST=%UPD_DEST:~0,-1%"
+powershell -NoProfile -ExecutionPolicy Bypass -File "_update.ps1" -Url "%UPD_URL%" -Dest "%UPD_DEST%" -Token "%UPD_TOKEN%"
 goto :eof
 
 :err
