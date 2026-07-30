@@ -4,10 +4,16 @@
 # Called by run.bat when update_url.txt is present and this is NOT a git checkout. Fails soft:
 # any problem = keep the version you already have.
 param(
-  [Parameter(Mandatory = $true)][string]$Url,
-  [Parameter(Mandatory = $true)][string]$Dest,     # the app root (folder containing backend\ + frontend\)
-  [string]$Token = ''                              # for a PRIVATE repo: a read-only GitHub token
+  [string]$Url = '',
+  [string]$Dest = '',      # the app root (folder containing backend\ + frontend\)
+  [string]$Token = ''      # for a PRIVATE repo: a read-only GitHub token
 )
+
+# Fail soft rather than throw a binding error if the launcher passed nothing.
+if ([string]::IsNullOrWhiteSpace($Url) -or [string]::IsNullOrWhiteSpace($Dest)) {
+  Write-Host "  Update skipped: no update URL configured. Using the version you already have."
+  return
+}
 
 # Never overwrite the currently-running launchers or your local state.
 $skipLeaf = @('run.bat', 'run.sh', 'run.command', '_update.ps1',

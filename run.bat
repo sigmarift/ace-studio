@@ -14,13 +14,9 @@ REM ---- Auto-update (recipients only) --------------------------------------
 REM  On a shared install (no .git folder) with an update_url.txt, pull the latest
 REM  code and overlay it — local state (data\, .venv, node_modules, session) is kept.
 REM  Skipped automatically on a dev machine, where a .git folder is present.
-if not exist ".git" if exist "update_url.txt" (
-  echo [update] checking for a newer version...
-  set "UPD_TOKEN="
-  if exist "update_token.txt" set /p UPD_TOKEN=<update_token.txt
-  set /p UPD_URL=<update_url.txt
-  powershell -NoProfile -ExecutionPolicy Bypass -File "_update.ps1" -Url "%UPD_URL%" -Dest "%~dp0" -Token "%UPD_TOKEN%"
-)
+REM  Done in a subroutine so the file reads happen BEFORE the vars are used (a
+REM  parenthesized block would expand %UPD_URL% at parse time = empty).
+if not exist ".git" if exist "update_url.txt" call :do_update
 
 REM ---- Python backend: venv + deps ----------------------------------------
 if not exist "backend\.venv\Scripts\python.exe" (
@@ -66,6 +62,20 @@ echo   ACE Studio is starting. Two windows opened (backend + frontend).
 echo   Open http://localhost:5173 if the browser did not.
 echo   Close those two windows to stop the app.
 echo(
+goto :eof
+
+REM ---- Auto-update subroutine ---------------------------------------------
+:do_update
+echo [update] checking for a newer version...
+set "UPD_TOKEN="
+set "UPD_URL="
+if exist "update_token.txt" set /p UPD_TOKEN=<update_token.txt
+set /p UPD_URL=<update_url.txt
+if not defined UPD_URL (
+  echo [update] update_url.txt is empty — skipping.
+  goto :eof
+)
+powershell -NoProfile -ExecutionPolicy Bypass -File "_update.ps1" -Url "%UPD_URL%" -Dest "%~dp0" -Token "%UPD_TOKEN%"
 goto :eof
 
 :err
