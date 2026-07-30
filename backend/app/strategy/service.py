@@ -26,7 +26,7 @@ def _op_ref() -> str:
         return "(operator list unavailable — use only standard BRAIN operators)"
 
 
-def explore(category: str, region: str, delay: int, instrument: str, n: int, progress) -> dict:
+def explore(category: str, region: str, delay: int, instrument: str, n: int, mode: str, progress) -> dict:
     chain = L.default_chain(keymgr.get_preferred())
     if not chain:
         raise RuntimeError("No LLM providers set up. Add an API key in Settings.")
@@ -34,9 +34,31 @@ def explore(category: str, region: str, delay: int, instrument: str, n: int, pro
     d0 = ("For delay 0, weight strategies whose edge is a strong risk-adjusted return (Sharpe).\n"
           if str(delay) == "0" else "")
 
-    # Explore across ALL datasets catalogued in this category, not a single one.
+    from app.knowledge import categories as catlib
+
+    # In two-category mode, pick the SAFEST different-mechanism partner category (per the BRAIN
+    # combining-safely guide) from what's catalogued, and explore strategies that pair them.
+    partner = None
     ds = knowledge.datasets_in_category(category, region)
-    if ds:
+    if mode == "two_categories":
+        available = [c["category"] for c in knowledge.overview().get("categories", [])]
+        partner = catlib.safest_partner(category, available)
+        if partner:
+            ds = ds + knowledge.datasets_in_category(partner, region)
+
+    if ds and partner:
+        by_cat = {category: knowledge.datasets_in_category(category, region),
+                  partner: knowledge.datasets_in_category(partner, region)}
+        blocks = []
+        for cat, items in by_cat.items():
+            lines = "\n".join(f"  - {d['name'] or d['id']}: {(d['description'] or '')[:70]}" for d in items[:60])
+            blocks.append(f"=== DATASETS IN {cat.upper()} ===\n{lines}")
+        ds_rule = (
+            f"TWO-CATEGORY mode. Combine EXACTLY TWO fields from TWO DIFFERENT categories — {category} and "
+            f"{partner} — chosen because they reflect DIFFERENT economic mechanisms (lowest overfitting risk "
+            "per the BRAIN combining-safely guide). Each strategy uses one field from each category and names "
+            "BOTH datasets it relies on.\n" + "\n".join(blocks) + "\n")
+    elif ds:
         ds_block = "\n".join(f"  - {d['name'] or d['id']}: {(d['description'] or '')[:80]}" for d in ds[:120])
         ds_rule = (f"This category has {len(ds)} datasets (listed below). Explore the WHOLE category: your "
                    "strategies must COLLECTIVELY draw on the range of these datasets, not just the obvious "
@@ -87,5 +109,5 @@ def explore(category: str, region: str, delay: int, instrument: str, n: int, pro
                            "thesis": parts[1] if len(parts) > 1 else "",
                            "build": parts[2] if len(parts) > 2 else "",
                            "datasets": match_datasets(raw_ds) or match_datasets(parts[2] if len(parts) > 2 else "")})
-    return {"category": category, "region": region, "strategies": strategies,
+    return {"category": category, "region": region, "partner": partner, "strategies": strategies,
             "datasets_explored": len(ds), "provider": res.provider, "model": res.model}

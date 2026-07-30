@@ -25,12 +25,13 @@ class ExploreReq(BaseModel):
     delay: int = 1
     instrument: str = "EQUITY"
     n: int = 6
+    mode: str = "single"   # single | two_categories
 
 
 @router.post("/explore")
 def explore(req: ExploreReq):
     def task(progress, should_cancel):
-        return service.explore(req.category, req.region, req.delay, req.instrument, req.n, progress)
+        return service.explore(req.category, req.region, req.delay, req.instrument, req.n, req.mode, progress)
     return {"job_id": jobs.submit("strategy", task)}
 
 

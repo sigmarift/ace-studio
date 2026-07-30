@@ -19,22 +19,25 @@ export function StrategyAtlas() {
   const [cats, setCats] = useState<{ category: string; count: number }[]>([]);
   const [active, setActive] = usePersistentState("strategy:active", "");
   const [count, setCount] = usePersistentState("strategy:count", 6);
+  const [twoCat, setTwoCat] = usePersistentState("strategy:twocat", false);
   const [busy, setBusy] = useState(false);
   const [strats, setStrats] = usePersistentState<Strat[]>("strategy:strats", []);
-  const [meta, setMeta] = usePersistentState<{ provider?: string; datasets?: number }>("strategy:meta", {});
+  const [meta, setMeta] = usePersistentState<{ provider?: string; datasets?: number; partner?: string }>("strategy:meta", {});
 
   useEffect(() => { api.get<any>("/strategy/categories").then((d) => setCats(d.categories || [])); }, []);
   const list = cats.length ? cats.map((c) => c.category) : FALLBACK.map((c) => c.toLowerCase());
 
   async function explore(cat: string) {
     setActive(cat); setBusy(true); setStrats([]);
-    const start = await api.post<any>("/strategy/explore", { category: cat, region: R.ctx.region, delay: R.ctx.delay, instrument: R.ctx.instrument, n: Math.max(1, count) });
+    const start = await api.post<any>("/strategy/explore", { category: cat, region: R.ctx.region, delay: R.ctx.delay, instrument: R.ctx.instrument, n: Math.max(1, count), mode: twoCat ? "two_categories" : "single" });
     if (start.error || !start.job_id) { setBusy(false); return toastErr(start.error || "Could not start."); }
     let s: any = {}; for (; ;) { s = await api.get(`/strategy/jobs/${start.job_id}`); if (s.status !== "running") break; await new Promise((r) => setTimeout(r, 1400)); }
     setBusy(false);
     if (s.status !== "done") return toastErr(s.error || s.status);
-    setStrats(s.result?.strategies || []); setMeta({ provider: s.result?.provider, datasets: s.result?.datasets_explored });
-    toast(`${(s.result?.strategies || []).length} strategies across ${s.result?.datasets_explored ?? 0} dataset(s) in ${cat}.`);
+    setStrats(s.result?.strategies || []); setMeta({ provider: s.result?.provider, datasets: s.result?.datasets_explored, partner: s.result?.partner });
+    const p = s.result?.partner;
+    toast(p ? `${(s.result?.strategies || []).length} two-category strategies (${cat} + ${p}).`
+      : `${(s.result?.strategies || []).length} strategies across ${s.result?.datasets_explored ?? 0} dataset(s) in ${cat}.`);
   }
 
   function pushToResearch(st: Strat) {
@@ -58,6 +61,11 @@ export function StrategyAtlas() {
         <div className="dx-head"><b>Categories</b><span className="mut">{R.ctx.region} D{R.ctx.delay}</span>
           <label className="fld" style={{ width: 70, marginLeft: "auto" }}><span>Count</span>
             <input type="number" min={1} value={count} onChange={(e) => setCount(Math.max(1, +e.target.value || 6))} /></label></div>
+        <div className="dx-filters" style={{ marginBottom: 8 }}>
+          <span className={"pill" + (twoCat ? " on" : "")} onClick={() => setTwoCat((v) => !v)}
+            title="Pairs the chosen category with the safest different-mechanism category (per the BRAIN combining-safely guide) for two-field strategies.">Two Categories</span>
+          <span className="mut" style={{ fontSize: 11 }}>{twoCat ? "combines two safe categories" : "single category (default)"}</span>
+        </div>
         <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
           {list.map((c) => (
             <div key={c} onClick={() => explore(c)}
@@ -69,7 +77,7 @@ export function StrategyAtlas() {
       </div>
 
       <div className="panel panel-scroll" style={{ padding: 14 }}>
-        <div className="dx-head"><b>{active ? `Strategies · ${active}` : "Strategies"}</b>
+        <div className="dx-head"><b>{active ? `Strategies · ${active}${meta.partner ? ` + ${meta.partner}` : ""}` : "Strategies"}</b>
           {meta.provider ? <span className="mut">via {meta.provider}{meta.datasets ? ` · ${meta.datasets} datasets` : ""}</span> : null}</div>
         {busy ? <div className="mut"><span className="spin" /> Exploring every dataset in the category…</div> :
           !strats.length ? <div className="empty">Pick a category — the model explores its strategy space, seeded to your device so it is uniquely yours. Push any idea to build it.</div> :

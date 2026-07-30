@@ -81,6 +81,24 @@ def best_two_category_pair(categories: list) -> tuple | None:
     return best
 
 
+def safest_partner(category: str, candidates: list) -> str | None:
+    """Given a chosen category and the categories available, return the safest DIFFERENT-mechanism
+    category to pair it with (endorsed-safe first, then lowest-risk different pillar), or None."""
+    category = _norm(category)
+    best, best_key = None, None
+    for cand in candidates:
+        cn = _norm(cand)
+        if not cn or cn == category:
+            continue
+        risk = pair_risk(category, cn)
+        if risk == "avoid":
+            continue
+        key = (0 if risk == "safe" else 1, RISK_RANK.get(cn, 17))
+        if best_key is None or key < best_key:
+            best_key, best = key, cn
+    return best
+
+
 def combination_guidance(mode: str, categories: list) -> str:
     """Prompt block describing how to combine categories for the chosen mode."""
     base = (
