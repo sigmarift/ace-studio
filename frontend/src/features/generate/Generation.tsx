@@ -2,25 +2,41 @@ import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { api } from "../../lib/api";
 import { useResearch } from "../../lib/store";
+import { usePersistentState } from "../../lib/persist";
 import { useToast } from "../../lib/toast";
 
 // Generation v2: deep single-field extraction or ≤2-category multi-field, both LLM-driven,
-// validated/repaired server-side, and steered by the personal diversity engine.
+// validated/repaired server-side, and steered by the personal diversity engine. Setup and
+// results persist across navigation and reloads; a running job reconnects.
 export function Generation() {
   const R = useResearch();
   const nav = useNavigate();
   const { toast, toastErr } = useToast();
-  const [mode, setMode] = useState<"single" | "multi">("single");
-  const [prompt, setPrompt] = useState("");
-  const [maxOps, setMaxOps] = useState(4);
-  const [n, setN] = useState(12);
+  const [mode, setMode] = usePersistentState<"single" | "multi">("gen:mode", "single");
+  const [prompt, setPrompt] = usePersistentState("gen:prompt", "");
+  const [maxOps, setMaxOps] = usePersistentState("gen:maxops", 4);
+  const [n, setN] = usePersistentState("gen:n", 12);
+  const [valid, setValid] = usePersistentState<string[]>("gen:valid", []);
+  const [rejected, setRejected] = usePersistentState<{ expr: string; issues: string[] }[]>("gen:rejected", []);
+  const [meta, setMeta] = usePersistentState<{ provider?: string; used?: string[] }>("gen:meta", {});
+  const [jobId, setJobId] = usePersistentState<string>("gen:job", "");
   const [busy, setBusy] = useState(false);
-  const [valid, setValid] = useState<string[]>([]);
-  const [rejected, setRejected] = useState<{ expr: string; issues: string[] }[]>([]);
-  const [meta, setMeta] = useState<{ provider?: string; used?: string[] }>({});
   const [libPrompts, setLibPrompts] = useState<{ id: number; name: string; body: string }[]>([]);
 
   useEffect(() => { api.get<any>("/generate/prompts?scope=generate").then((d) => setLibPrompts(d.prompts || [])); }, []);
+  // Reconnect a running generation job on return / reload.
+  useEffect(() => { if (jobId) { setBusy(true); poll(jobId); } /* eslint-disable-next-line */ }, []);
+
+  async function poll(id: string) {
+    let s: any = {};
+    for (; ;) { s = await api.get(`/generate/jobs/${id}`); if (s.error && s.status === undefined) break; if (s.status !== "running") break; await new Promise((r) => setTimeout(r, 1400)); }
+    setBusy(false); setJobId("");
+    if (s.status !== "done") { if (s.error) toastErr(s.error); return; }
+    const r = s.result || {};
+    setValid(r.valid || []); setRejected(r.rejected || []);
+    setMeta({ provider: r.provider, used: r.operators_used });
+    toast(`${(r.valid || []).length} valid via ${r.provider} · ${r.operators_used?.length || 0} distinct operators.`);
+  }
 
   const selFields = R.fields.filter((f) => R.selFields.includes(f.id));
   const dsById = Object.fromEntries(R.datasets.map((d) => [d.id, d]));
@@ -30,7 +46,7 @@ export function Generation() {
   const nCats = new Set(Object.values(fieldCategory)).size;
 
   async function run() {
-    if (!selFields.length) return toast("Select datafields in Data Explorer first.", "warn");
+    if (!selFields.length) return toast("Select datafields in the Data Explorer first.", "warn");
     setBusy(true); setValid([]); setRejected([]);
     const start = await api.post<{ job_id: string; error?: string }>("/generate/run", {
       mode, prompt, region: R.ctx.region, delay: R.ctx.delay, instrument: R.ctx.instrument,
@@ -38,15 +54,8 @@ export function Generation() {
       fields: selFields.map((f) => ({ id: f.id, type: f.type, description: f.description })),
       categories: fieldCategory, max_operators: maxOps, n,
     });
-    if (start.error || !start.job_id) { setBusy(false); return toastErr(start.error || "could not start"); }
-    let s: any = {};
-    for (;;) { s = await api.get(`/generate/jobs/${start.job_id}`); if (s.status !== "running") break; await new Promise((r) => setTimeout(r, 1400)); }
-    setBusy(false);
-    if (s.status !== "done") return toastErr(s.error || s.status);
-    const r = s.result || {};
-    setValid(r.valid || []); setRejected(r.rejected || []);
-    setMeta({ provider: r.provider, used: r.operators_used });
-    toast(`${(r.valid || []).length} valid via ${r.provider} · ${r.operators_used?.length || 0} distinct operators.`);
+    if (start.error || !start.job_id) { setBusy(false); return toastErr(start.error || "Could not start."); }
+    setJobId(start.job_id); poll(start.job_id);
   }
 
   return (
@@ -57,25 +66,25 @@ export function Generation() {
           <span className="mut">{selFields.length} field(s) · {nCats} categor{nCats === 1 ? "y" : "ies"} · {R.ctx.region} D{R.ctx.delay}</span></div>
 
         <div className="dx-filters" style={{ marginBottom: 8 }}>
-          <span className={"pill" + (mode === "single" ? " on" : "")} onClick={() => setMode("single")}>Single field (deep extraction)</span>
-          <span className={"pill" + (mode === "multi" ? " on" : "")} onClick={() => setMode("multi")}>Multi field (≤2 categories)</span>
+          <span className={"pill" + (mode === "single" ? " on" : "")} onClick={() => setMode("single")}>Single Field (Deep Extraction)</span>
+          <span className={"pill" + (mode === "multi" ? " on" : "")} onClick={() => setMode("multi")}>Multi Field (≤2 Categories)</span>
         </div>
         {mode === "multi" && nCats > 2 &&
           <div className="mut" style={{ fontSize: 12, color: "var(--warn)", marginBottom: 8 }}>
             {nCats} categories selected — expressions will be restricted to at most 2 per expression.</div>}
 
-        <label className="fld"><span>Instruction (optional — Research Lab pushes land here)</span>
+        <label className="fld"><span>Instruction (Optional — Research Lab Pushes Land Here)</span>
           <textarea value={prompt} onChange={(e) => setPrompt(e.target.value)} style={{ minHeight: 90 }}
             placeholder="Describe the economic ideas to explore, or leave blank for grounded auto-generation." /></label>
 
         {libPrompts.length > 0 &&
           <div className="dx-filters wrap" style={{ marginTop: 8 }}>
-            <span className="mut" style={{ fontSize: 11 }}>from library:</span>
+            <span className="mut" style={{ fontSize: 11 }}>From Library:</span>
             {libPrompts.slice(0, 6).map((p) => <span key={p.id} className="pill" onClick={() => setPrompt(p.body)}>{p.name.slice(0, 22)}</span>)}
           </div>}
 
         <div style={{ display: "flex", gap: 8, alignItems: "end", marginTop: 10 }}>
-          <label className="fld" style={{ width: 84 }}><span>Max ops</span>
+          <label className="fld" style={{ width: 84 }}><span>Max Ops</span>
             <input type="number" min={1} max={12} value={maxOps} onChange={(e) => setMaxOps(Math.max(1, Math.min(12, +e.target.value || 4)))} /></label>
           <label className="fld" style={{ width: 84 }}><span>Count</span>
             <input type="number" min={1} max={40} value={n} onChange={(e) => setN(Math.max(1, Math.min(40, +e.target.value || 12)))} /></label>
@@ -90,7 +99,7 @@ export function Generation() {
         <div className="dx-head"><b>Expressions</b>
           {valid.length ? <span className="mut">{valid.length} valid · {rejected.length} rejected</span> : null}
           {valid.length ? <button className="btn sm" style={{ marginLeft: "auto" }}
-            onClick={() => { R.setPending(valid); nav("/simulate"); }}>Send {valid.length} to Simulate →</button> : null}
+            onClick={() => { R.setPending(valid); nav("/simulate"); }}>Send {valid.length} To Simulate →</button> : null}
           {valid.length ? <button className="btn ghost sm"
             onClick={() => { navigator.clipboard?.writeText(valid.join("\n")); toast("Copied."); }}>Copy</button> : null}
         </div>
