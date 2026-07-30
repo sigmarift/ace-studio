@@ -19,5 +19,6 @@ ENABLED = [
     "settings",
     "strategy",
     "regions",
+    "operators",
     "tier",
 ]

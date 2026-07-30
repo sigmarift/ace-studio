@@ -73,7 +73,9 @@ def _prompt(category, region, delay, instrument, dataset_names, fields, categori
     mode_rule = _MODE_RULES.get(mode, _MODE_RULES["single"])
     from app.generation import service as gen
     from app.knowledge import categories as cats
+    from app.operators import service as opsvc
     op_block = gen.operator_summary()
+    op_examples = opsvc.reference_block("REGULAR")
     cat_guide = cats.combination_guidance(mode, list((categories or {}).values()))
     return (
         "You are a senior quantitative researcher designing alpha ideas for the WorldQuant BRAIN platform. "
@@ -102,7 +104,7 @@ def _prompt(category, region, delay, instrument, dataset_names, fields, categori
         "groups are positional bare values; a group is an identifier (industry/subindustry/sector/market), "
         "never a number. NEVER use bucket().\n\n"
         + cat_guide + "\n"
-        + f"=== OPERATORS (use ONLY these, with correct arity) ===\n{op_block}\n\n"
+        + f"=== OPERATORS (use ONLY these, with correct arity) ===\n{op_block}\n{op_examples}\n"
         + f"=== DATAFIELDS (type|category tagged) ===\n{_field_summary(fields, categories)}\n\n"
         + f"Return ONLY a JSON array of {n} strings. Each string MUST use this exact delimited form:\n"
         f"  idea {DELIM} mechanism (why it predicts returns, region-aware) {DELIM} expected sign {DELIM} "

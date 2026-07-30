@@ -236,7 +236,12 @@ def build_prompt(*, mode, prompt, region, delay, instrument, universe, dataset_n
     if mode == "multi":
         from app.knowledge import categories as cats
         guide = cats.combination_guidance("multi_two_categories", list((categories or {}).values())) + "\n"
-    return (f"{head}{task}=== AVAILABLE OPERATORS ===\n{op_summary}\n\n"
+    try:
+        from app.operators import service as opsvc
+        op_examples = opsvc.reference_block("REGULAR")
+    except Exception:
+        op_examples = ""
+    return (f"{head}{task}=== AVAILABLE OPERATORS ===\n{op_summary}\n\n{op_examples}"
             f"=== DATAFIELDS (type|category tagged) ===\n{_field_summary(fields, categories)}\n\n{guide}{rules}{div}")
 
 

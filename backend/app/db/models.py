@@ -121,6 +121,23 @@ class SimResult(Base):
     tagged: Mapped[str] = mapped_column(String, default="")
 
 
+class OperatorRef(Base):
+    """The Operator Lab's single source of truth for how each operator is used correctly:
+    signature, parameter kinds (positional vs keyword), a canonical example the LLM copies,
+    and notes. Seeded from the account's operator definitions + curated examples; the user can
+    edit any row (user_edited=True protects it from re-seeding)."""
+    __tablename__ = "operator_ref"
+
+    name: Mapped[str] = mapped_column(String, primary_key=True)
+    scope: Mapped[str] = mapped_column(String, default="REGULAR", index=True)   # REGULAR|SELECTION|COMBO
+    signature: Mapped[str] = mapped_column(String, default="")
+    params_json: Mapped[str] = mapped_column(Text, default="[]")   # [{name, kind, required, default}]
+    example: Mapped[str] = mapped_column(Text, default="")
+    notes: Mapped[str] = mapped_column(Text, default="")
+    user_edited: Mapped[bool] = mapped_column(Boolean, default=False)
+    updated_at: Mapped[float] = mapped_column(Float, default=_now)
+
+
 class Prompt(Base):
     __tablename__ = "prompts"
 

@@ -1,20 +1,30 @@
 import { useEffect, useMemo, useState } from "react";
 import { api } from "../../lib/api";
+import { usePersistentState } from "../../lib/persist";
+import { useToast } from "../../lib/toast";
 
-interface Op { name: string; min: number; max: number; params: string[]; }
+interface Param { name: string; kind: string; required: boolean; default: string; }
+interface Op { name: string; scope: string; signature: string; params: Param[]; example: string; notes: string; user_edited: boolean; }
 interface Insight { operator: string; count: number; avg_fitness: number; }
 
-// Operator Atlas: every operator available to the account, with its signature and — laid
-// over the top — how much YOU have used it and the fitness it produced, so you can see at
-// a glance where to broaden.
+// Operator Atlas / Operator Lab: every operator with its signature, a canonical CORRECT-usage
+// example, and notes — the single source of truth the LLM prompts read. Seeded from your
+// account's operator definitions (keyword vs positional parsed from the signature) plus curated
+// examples for the ones that are easy to misuse. Edit any example/notes and it's used everywhere;
+// your edits survive re-seeding.
 export function OperatorAtlas() {
+  const { toast, toastErr } = useToast();
   const [ops, setOps] = useState<Op[]>([]);
   const [use, setUse] = useState<Record<string, Insight>>({});
-  const [q, setQ] = useState("");
-  const [onlyUnused, setOnlyUnused] = useState(false);
+  const [q, setQ] = usePersistentState("ops:q", "");
+  const [onlyEdited, setOnlyEdited] = usePersistentState("ops:edited", false);
+  const [onlyNoted, setOnlyNoted] = usePersistentState("ops:noted", false);
+  const [busy, setBusy] = useState(false);
+  const [edit, setEdit] = useState<{ name: string; example: string; notes: string } | null>(null);
 
+  const load = () => api.get<{ operators: Op[] }>("/operators/list").then((d) => setOps(d.operators || []));
   useEffect(() => {
-    api.get<{ operators: Op[] }>("/generate/operators").then((d) => setOps(d.operators || []));
+    load();
     api.get<{ operator_insights: Insight[] }>("/analytics/summary").then((d) => {
       const m: Record<string, Insight> = {};
       (d.operator_insights || []).forEach((i) => { m[i.operator] = i; });
@@ -22,40 +32,88 @@ export function OperatorAtlas() {
     });
   }, []);
 
+  async function seed() {
+    setBusy(true);
+    const r = await api.post<any>("/operators/seed");
+    setBusy(false);
+    if (r.error) return toastErr(r.error);
+    toast(`Reference rebuilt — ${r.added} added, ${r.updated} refreshed.`, "ok");
+    load();
+  }
+
+  async function save() {
+    if (!edit) return;
+    const r = await api.post<any>(`/operators/op/${encodeURIComponent(edit.name)}`, { example: edit.example, notes: edit.notes });
+    if (r.error) return toastErr(r.error);
+    toast(`${edit.name} updated — the LLM will use it.`, "ok");
+    setEdit(null); load();
+  }
+
   const view = useMemo(() => ops.filter((o) => {
     if (q && !o.name.toLowerCase().includes(q.toLowerCase())) return false;
-    if (onlyUnused && use[o.name]) return false;
+    if (onlyEdited && !o.user_edited) return false;
+    if (onlyNoted && !(o.notes || "").trim()) return false;
     return true;
-  }), [ops, q, onlyUnused, use]);
+  }), [ops, q, onlyEdited, onlyNoted]);
 
-  const usedCount = ops.filter((o) => use[o.name]).length;
+  const edited = ops.filter((o) => o.user_edited).length;
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 12, flex: 1, minHeight: 0 }}>
       <div className="panel" style={{ padding: 14 }}>
         <div className="dx-head">
-          <b>Operator Atlas</b>
-          <span className="mut">{ops.length} operators · {usedCount} used by you</span>
-          <input placeholder="filter…" value={q} onChange={(e) => setQ(e.target.value)} style={{ maxWidth: 220, marginLeft: "auto" }} />
-          <span className={"pill" + (onlyUnused ? " on" : "")} onClick={() => setOnlyUnused((v) => !v)}>unused only</span>
+          <b>Operator Lab</b>
+          <span className="mut">{ops.length} operators · {edited} edited by you</span>
+          <input placeholder="filter…" value={q} onChange={(e) => setQ(e.target.value)} style={{ maxWidth: 200, marginLeft: "auto" }} />
+          <span className={"pill" + (onlyNoted ? " on" : "")} onClick={() => setOnlyNoted((v) => !v)}>with notes</span>
+          <span className={"pill" + (onlyEdited ? " on" : "")} onClick={() => setOnlyEdited((v) => !v)}>my edits</span>
+          <button className="btn ghost sm" onClick={seed} disabled={busy}>{busy ? <><span className="spin" /> Rebuilding…</> : "↻ Rebuild From Account"}</button>
+        </div>
+        <div className="mut" style={{ fontSize: 12 }}>
+          Each operator's <b>example</b> is copied into every generation, research and strategy prompt as the
+          correct-usage reference (keyword arguments, bucket-as-group, densify-on-group, vector wrapping). Edit
+          any example or note to steer the LLM — your edits are kept when you rebuild.
+          {ops.length === 0 ? <> Log in and press <b>Rebuild From Account</b> to populate it.</> : null}
         </div>
       </div>
+
       <div className="panel panel-scroll" style={{ padding: 14 }}>
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill,minmax(230px,1fr))", gap: 8 }}>
-          {view.map((o) => {
-            const u = use[o.name];
-            return (
-              <div key={o.name} className="panel" style={{ padding: "9px 11px", boxShadow: "none", borderColor: u ? "var(--acc)" : "var(--line)" }}>
-                <div><b style={{ color: "var(--acc)" }}>{o.name}</b>
-                  <span className="mut" style={{ fontSize: 11 }}> ({o.params.join(", ")})</span></div>
-                <div className="mut" style={{ fontSize: 11, marginTop: 3 }}>
-                  {o.min}{o.max === o.min ? "" : "–" + (o.max === -1 ? "∞" : o.max)} args
-                  {u ? <> · <span style={{ color: "var(--fg)" }}>used {u.count}×, avg |fit| {u.avg_fitness}</span></> : " · unused"}
+        {!view.length ? <div className="empty">No operators match — rebuild from your account after logging in, or clear the filter.</div> :
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill,minmax(300px,1fr))", gap: 10 }}>
+            {view.map((o) => {
+              const u = use[o.name];
+              const kw = o.params.filter((p) => p.kind === "keyword").map((p) => p.name);
+              return (
+                <div key={o.name} className="panel" style={{ padding: "10px 12px", boxShadow: "none", borderColor: o.user_edited ? "var(--acc)" : "var(--line)" }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                    <b style={{ color: "var(--acc)" }}>{o.name}</b>
+                    {o.user_edited ? <span className="badge ok">edited</span> : null}
+                    {u ? <span className="mut" style={{ fontSize: 11 }}>used {u.count}×</span> : null}
+                    <button className="btn ghost sm" style={{ marginLeft: "auto" }}
+                      onClick={() => setEdit({ name: o.name, example: o.example, notes: o.notes })}>Edit</button>
+                  </div>
+                  {o.signature ? <div className="mut" style={{ fontSize: 11, marginTop: 3 }}>{o.signature}</div> : null}
+                  {kw.length ? <div className="mut" style={{ fontSize: 11, marginTop: 2 }}>keyword args: {kw.join(", ")}</div> : null}
+
+                  {edit?.name === o.name ?
+                    <div style={{ marginTop: 6 }}>
+                      <label className="fld"><span>Example</span>
+                        <input value={edit.example} onChange={(e) => setEdit({ ...edit, example: e.target.value })} style={{ fontFamily: "ui-monospace, monospace", fontSize: 12 }} /></label>
+                      <label className="fld" style={{ marginTop: 4 }}><span>Note</span>
+                        <input value={edit.notes} onChange={(e) => setEdit({ ...edit, notes: e.target.value })} /></label>
+                      <div className="dx-filters" style={{ marginTop: 6 }}>
+                        <button className="btn sm" onClick={save}>Save</button>
+                        <button className="btn ghost sm" onClick={() => setEdit(null)}>Cancel</button>
+                      </div>
+                    </div> :
+                    <>
+                      {o.example ? <code style={{ display: "block", background: "var(--surface-2)", padding: "5px 7px", borderRadius: 6, marginTop: 6, fontSize: 11.5 }}>{o.example}</code> : null}
+                      {o.notes ? <div className="mut" style={{ fontSize: 11.5, marginTop: 4, fontStyle: "italic" }}>{o.notes}</div> : null}
+                    </>}
                 </div>
-              </div>
-            );
-          })}
-        </div>
+              );
+            })}
+          </div>}
       </div>
     </div>
   );

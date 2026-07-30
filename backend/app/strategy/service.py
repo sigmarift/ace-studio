@@ -21,7 +21,8 @@ def _op_ref() -> str:
     """Operator reference for the strategy prompt (best-effort — never block exploration)."""
     try:
         from app.generation import service as gen
-        return gen.operator_summary()
+        from app.operators import service as opsvc
+        return gen.operator_summary() + "\n" + opsvc.reference_block("REGULAR")
     except Exception:
         return "(operator list unavailable — use only standard BRAIN operators)"
 
