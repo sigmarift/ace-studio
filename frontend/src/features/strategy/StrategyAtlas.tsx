@@ -4,7 +4,8 @@ import { useResearch } from "../../lib/store";
 import { usePersistentState } from "../../lib/persist";
 import { useToast } from "../../lib/toast";
 
-interface Strat { name: string; thesis: string; build: string; datasets?: string[]; }
+interface DsRef { id: string; name?: string; }
+interface Strat { name: string; thesis: string; build: string; datasets?: DsRef[]; }
 
 const FALLBACK = ["Analyst", "Broker", "Earnings", "Fundamental", "Imbalance", "Insiders",
   "Institutions", "Macro", "Model", "News", "Option", "Price Volume", "Risk", "Sentiment",
@@ -17,6 +18,7 @@ export function StrategyAtlas() {
   const { toast, toastErr } = useToast();
   const [cats, setCats] = useState<{ category: string; count: number }[]>([]);
   const [active, setActive] = usePersistentState("strategy:active", "");
+  const [count, setCount] = usePersistentState("strategy:count", 6);
   const [busy, setBusy] = useState(false);
   const [strats, setStrats] = usePersistentState<Strat[]>("strategy:strats", []);
   const [meta, setMeta] = usePersistentState<{ provider?: string; datasets?: number }>("strategy:meta", {});
@@ -26,7 +28,7 @@ export function StrategyAtlas() {
 
   async function explore(cat: string) {
     setActive(cat); setBusy(true); setStrats([]);
-    const start = await api.post<any>("/strategy/explore", { category: cat, region: R.ctx.region, delay: R.ctx.delay, instrument: R.ctx.instrument, n: 6 });
+    const start = await api.post<any>("/strategy/explore", { category: cat, region: R.ctx.region, delay: R.ctx.delay, instrument: R.ctx.instrument, n: Math.max(1, count) });
     if (start.error || !start.job_id) { setBusy(false); return toastErr(start.error || "Could not start."); }
     let s: any = {}; for (; ;) { s = await api.get(`/strategy/jobs/${start.job_id}`); if (s.status !== "running") break; await new Promise((r) => setTimeout(r, 1400)); }
     setBusy(false);
@@ -37,21 +39,25 @@ export function StrategyAtlas() {
 
   function pushToResearch(st: Strat) {
     const ds = st.datasets || [];
+    const ids = ds.map((d) => d.id);
+    const label = ds.map((d) => d.name ? `${d.id} (${d.name})` : d.id).join(", ");
     const body = `Strategy: ${st.name}\nThesis: ${st.thesis}\nBuild: ${st.build}` +
-      (ds.length ? `\nRequired datasets: ${ds.join(", ")} — build alphas that test this thesis using the fields of these dataset(s).` : "");
+      (ids.length ? `\nRequired datasets: ${label} — build alphas that test this thesis using the fields of these dataset(s).` : "");
     api.post("/research/push", {
       name: `${active} · ${st.name}`, scope: "generate", category: active, region: R.ctx.region,
-      body, dataset_names: ds,
+      body, dataset_names: ids,
     }).then((d) => d.error ? toastErr(d.error) :
-      toast(ds.length
-        ? `Saved. In the Data Explorer, fetch: ${ds.join(", ")} — then build it in Generation.`
+      toast(ids.length
+        ? `Saved. In the Data Explorer, fetch dataset id(s): ${ids.join(", ")} — then build it in Generation.`
         : "Saved to Prompt Library — open Generation to build it.", "ok"));
   }
 
   return (
     <div className="dx-split" style={{ flex: 1, minHeight: 0 }}>
       <div className="panel panel-scroll" style={{ padding: 14, maxWidth: 300 }}>
-        <div className="dx-head"><b>Categories</b><span className="mut">{R.ctx.region} D{R.ctx.delay}</span></div>
+        <div className="dx-head"><b>Categories</b><span className="mut">{R.ctx.region} D{R.ctx.delay}</span>
+          <label className="fld" style={{ width: 70, marginLeft: "auto" }}><span>Count</span>
+            <input type="number" min={1} value={count} onChange={(e) => setCount(Math.max(1, +e.target.value || 6))} /></label></div>
         <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
           {list.map((c) => (
             <div key={c} onClick={() => explore(c)}
@@ -78,7 +84,7 @@ export function StrategyAtlas() {
                   {st.build ? <div style={{ fontSize: 12, marginTop: 4 }}><span className="mut">Build: </span>{st.build}</div> : null}
                   {st.datasets?.length ? <div className="dx-filters wrap" style={{ marginTop: 6 }}>
                     <span className="mut" style={{ fontSize: 11 }}>Datasets to fetch:</span>
-                    {st.datasets.map((d) => <span key={d} className="chip">{d}</span>)}
+                    {st.datasets.map((d) => <span key={d.id} className="chip" title={d.name || ""}><code>{d.id}</code></span>)}
                   </div> : null}
                 </div>))}
             </div>}

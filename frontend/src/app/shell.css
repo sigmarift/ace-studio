@@ -100,6 +100,12 @@
   border-radius: 20px; padding: 4px 11px; font-size: 12px; color: var(--mut);
 }
 .ctx-chip b { color: var(--fg); }
+.icon-btn {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 32px; height: 30px; background: var(--faint); border: 1px solid var(--line);
+  border-radius: 8px; color: var(--mut); cursor: pointer; transition: color var(--tap), border-color var(--tap);
+}
+.icon-btn:hover { color: var(--fg); border-color: var(--acc); }
 .cmdk {
   display: inline-flex; align-items: center; gap: 8px;
   background: var(--faint); border: 1px solid var(--line);

@@ -42,7 +42,7 @@ NAV = [
         {"id": "regions", "path": "/regions", "label": "Region & Universe Atlas", "icon": "globe", "ready": True},
     ]},
     {"group": "System", "items": [
-        {"id": "tier", "path": "/tier", "label": "Success & Donation", "icon": "heart", "ready": True},
+        {"id": "tier", "path": "/tier", "label": "Success", "icon": "heart", "ready": True},
         {"id": "settings", "path": "/settings", "label": "Settings", "icon": "settings", "ready": True},
     ]},
 ]

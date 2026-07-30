@@ -1,7 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "../../lib/api";
 import { useToast } from "../../lib/toast";
-import { useTheme } from "../../lib/useTheme";
 
 const PROVIDERS: Record<string, string> = {
   anthropic: "Claude (Anthropic)", openai: "OpenAI", gemini: "Gemini", deepseek: "DeepSeek",
@@ -13,7 +12,6 @@ const PROVIDERS: Record<string, string> = {
 // your simulation tags, and appearance.
 export function Settings() {
   const { toast, toastErr } = useToast();
-  const { theme, setTheme } = useTheme();
   const [status, setStatus] = useState<Record<string, { set: boolean; hint: string }>>({});
   const [prov, setProv] = useState<{ available: string[]; preferred: string; used: string[] }>({ available: [], preferred: "", used: [] });
   const [keyProv, setKeyProv] = useState("anthropic");
@@ -137,10 +135,7 @@ export function Settings() {
         </div>
 
         <div className="dx-head" style={{ marginTop: 14 }}><b>Appearance</b></div>
-        <div className="dx-filters">
-          <span className={"pill" + (theme === "dark" ? " on" : "")} onClick={() => setTheme("dark")}>dark</span>
-          <span className={"pill" + (theme === "light" ? " on" : "")} onClick={() => setTheme("light")}>light</span>
-        </div>
+        <div className="mut" style={{ fontSize: 12 }}>Use the sun / moon toggle in the top bar to switch between light and dark mode.</div>
       </div>
     </div>
   );

@@ -32,7 +32,6 @@ export function Simulation() {
   const [pasteur, setPasteur] = usePersistentState("sim:pasteur", "ON");
   const [nanH, setNanH] = usePersistentState("sim:nan", "OFF");
   const [maxTrade, setMaxTrade] = usePersistentState("sim:maxtrade", "OFF");
-  const [unitH, setUnitH] = usePersistentState("sim:unit", "VERIFY");
   // tags live in Settings' localStorage keys (shared)
   const [tag, setTag] = useState(() => localStorage.getItem("ace2-tag") || "");
   const [winnerTag, setWinnerTag] = useState(() => localStorage.getItem("ace2-winnertag") || "");
@@ -114,7 +113,7 @@ export function Simulation() {
     const start = await api.post<{ job_id: string; error?: string }>("/simulate/run", {
       expressions: exprs, region: R.ctx.region, delay: R.ctx.delay, universes: unis, neutralizations: neuts,
       decay, truncation: trunc, concurrency: conc, limit_of_multi: multi,
-      pasteurization: pasteur, nan_handling: nanH, max_trade: maxTrade, unit_handling: unitH,
+      pasteurization: pasteur, nan_handling: nanH, max_trade: maxTrade, unit_handling: "VERIFY",
       min_sharpe: gate.sharpe, min_fitness: gate.fitness,
       max_turnover: gate.max_turnover, max_corr: gate.max_corr, tag, winner_tag: winnerTag,
       tag_winners_above: winAbove, check_submission: checkSub,
@@ -163,8 +162,7 @@ export function Simulation() {
             title="ON treats NaN as 0; OFF leaves gaps as missing." />
           <Pill on={maxTrade === "ON"} label={`Max trade: ${maxTrade}`} onClick={() => setMaxTrade((v) => flip(v, "ON", "OFF"))}
             title="Caps per-instrument trading when ON." />
-          <Pill on={unitH === "VERIFY"} label={`Unit handling: ${unitH}`} onClick={() => setUnitH((v) => flip(v, "VERIFY", "OFF"))}
-            title="VERIFY enforces dimensional consistency (recommended)." />
+          <span className="pill on" style={{ cursor: "default" }} title="Unit handling is always VERIFY (enforces dimensional consistency).">Unit handling: VERIFY</span>
         </div>
 
         <div className="section" style={{ fontSize: 11, color: "var(--mut)", textTransform: "uppercase", letterSpacing: ".5px", marginTop: 10 }}>Tags (Your Own) & Checks</div>

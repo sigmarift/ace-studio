@@ -160,7 +160,7 @@ export function ResearchLab() {
 
           <div style={{ display: "flex", gap: 8, alignItems: "end", marginTop: 12 }}>
             <label className="fld" style={{ width: 92 }}><span>Hypotheses</span>
-              <input type="number" min={1} max={12} value={n} onChange={(e) => setN(Math.max(1, Math.min(12, +e.target.value || 6)))} /></label>
+              <input type="number" min={1} value={n} onChange={(e) => setN(Math.max(1, +e.target.value || 6))} /></label>
             <label className="fld" style={{ width: 92 }}><span>Max Ops</span>
               <input type="number" min={1} max={12} value={maxOps} onChange={(e) => setMaxOps(Math.max(1, Math.min(12, +e.target.value || 6)))} /></label>
             <button className="btn" onClick={run} disabled={busy} style={{ flex: 1 }}>

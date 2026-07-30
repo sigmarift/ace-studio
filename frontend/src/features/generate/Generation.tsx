@@ -46,9 +46,9 @@ export function Generation() {
   const dsNames = R.datasets.filter((d) => R.selDatasets.includes(d.id)).map((d) => d.name || d.id);
   const nCats = new Set(Object.values(fieldCategory)).size;
 
-  // Which datasets a saved strategy prompt needs but that aren't fetched yet.
-  const fetchedNames = R.datasets.map((d) => (d.name || d.id).toLowerCase());
-  const missingDs = reqDatasets.filter((d) => !fetchedNames.some((f) => f.includes(d.toLowerCase())));
+  // Which datasets (by id) a saved strategy prompt needs but that aren't fetched yet.
+  const fetchedIds = R.datasets.map((d) => d.id.toLowerCase());
+  const missingDs = reqDatasets.filter((d) => !fetchedIds.includes(d.toLowerCase()));
 
   async function run() {
     if (!selFields.length) return toast("Select datafields in the Data Explorer first.", "warn");
@@ -95,7 +95,7 @@ export function Generation() {
           <label className="fld" style={{ width: 84 }}><span>Max Ops</span>
             <input type="number" min={1} max={12} value={maxOps} onChange={(e) => setMaxOps(Math.max(1, Math.min(12, +e.target.value || 4)))} /></label>
           <label className="fld" style={{ width: 84 }}><span>Count</span>
-            <input type="number" min={1} max={40} value={n} onChange={(e) => setN(Math.max(1, Math.min(40, +e.target.value || 12)))} /></label>
+            <input type="number" min={1} value={n} onChange={(e) => setN(Math.max(1, +e.target.value || 12))} /></label>
           <button className="btn" onClick={run} disabled={busy} style={{ flex: 1 }}>
             {busy ? <><span className="spin" /> generating…</> : "✦ Generate"}</button>
         </div>

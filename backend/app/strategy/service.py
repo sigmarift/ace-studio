@@ -57,10 +57,16 @@ def explore(category: str, region: str, delay: int, instrument: str, n: int, pro
     res = L.MultiLLM(chain).generate_list(meta, n=n)
 
     def match_datasets(raw: str) -> list:
-        # Keep only dataset names we actually catalogued, so the fetch step is grounded.
+        # Return the catalogued {id, name} pairs the text refers to (by name OR id), so the user
+        # sees the exact dataset id to fetch.
         low = raw.lower()
-        hits = [nm for nm in ds_names if nm and nm.lower() in low]
-        return list(dict.fromkeys(hits))
+        seen, out = set(), []
+        for d in ds:
+            nm = (d["name"] or "").lower()
+            did = (d["id"] or "").lower()
+            if d["id"] not in seen and ((nm and nm in low) or (did and did in low)):
+                seen.add(d["id"]); out.append({"id": d["id"], "name": d["name"]})
+        return out
 
     strategies = []
     for s in res.expressions:
