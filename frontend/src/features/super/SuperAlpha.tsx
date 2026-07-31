@@ -106,15 +106,26 @@ export function SuperAlpha() {
   }
   async function suggest(kind: "selection" | "combo") {
     const setB = kind === "selection" ? setBusySugS : setBusySugC; setB(true);
-    const start = await api.post<any>("/super/suggest", { kind, region: sRegion, delay: sDelay, instrument: sInst, universe: unis[0] || universes[0] || "TOP3000", n: 8, own });
-    if (start.error || !start.job_id) { setB(false); return toastErr(start.error || "Could not start."); }
-    let s: any = {}; for (; ;) { s = await api.get(`/super/jobs/${start.job_id}`); if (s.status !== "running") break; await new Promise((r) => setTimeout(r, 1400)); }
-    setB(false);
-    if (s.status !== "done") return toastErr(s.error || s.status);
-    const r = s.result || {};
-    if (kind === "selection") setSel([...new Set([...lines(sel), ...applyOwn(r.expressions)])].join("\n"));
-    else setCombo([...new Set([...lines(combo), ...r.expressions])].join("\n"));
-    toast(`${r.expressions.length} ${kind}(s) added via ${r.provider}.`);
+    try {
+      const start = await api.post<any>("/super/suggest", { kind, region: sRegion, delay: sDelay, instrument: sInst, universe: unis[0] || universes[0] || "TOP3000", n: 8, own });
+      if (start.error || !start.job_id) return toastErr(start.error || "Could not start.");
+      let s: any = {}; for (; ;) { s = await api.get(`/super/jobs/${start.job_id}`); if (s.error || s.status !== "running") break; await new Promise((r) => setTimeout(r, 1400)); }
+      if (s.status !== "done") return toastErr(s.error || `Suggest ${s.status || "failed"}.`);
+      const r = s.result || {};
+      // Never silently no-op: guard a missing/empty list (LLM returned nothing or all rejected).
+      const got: string[] = Array.isArray(r.expressions) ? r.expressions : [];
+      const rejected = Array.isArray(r.rejected) ? r.rejected.length : 0;
+      if (!got.length) {
+        return toastErr(rejected
+          ? `No valid ${kind}s — the model returned ${rejected} but all were rejected as invalid. Try again.`
+          : `The model returned no ${kind}s. Check your LLM key/quota in Settings, then retry.`);
+      }
+      if (kind === "selection") setSel([...new Set([...lines(sel), ...applyOwn(got)])].join("\n"));
+      else setCombo([...new Set([...lines(combo), ...got])].join("\n"));
+      toast(`Added ${got.length} ${kind}(s) via ${r.provider || "LLM"}${rejected ? ` · ${rejected} rejected` : ""}.`);
+    } finally {
+      setB(false);
+    }
   }
 
   async function count() {
