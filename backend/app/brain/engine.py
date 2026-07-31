@@ -189,18 +189,21 @@ def get_datasets(region="USA", universe="TOP3000", delay=1, instrument_type="EQU
         raise
     if df is None or df.empty:
         return []
-    # Ensure category_id/category_name exist. BRAIN returns `category` as a nested dict, but the
-    # generic dict-expander skips the column when the FIRST row's category is null — so extract it
-    # explicitly here, whatever shape it arrives in.
-    if "category" in df.columns:
-        def _cat(c, key):
-            if isinstance(c, dict):
-                return str(c.get(key) or "")
-            return str(c or "") if key == "id" else ""
-        if "category_id" not in df.columns:
-            df["category_id"] = df["category"].apply(lambda c: _cat(c, "id"))
-        if "category_name" not in df.columns:
-            df["category_name"] = df["category"].apply(lambda c: _cat(c, "name"))
+    # Ensure category_id/category_name exist regardless of how BRAIN shaped the field. The generic
+    # dict-expander only makes category_id when the FIRST row's category is a dict; a null first row
+    # drops the whole column. Rebuild it explicitly from whatever category-ish column is present.
+    def _cat(c, key):
+        if isinstance(c, dict):
+            return str(c.get(key) or "")
+        return str(c or "") if key == "id" else ""
+    if "category_id" not in df.columns:
+        src = next((c for c in ("category", "categoryId", "category.id") if c in df.columns), None)
+        if src:
+            df["category_id"] = df[src].apply(lambda c: _cat(c, "id"))
+    if "category_name" not in df.columns:
+        src = next((c for c in ("category", "categoryName", "category.name") if c in df.columns), None)
+        if src:
+            df["category_name"] = df[src].apply(lambda c: _cat(c, "name"))
     if "coverage" in df.columns and coverage_min > 0:
         df = df[pd.to_numeric(df["coverage"], errors="coerce").fillna(0) >= coverage_min]
     if "valueScore" in df.columns and value_min > 0:

@@ -8,9 +8,9 @@ import "./data.css";
 // Delay 0 is a real, valid delay but 0 is falsy — parse without the `|| default` trap.
 const intOr = (v: any, d: number) => { const n = parseInt(v, 10); return Number.isFinite(n) ? n : d; };
 
-// The category tag: prefer the fetched category, else derive it from the dataset id prefix
-// (ids encode it — analyst4, fundamental6, socialmedia12, pv3, …), so a tag always shows.
-const catOf = (d: Dataset) => d.category_id || d.category_name || (String(d.id).match(/^[a-zA-Z]+/)?.[0] || "");
+// The category tag comes ONLY from the real fetched category (never guessed from the id, which
+// doesn't reliably encode it) — better no tag than a wrong one.
+const catOf = (d: Dataset) => d.category_id || d.category_name || "";
 
 export function DataExplorer() {
   const R = useResearch();
