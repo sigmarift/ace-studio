@@ -61,8 +61,15 @@ PUB_KEY = KEY_DIR / "ace_ed25519.pub"            # 32-byte public key, hex — s
 
 # Files/dirs that are runtime state (per user) and are excluded from the signed manifest.
 RUNTIME_DIRS = {"data", "__pycache__", ".venv", "node_modules", ".git", ".claude"}
+# Unsigned config/state: excluded from the manifest so it can be edited or preserved across
+# updates without breaking the integrity check. update_url.txt / update_token.txt are shipped
+# (see _zip_dir) but not signed — they're per-deployment pointers, not app code.
 RUNTIME_FILES = {"MANIFEST.json", "MANIFEST.sig", "session.pkl", "ace.log",
-                 ".env", "requirements.lock", "update_token.txt"}
+                 ".env", "requirements.lock", "update_url.txt", "update_token.txt"}
+
+# Where compiled releases pull updates from. The GitHub "latest release" API works for private
+# repos with a token and returns the newest release's assets — so a stable pointer, no per-file id.
+DEFAULT_UPDATE_URL = "https://api.github.com/repos/ngari-qds/ace-studio/releases/latest"
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -84,7 +91,7 @@ from pathlib import Path
 
 RUNTIME_DIRS = {"data", "__pycache__", ".venv", "node_modules", ".git", ".claude"}
 RUNTIME_FILES = {"MANIFEST.json", "MANIFEST.sig", "session.pkl", "ace.log",
-                 ".env", "requirements.lock", "update_token.txt"}
+                 ".env", "requirements.lock", "update_url.txt", "update_token.txt"}
 
 try:
     from cryptography.hazmat.primitives.asymmetric.ed25519 import (
@@ -353,11 +360,32 @@ import _sign  # noqa: E402
 KEEP = {"data", ".venv", "session.pkl", ".env", "update_url.txt", "update_token.txt"}
 
 
-def _download(url: str, token: str, dest: Path):
+def _open(url: str, token: str, accept: str = ""):
     req = urllib.request.Request(url, headers={"User-Agent": "ace-studio-updater"})
     if token:
         req.add_header("Authorization", f"Bearer {token}")
-    with urllib.request.urlopen(req, timeout=60) as r, open(dest, "wb") as f:
+    if accept:
+        req.add_header("Accept", accept)
+    return urllib.request.urlopen(req, timeout=60)
+
+
+def _resolve(url: str, token: str):
+    """Return (download_url, accept_header) for the release zip. If the URL is the GitHub
+    'latest release' API, read its JSON and pick the .zip asset (works for private repos)."""
+    if "api.github.com" in url and url.rstrip("/").endswith("/releases/latest"):
+        import json
+        with _open(url, token, "application/vnd.github+json") as r:
+            rel = json.load(r)
+        assets = [a for a in rel.get("assets", []) if str(a.get("name", "")).lower().endswith(".zip")]
+        if not assets:
+            raise RuntimeError("the latest release has no .zip asset to download")
+        return assets[0]["url"], "application/octet-stream"   # asset API url needs octet-stream
+    return url, ""                                            # a plain direct-download link
+
+
+def _download(url: str, token: str, dest: Path):
+    dl, accept = _resolve(url, token)
+    with _open(dl, token, accept) as r, open(dest, "wb") as f:
         shutil.copyfileobj(r, f)
 
 
@@ -558,6 +586,20 @@ def cmd_build(args):
     _wt(out / "README.md", README_REL.replace("{PYTAG}", PYTAG))
     _wt(out / "public_key.hex", pub.hex())
     _wt(out / "VERSION.txt", f"pytag={PYTAG}\n")
+
+    # Update pointer (unsigned config, shipped): where this install pulls signed updates from.
+    upd_url = (args.update_url or DEFAULT_UPDATE_URL).strip()
+    _wt(out / "update_url.txt", upd_url + "\n")
+    print(f"      update source: {upd_url}")
+    # Ship the repo's update token so recipients can pull from the private repo (matches the
+    # existing sharing flow). Use --no-ship-token to omit it (e.g. a public repo or static host).
+    tok = args.update_token.strip() if args.update_token else ""
+    if not tok and (REPO / "update_token.txt").exists():
+        tok = (REPO / "update_token.txt").read_text().strip()
+    if tok and not args.no_ship_token:
+        _wt(out / "update_token.txt", tok + "\n")
+        print("      WARNING: update_token.txt is included so recipients can auto-update from the "
+              "private repo. Anyone with the zip can read it. Use --no-ship-token to omit.")
     try:
         os.chmod(out / "run.sh", 0o755); os.chmod(out / "run.command", 0o755)
     except Exception:
@@ -612,8 +654,10 @@ def _zip_dir(root: Path, zip_path: Path):
     with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as z:
         for rel, p in sorted(_sign_ns["iter_files"](root)):
             z.write(p, Path(root.name) / rel)
-        for extra in ("MANIFEST.json", "MANIFEST.sig"):
-            z.write(root / extra, Path(root.name) / extra)
+        # Signed manifest + unsigned config that must still ship (the update pointer/token).
+        for extra in ("MANIFEST.json", "MANIFEST.sig", "update_url.txt", "update_token.txt"):
+            if (root / extra).exists():
+                z.write(root / extra, Path(root.name) / extra)
 
 
 def main():
@@ -623,6 +667,9 @@ def main():
     b = sub.add_parser("build"); b.set_defaults(fn=cmd_build)
     b.add_argument("--out", default=str(REPO / "release"))
     b.add_argument("--keep-source", action="store_true")
+    b.add_argument("--update-url", default="", help=f"update source (default: {DEFAULT_UPDATE_URL})")
+    b.add_argument("--update-token", default="", help="token for a private update source")
+    b.add_argument("--no-ship-token", action="store_true", help="do NOT include update_token.txt in the zip")
     b.add_argument("--nuitka", action="store_true", help="(reserved) build native per-OS with Nuitka")
     s = sub.add_parser("sign"); s.set_defaults(fn=cmd_sign); s.add_argument("dir")
     v = sub.add_parser("verify"); v.set_defaults(fn=cmd_verify); v.add_argument("target")
