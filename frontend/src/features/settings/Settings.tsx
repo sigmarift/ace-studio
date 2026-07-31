@@ -67,7 +67,12 @@ export function Settings() {
     setLoginMsg("contacting BRAIN…");
     const r = await api.post<any>("/settings/login/begin", { email: email || null, password: pass || null });
     if (r.error) { setLoginMsg(""); return toastErr(r.error); }
-    setLoginMsg(r.message || r.url || "Open the biometrics link in your browser, then click Finish login.");
+    if (r.state === "biometrics" && r.url) {
+      window.open(r.url, "_blank", "noopener");   // pop the biometrics page automatically
+      setLoginMsg("Biometrics opened in a new tab — complete it there, then click Finish login.");
+    } else {
+      setLoginMsg(r.message || r.url || "Open the biometrics link in your browser, then click Finish login.");
+    }
   }
   async function completeLogin() {
     const r = await api.post<any>("/settings/login/complete");

@@ -57,7 +57,7 @@ export function Generation() {
     const start = await api.post<{ job_id: string; error?: string }>("/generate/run", {
       mode, prompt, region: R.ctx.region, delay: R.ctx.delay, instrument: R.ctx.instrument,
       universe: R.ctx.universe, dataset_names: dsNames,
-      fields: selFields.map((f) => ({ id: f.id, type: f.type, description: f.description })),
+      fields: selFields.map((f) => ({ id: f.id, type: f.type, description: f.description, dataset_id: f.dataset_id })),
       categories: fieldCategory, max_operators: maxOps, n,
     });
     if (start.error || !start.job_id) { setBusy(false); return toastErr(start.error || "Could not start."); }

@@ -229,15 +229,26 @@ def record_usage(region: str, operators: list, fields: list) -> None:
 
 # ── prompts ──────────────────────────────────────────────────────────────────────────
 
-def _field_summary(fields: list, categories: dict, max_fields: int = 60) -> str:
+def _field_summary(fields: list, categories: dict, max_fields: int = 80) -> str:
     lines = []
     for f in fields[:max_fields]:
         t = str(f.get("type", "MATRIX")).upper()
         desc = str(f.get("description", ""))[:70]
         cat = categories.get(f["id"], "")
-        tag = f"[{'VECTOR' if t == 'VECTOR' else 'MATRIX'}{('|' + cat) if cat else ''}]"
+        ds = f.get("dataset_id", "")
+        tag = f"[{'VECTOR' if t == 'VECTOR' else 'MATRIX'}{('|' + cat) if cat else ''}{('|ds:' + ds) if ds else ''}]"
         lines.append(f"  {tag} {f['id']}: {desc}")
     return "\n".join(lines) or "(no fields)"
+
+
+def _coverage_rule(fields: list, n: int) -> str:
+    """Force the batch to span EVERY selected dataset, not fixate on one."""
+    dsets = list(dict.fromkeys(f.get("dataset_id") for f in fields if f.get("dataset_id")))
+    if len(dsets) <= 1:
+        return ""
+    return ("- COVER ALL DATASETS: the selected fields span these datasets — " + ", ".join(dsets) + ". "
+            f"Distribute the {n} expressions so EVERY dataset contributes (roughly evenly); do NOT draw them all "
+            "from a single dataset. In single-field mode, use fields from different datasets across the batch.\n")
 
 
 _SINGLE_RULES = (
@@ -305,6 +316,7 @@ def build_prompt(*, mode, prompt, region, delay, instrument, universe, dataset_n
              + f"- Use AT MOST {_clamp_ops(max_operators)} operators per expression.\n"
              + (_SINGLE_RULES if mode == "single" else _MULTI_RULES)
              + _COMMON_RULES
+             + _coverage_rule(fields, n)
              + "Return ONLY a JSON array of expression strings.")
     div = _diversity_hint(region, op_names)
     guide = ""

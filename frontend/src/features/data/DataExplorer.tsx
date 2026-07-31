@@ -161,7 +161,8 @@ export function DataExplorer() {
                 <tbody>{shownDatasets.map((d) => (
                   <tr key={d.id}>
                     <td><input type="checkbox" checked={R.selDatasets.includes(d.id)} onChange={() => toggleDs(d.id)} /></td>
-                    <td><code>{d.id}</code><div className="mut sub">{(d.name || d.description || "").slice(0, 46)}</div></td>
+                    <td><code>{d.id}</code>{d.category_id ? <span className="cat-tag" title="category">{d.category_id}</span> : null}
+                      <div className="mut sub">{(d.name || d.description || "").slice(0, 46)}</div></td>
                     <td>{d.valueScore ?? "—"}</td><td>{d.alphaCount ?? "—"}</td>
                   </tr>))}</tbody></table>}
           </div>

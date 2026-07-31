@@ -106,9 +106,11 @@ export function ResearchLab() {
       "restriction. Use whichever of the selected datafields best express each hypothesis, drawing on " +
       "ALL of them across the batch where they fit.\n\n" +
       usable.map((h, i) => `${i + 1}. ${h.idea} — ${h.mechanism} (sign ${h.sign}, ~${h.horizon}d). Illustrative form: ${h.expression}`).join("\n");
+    // No "fetch these first" datasets: research is already grounded in the fields you selected,
+    // so the Generation warning (which is for Strategy Atlas prompts) must not fire here.
     api.post("/research/push", {
       name: `${category || "research"} · ${R.ctx.region}`, scope: "generate", category,
-      region: R.ctx.region, body, dataset_names: dsNames, research_id: meta.session_id || 0,
+      region: R.ctx.region, body, dataset_names: [], research_id: meta.session_id || 0,
     }).then((d) => d.error ? toastErr(d.error) : toast(`Saved ${usable.length} hypotheses as a generation prompt (Prompt Library).`, "ok"));
   }
 

@@ -43,6 +43,16 @@ def _field_summary(fields: list, categories: dict | None = None, max_fields: int
     return "\n".join(lines) or "(no fields provided)"
 
 
+def _generalisation_rule(categories: dict) -> str:
+    cats = sorted({str(c) for c in (categories or {}).values() if c})
+    if len(cats) > 1:
+        return ("GENERALISE ACROSS CATEGORIES: several data categories are present (" + ", ".join(cats) +
+                "). Frame each hypothesis at the CATEGORY / mechanism level and span the different "
+                "categories — not a single field or a single category.\n")
+    return ("GENERALISE ACROSS THE DATAFIELDS: a single category is being explored, so frame each "
+            "hypothesis generally over its datafields (the shared signal they carry), not overfit to one field.\n")
+
+
 _MODE_RULES = {
     "single": (
         "FIELD USE — SINGLE FIELD (default): each candidate FastExpr uses EXACTLY ONE datafield. "
@@ -92,7 +102,11 @@ def _prompt(category, region, delay, instrument, dataset_names, fields, categori
         f"\nPropose {n} DISTINCT, testable hypotheses. Each must exploit a DIFFERENT economic mechanism AND a "
         "DIFFERENT operator family; extract signal in varied ways (arithmetic, time-series momentum/reversal/"
         "seasonality, cross-sectional rank/zscore/scale, group-relative neutralisation, logical/conditional "
-        "regime gates) — never repeat one shape. Ground every hypothesis in the SPECIFIC fields provided.\n"
+        "regime gates) — never repeat one shape.\n"
+        + _generalisation_rule(categories) +
+        "The IDEA and MECHANISM must be GENERAL (about the data, not one specific field); the candidate "
+        "expression then ILLUSTRATES it using specific field(s) from the list. Collectively COVER all the "
+        "datasets/categories provided — do not fixate on one.\n"
         "=== HARD RULES FOR THE CANDIDATE EXPRESSION ===\n"
         f"- {mode_rule}\n"
         "- Use ONLY the datafields listed below. NEVER invent, rename, or assume any other field.\n"
