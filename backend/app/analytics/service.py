@@ -138,6 +138,24 @@ def correlation(alpha_ids: list, threshold: float = 0.7, years: int = 4, progres
             "clusters": cliques[:20], "best_set": cliques[0] if cliques else [], "missing": missing}
 
 
+def experiment_ledger() -> dict:
+    """Multiple-testing tracker: how many alphas have been simulated per region (and per dataset),
+    so a result found only after a wide sweep can be treated with suspicion."""
+    with SessionLocal() as db:
+        total = db.scalar(select(func.count()).select_from(M.SimResult)) or 0
+        by_region = db.execute(
+            select(M.SimResult.region, func.count()).group_by(M.SimResult.region)).all()
+        # variants per dataset (from the usage table, which credits fields/datasets on simulate)
+        ds = db.execute(
+            select(M.Usage.key, func.sum(M.Usage.count)).where(M.Usage.kind == "dataset")
+            .group_by(M.Usage.key)).all()
+    top_ds = sorted([{"dataset": k, "variants": int(v or 0)} for k, v in ds],
+                    key=lambda x: -x["variants"])[:12]
+    return {"total_simulated": total,
+            "by_region": [{"region": r or "?", "simulated": n} for r, n in by_region],
+            "by_dataset": top_ds}
+
+
 def passed_alpha_ids(limit: int = 40) -> list:
     with SessionLocal() as db:
         rows = db.scalars(select(M.SimResult.alpha_id)

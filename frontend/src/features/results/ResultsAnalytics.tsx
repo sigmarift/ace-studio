@@ -63,11 +63,14 @@ export function ResultsAnalytics() {
   const [only, setOnly] = useState<"all" | "pass" | "fail">("all");
   const [sort, setSort] = useState("fit_desc");
 
+  const [ledger, setLedger] = useState<any>(null);
   const load = async () => {
     const d = await api.get<any>("/analytics/results?limit=400");
     setRows(d.results || []); setRate({ passed: d.passed, total: d.total, success_rate: d.success_rate });
     const s = await api.get<any>("/analytics/summary");
     setInsights(s.operator_insights || []);
+    const l = await api.get<any>("/analytics/ledger");
+    if (!l.error) setLedger(l);
   };
   useEffect(() => { load(); }, []);
 
@@ -112,6 +115,14 @@ export function ResultsAnalytics() {
           </div>
         ))}
       </div>
+
+      {ledger && ledger.total_simulated > 0 ? (
+        <div className="mut" style={{ fontSize: 12, background: "var(--surface-2)", borderRadius: 8, padding: "8px 12px" }}>
+          <b>Experiment ledger:</b> {ledger.total_simulated} alphas simulated
+          {ledger.by_region?.length ? " · " + ledger.by_region.map((r: any) => `${r.region} ${r.simulated}`).join(" · ") : ""}.
+          {ledger.total_simulated >= 200 ? <span style={{ color: "var(--warn)" }}> ⚠ Wide sweep — a single winner here may be multiple-testing overfit; confirm it walks forward across regimes/regions.</span> : null}
+        </div>
+      ) : null}
 
       <div className="dx-split" style={{ flex: 1, minHeight: 0 }}>
         <div className="panel" style={{ padding: 14 }}>

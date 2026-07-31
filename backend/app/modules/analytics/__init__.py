@@ -31,6 +31,12 @@ def passed(limit: int = 40):
     return {"alpha_ids": service.passed_alpha_ids(limit)}
 
 
+@router.get("/ledger")
+def ledger():
+    """Experiment ledger — multiple-testing counts per region/dataset."""
+    return service.experiment_ledger()
+
+
 @router.get("/alpha/{alpha_id}/pnl")
 def alpha_pnl(alpha_id: str):
     """Cumulative PnL series + yearly stats for an alpha — powers the Results equity curve."""
