@@ -89,7 +89,7 @@ export function AmbientPlayer() {
                   {i === idx && playing ? "▸ " : ""}{s.name}{s.artist ? <span className="amb-item-artist"> · {s.artist}</span> : null}
                 </div>))}
             </div>) : null}
-          <div className="amb-hint">Free stations via radio-browser.info</div>
+          <div className="amb-hint">Royalty-free music via Jamendo</div>
         </div>
       ) : null}
     </div>
