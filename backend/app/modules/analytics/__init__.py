@@ -31,6 +31,12 @@ def passed(limit: int = 40):
     return {"alpha_ids": service.passed_alpha_ids(limit)}
 
 
+@router.get("/alpha/{alpha_id}/pnl")
+def alpha_pnl(alpha_id: str):
+    """Cumulative PnL series + yearly stats for an alpha — powers the Results equity curve."""
+    return {"pnl": service.engine.alpha_pnl(alpha_id), "yearly": service.engine.alpha_yearly(alpha_id)}
+
+
 class CorrReq(BaseModel):
     alpha_ids: list[str]
     threshold: float = 0.7

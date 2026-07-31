@@ -21,6 +21,28 @@ export function ResultsAnalytics() {
   const nav = useNavigate();
   const [rows, setRows] = useState<Row[]>([]);
   const [busyReuse, setBusyReuse] = useState("");
+  const [sel, setSel] = useState<Row | null>(null);
+  const [pnl, setPnl] = useState<{ points: { date: string; pnl: number }[]; max_drawdown: number } | null>(null);
+  const [yearly, setYearly] = useState<any[]>([]);
+  const [pnlBusy, setPnlBusy] = useState(false);
+
+  async function openChart(r: Row) {
+    if (!r.alpha_id) return toast("This result has no alpha id (didn't simulate on BRAIN).", "warn");
+    setSel(r); setPnl(null); setYearly([]); setPnlBusy(true);
+    const d = await api.get<any>(`/analytics/alpha/${r.alpha_id}/pnl`);
+    setPnlBusy(false);
+    if (d.error) return toastErr(d.error);
+    setPnl(d.pnl || { points: [], max_drawdown: 0 }); setYearly(d.yearly || []);
+  }
+
+  // Submission-readiness (informational only — no submit action here).
+  function readiness(r: Row) {
+    const gaps: string[] = [];
+    if (!r.passed) gaps.push("not through the gate");
+    const c = (v: any, lbl: string) => { if (v != null && Math.abs(v) >= 0.7) gaps.push(`${lbl} ≥ 0.70`); };
+    c(r.self_corr, "self-corr"); c(r.prod_corr, "prod-corr"); c(r.powerpool_corr, "powerpool-corr");
+    return gaps;
+  }
 
   // Turn a near-miss expression back into a template ({field}/{field2}) and open it in Template
   // Studio, with the retry dataset(s) noted so the user knows which data to select.
@@ -110,18 +132,53 @@ export function ResultsAnalytics() {
                     <td>{r.passed ? <span style={{ color: "var(--ok)" }}>✓</span> : <span style={{ color: "var(--bad)" }}>✗</span>}</td>
                     <td>{r.alpha_id ? <a href={`https://platform.worldquantbrain.com/alpha/${r.alpha_id}`} target="_blank" rel="noopener"><code>{r.alpha_id}</code></a> : "—"}
                       <div className="mut" style={{ fontSize: 11 }}>{(r.expr || "").slice(0, 34)}</div></td>
-                    <td>{num(r.sharpe)}</td><td>{num(r.fitness)}</td><td>{r.turnover == null ? "—" : (r.turnover * 100).toFixed(0) + "%"}</td>
+                    <td>{num(r.sharpe)}</td><td>{num(r.fitness)}</td>
+                    <td style={{ color: (r.turnover != null && r.turnover > 0.7) ? "var(--bad)" : undefined }}>{r.turnover == null ? "—" : (r.turnover * 100).toFixed(0) + "%"}</td>
                     <td className="mut" style={{ fontSize: 11 }}>{(r.reasons || []).slice(0, 2).join(", ")}</td>
-                    <td>{nearMiss(r) ?
-                      <button className="btn ghost sm" title="Has potential — reuse as a template with the same dataset"
-                        onClick={() => reuse(r)} disabled={!!busyReuse}>
-                        {busyReuse === (r.alpha_id || r.expr) ? <span className="spin" /> : "⟳ template"}</button>
-                      : null}</td>
+                    <td style={{ whiteSpace: "nowrap" }}>
+                      {r.alpha_id ? <button className="btn ghost sm" title="Equity curve & yearly stats" onClick={() => openChart(r)}>📈</button> : null}
+                      {nearMiss(r) ?
+                        <button className="btn ghost sm" title="Has potential — reuse as a template with the same dataset"
+                          onClick={() => reuse(r)} disabled={!!busyReuse} style={{ marginLeft: 4 }}>
+                          {busyReuse === (r.alpha_id || r.expr) ? <span className="spin" /> : "⟳"}</button>
+                        : null}</td>
                   </tr>))}</tbody></table>}
           </div>
         </div>
 
         <div className="panel" style={{ padding: 14, maxWidth: 360 }}>
+          {sel ? (
+            <>
+              <div className="dx-head"><b>{sel.alpha_id}</b>
+                <button className="btn ghost sm" style={{ marginLeft: "auto" }} onClick={() => setSel(null)}>← Insights</button></div>
+              <div className="panel-scroll">
+                {pnlBusy ? <div className="mut"><span className="spin" /> Loading equity curve…</div> :
+                  !pnl?.points?.length ? <div className="empty">No PnL series available for this alpha.</div> :
+                    <>
+                      {(() => {
+                        const pts = pnl.points, n = pts.length;
+                        const ys = pts.map((p) => p.pnl), lo = Math.min(...ys), hi = Math.max(...ys), rng = hi - lo || 1;
+                        const path = pts.map((p, i) => `${(i / Math.max(1, n - 1)) * 300},${60 - ((p.pnl - lo) / rng) * 56}`).join(" ");
+                        return <svg viewBox="0 0 300 60" width="100%" height="90" preserveAspectRatio="none" style={{ background: "var(--surface-2)", borderRadius: 8 }}>
+                          <polyline points={path} fill="none" stroke="var(--acc)" strokeWidth="1.5" vectorEffect="non-scaling-stroke" />
+                        </svg>;
+                      })()}
+                      <div className="mut" style={{ fontSize: 11, marginTop: 4 }}>
+                        Cumulative PnL · {pnl.points.length} days · max drawdown {pnl.max_drawdown.toLocaleString()}
+                      </div>
+                      <div className="dx-head" style={{ marginTop: 12 }}><b>Submission readiness</b></div>
+                      {readiness(sel).length
+                        ? <div className="mut" style={{ fontSize: 12 }}>Not ready: {readiness(sel).join(", ")}. (Run the correlation & submission check for full corr data.)</div>
+                        : <div style={{ fontSize: 12, color: "var(--ok)" }}>✓ Passed the gate with correlations under 0.70 — worth considering. Submit from BRAIN directly.</div>}
+                      {yearly.length ? <>
+                        <div className="dx-head" style={{ marginTop: 12 }}><b>Yearly stats</b></div>
+                        <table style={{ fontSize: 11 }}><thead><tr>{Object.keys(yearly[0]).filter((k) => k !== "alpha_id").slice(0, 5).map((k) => <th key={k}>{k}</th>)}</tr></thead>
+                          <tbody>{yearly.map((y, i) => <tr key={i}>{Object.keys(yearly[0]).filter((k) => k !== "alpha_id").slice(0, 5).map((k) => <td key={k}>{typeof y[k] === "number" ? (+y[k]).toFixed(2) : String(y[k])}</td>)}</tr>)}</tbody></table>
+                      </> : null}
+                    </>}
+              </div>
+            </>
+          ) : (<>
           <div className="dx-head"><b>Operator insights</b><span className="mut">avg |fitness|, feeds generation</span></div>
           <div className="panel-scroll">
             {!insights.length ? <div className="empty">Not enough data yet (≥2 uses per operator).</div> :
@@ -132,6 +189,7 @@ export function ResultsAnalytics() {
                       <div style={{ height: 6, borderRadius: 3, background: "var(--acc)", width: `${Math.round(60 * o.avg_fitness / maxFit)}px` }} />
                       <span className="mut">{o.avg_fitness}</span></div></td></tr>))}</tbody></table>}
           </div>
+          </>)}
         </div>
       </div>
     </div>

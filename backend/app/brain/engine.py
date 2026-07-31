@@ -270,6 +270,45 @@ def fetch_fields(dataset_ids, region="USA", universe="TOP3000", delay=1,
     return df, raw_n
 
 
+# ── alpha PnL / yearly stats (for the Results equity curve) ──────────────────────────
+
+def alpha_pnl(alpha_id: str) -> dict:
+    """Cumulative-PnL series for an alpha, plus max drawdown, for the equity curve."""
+    s = require_session()
+    try:
+        df = brain_call("alpha PnL", ace.get_alpha_pnl, s, alpha_id)
+    except Exception:
+        return {"points": [], "max_drawdown": 0.0}
+    if df is None or getattr(df, "empty", True):
+        return {"points": [], "max_drawdown": 0.0}
+    cols = list(df.columns)
+    pnl_col = next((c for c in cols if str(c).lower() == "pnl"), None) or \
+        next((c for c in cols if "pnl" in str(c).lower()), cols[-1])
+    date_col = next((c for c in cols if "date" in str(c).lower()), cols[0])
+    pts, peak, dd = [], -1e18, 0.0
+    for _, r in df.iterrows():
+        try:
+            v = float(r[pnl_col])
+        except (TypeError, ValueError):
+            continue
+        pts.append({"date": str(r[date_col])[:10], "pnl": round(v, 2)})
+        peak = max(peak, v)
+        dd = min(dd, v - peak)
+    return {"points": pts, "max_drawdown": round(dd, 2)}
+
+
+def alpha_yearly(alpha_id: str) -> list:
+    """Per-year statistics for an alpha (Sharpe/returns/turnover by year)."""
+    s = require_session()
+    try:
+        df = brain_call("yearly stats", ace.get_alpha_yearly_stats, s, alpha_id)
+    except Exception:
+        return []
+    if df is None or getattr(df, "empty", True):
+        return []
+    return _json_safe(df.to_dict(orient="records"))
+
+
 # ── json safety ──────────────────────────────────────────────────────────────────────
 
 def _json_safe(x):
