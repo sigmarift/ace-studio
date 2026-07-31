@@ -12,9 +12,9 @@ interface Overview {
 }
 interface Twin {
   dataset_id: string; region: string; delay: number; name: string; category: string;
-  exact: boolean; score: number; ai_related?: boolean; ai_reason?: string;
+  exact: boolean; ai_related?: boolean; ai_reason?: string;
 }
-interface Sim { dataset_id: string; name: string; category?: string; score: number; shared?: string[]; ai_related?: boolean; ai_reason?: string; }
+interface Sim { dataset_id: string; name: string; category?: string; ai_related?: boolean; ai_reason?: string; }
 
 // Category → pillar → colour (matches the backend three-pillar map / the BRAIN guide).
 const PILLAR: Record<string, string> = {
@@ -25,11 +25,10 @@ const PILLAR: Record<string, string> = {
 const PILLAR_COLOR: Record<string, string> = { iv: "#34d399", exp: "#60a5fa", pos: "#a78bfa", ctx: "#fb923c", other: "#94a3b8" };
 const pillarColor = (cat?: string) => PILLAR_COLOR[PILLAR[String(cat || "").toLowerCase().replace(/[\s-]/g, "_")] || "other"];
 
-// The Knowledge Graph surfaces what the DB has learned across every fetch. Relationships are
-// found in two stages: (1) a fast lexical pass (token cosine over names/descriptions) proposes
-// candidates, and (2) an optional AI verification prunes coincidental word-matches so only
-// genuinely related concepts remain. "Twins" are the SAME concept found in OTHER regions — the
-// basis of cross-region research.
+// The Knowledge Graph surfaces what the DB has learned across every fetch. No word/lexical
+// matching: "Related in this region" is datasets in the SAME data CATEGORY, and the AI step adds
+// WHY they relate + how to use them. "Twins" are the SAME dataset id catalogued in OTHER regions
+// (exact, never guessed) — the reliable basis of cross-region research.
 export function KnowledgeGraph() {
   const R = useResearch();
   const nav = useNavigate();
@@ -172,12 +171,13 @@ export function KnowledgeGraph() {
             {xr?.concepts?.length ? (
               <div style={{ marginBottom: 12 }}>
                 <div className="dx-head"><b>AI Cross-Region Opportunities</b>{xr.provider ? <span className="mut">via {xr.provider}</span> : null}</div>
-                <table><thead><tr><th>Concept</th><th>Regions</th><th>Rating</th><th>Research</th></tr></thead>
+                <table><thead><tr><th>Concept</th><th>Category</th><th>Regions</th><th>Rating</th><th>Research</th></tr></thead>
                   <tbody>{xr.concepts.slice(0, 30).map((c: any, i: number) => (
                     <tr key={i}>
-                      <td><code>{c.dataset_id}</code>{c.category ? <span className="cat-tag">{c.category}</span> : null}
-                        <div className="mut sub">{(c.name || "").slice(0, 34)}</div>
+                      <td><code>{c.dataset_id}</code>
+                        <div className="mut sub">{(c.name || "").slice(0, 40)}</div>
                         {c.reason ? <div className="mut sub" style={{ fontStyle: "italic" }}>{c.reason}</div> : null}</td>
+                      <td>{c.category ? <span className="badge" style={{ background: pillarColor(c.category) + "22", color: pillarColor(c.category) }}>{c.category}</span> : <span className="mut">—</span>}</td>
                       <td className="mut" style={{ fontSize: 11 }}>{(c.regions || []).join(", ")}</td>
                       <td><span className="badge" style={{ background: c.rating === "high" ? "var(--ok-weak)" : c.rating === "low" ? "var(--bad-weak)" : "var(--faint)", color: c.rating === "high" ? "var(--ok)" : c.rating === "low" ? "var(--bad)" : "var(--mut)" }}>{c.rating || "—"}</span></td>
                       <td>{(c.regions || []).map((rg: string) => <button key={rg} className="btn ghost sm" style={{ marginRight: 4, marginBottom: 3 }} onClick={() => researchHere(rg, R.ctx.delay)}>{rg} →</button>)}</td>
@@ -187,15 +187,12 @@ export function KnowledgeGraph() {
             {xr && !xr.enough_regions ? <div className="empty">Cross-region analysis needs datasets in at least 2 regions — you have {xr.regions_known}. Fetch datasets in another region first.</div> : null}
             {!enoughRegions ? <div className="empty">Cross-region concepts need datasets fetched in at least 2 regions — you currently have {regionsFetched}. Fetch datasets in another region (Data Explorer) first.</div> :
               twins === null ? <div className="empty">Enter a dataset id (fetch datasets in the Data Explorer first, in two or more regions).</div> :
-              !showTwins.length ? <div className="empty">No same-category twins for “{name}” in your other fetched regions yet.</div> :
-                <table><thead><tr><th>Region</th><th>Dataset</th><th>Match</th><th></th></tr></thead>
+              !showTwins.length ? <div className="empty">No twins — the dataset id “{pick}” isn't catalogued in any of your other fetched regions yet. Fetch it in another region (Data Explorer) to discover real twins.</div> :
+                <table><thead><tr><th>Region</th><th>Twin (same id)</th><th></th></tr></thead>
                   <tbody>{showTwins.map((t, i) => (
-                    <tr key={i}><td>{t.region}</td>
-                      <td><code>{t.dataset_id}</code><div className="mut sub">{(t.name || "").slice(0, 36)}</div>
-                        {t.ai_reason ? <div className="mut sub" style={{ fontStyle: "italic" }}>{t.ai_reason}</div> : null}</td>
-                      <td>{t.exact ? <span className="badge ok">exact</span> : <span className="mut">{t.score}</span>}
-                        {t.ai_related === true ? <span className="badge ok" style={{ marginLeft: 4 }}>AI ✓</span> :
-                          t.ai_related === false ? <span className="badge bad" style={{ marginLeft: 4 }}>AI ✗</span> : null}</td>
+                    <tr key={i}><td><b>{t.region}</b></td>
+                      <td><code>{t.dataset_id}</code> <span className="badge ok">exact</span>
+                        <div className="mut sub">{(t.name || "").slice(0, 40)}</div></td>
                       <td><button className="btn ghost sm" onClick={() => researchHere(t.region, t.delay)}>Research Here →</button></td></tr>))}
                   </tbody></table>}
           </div>
@@ -209,34 +206,27 @@ export function KnowledgeGraph() {
               {busy === "similar" ? <><span className="spin" /> Verifying…</> : "✦ Verify With AI"}</button> : null}
           </div>
           <div className="panel-scroll">
-            {!showSim.length ? <div className="empty">Pick a dataset on the left to see related datasets in {R.ctx.region}.</div> :
-              <table><thead><tr><th>Dataset</th><th>Category</th><th>Match</th></tr></thead>
+            {!showSim.length ? <div className="empty">Pick a dataset on the left to see other datasets in the SAME category in {R.ctx.region}.</div> :
+              <table><thead><tr><th>Dataset</th><th>Category</th><th>AI</th></tr></thead>
                 <tbody>{showSim.map((s, i) => (
-                  <tr key={i} title={s.shared?.length ? `Matched on shared words: ${s.shared.join(", ")}` : ""}>
+                  <tr key={i}>
                     <td><code>{s.dataset_id}</code><div className="mut sub">{(s.name || "").slice(0, 34)}</div>
-                    {s.shared?.length ? <div className="mut sub" style={{ fontSize: 10.5 }}>↳ {s.shared.join(" · ")}</div> : null}
                     {s.ai_reason ? <div className="mut sub" style={{ fontStyle: "italic" }}>{s.ai_reason}</div> : null}</td>
-                    <td className="mut">{s.category || "—"}</td>
-                    <td className="mut">{s.score}{s.ai_related === true ? <span className="badge ok" style={{ marginLeft: 4 }}>AI ✓</span> : s.ai_related === false ? <span className="badge bad" style={{ marginLeft: 4 }}>AI ✗</span> : null}</td></tr>))}
+                    <td>{s.category ? <span className="badge" style={{ background: pillarColor(s.category) + "22", color: pillarColor(s.category) }}>{s.category}</span> : <span className="mut">—</span>}</td>
+                    <td>{s.ai_related === true ? <span className="badge ok">✓</span> : s.ai_related === false ? <span className="badge bad">✗</span> : <span className="mut">—</span>}</td></tr>))}
                 </tbody></table>}
 
             <div className="dx-head" style={{ marginTop: 12 }}><b>How This Works</b></div>
             <div className="mut" style={{ fontSize: 12, lineHeight: 1.7 }}>
-              Related datasets are found by <b>word overlap</b> between this dataset and the others in your
-              region — a token cosine over their names and descriptions. The <b>name is weighted ~3× the
-              description</b>, because names are the curated high-signal label while descriptions share a lot of
-              generic finance vocabulary. Each row shows the <b>shared words</b> that drove the match (hover for
-              the full list), so a score is never opaque. <b>Verify With AI</b> then confirms each is genuinely
-              the same or a substitutable concept (with a reason), dropping coincidental overlaps.
+              Related datasets are matched <b>only by data category</b> — the datasets in your region that share
+              this one's category (e.g. Analyst with Analyst). There is <b>no word/lexical matching</b>, so a
+              coincidental shared word never creates a bogus link. <b>Verify With AI</b> then explains WHY each
+              pairs and how to use them together (or flags it), so the <i>relatedness reasoning comes from AI,
+              not a hand-rolled score</i>.
               <br /><br />
-              Note: this list is intentionally broad (any category) to help you <i>spread</i> research across
-              related-but-different data. For the same concept in another region, use Twins below — those are
-              exact-id matches, or same-category only.
-              <br /><br />
-              <b>Cross-region:</b> a “twin” is the same concept catalogued in another region — this needs
-              datasets fetched in at least two regions. Use <b>Research Here</b> to switch your working region
-              to a twin's region, then research the same idea there (or build it in Super Alpha) to test faster
-              and diversify across markets.
+              <b>Cross-region twins:</b> a “twin” is the <b>exact same dataset id</b> catalogued in another
+              region — real, never guessed. It needs that dataset fetched in ≥2 regions. Use <b>Research Here</b>
+              to switch your working region to a twin's region and test the same idea there to diversify.
             </div>
 
             {ov?.categories?.length ? <>

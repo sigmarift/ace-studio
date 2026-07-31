@@ -31,26 +31,6 @@ def _tokens(*parts: str) -> Counter:
     return Counter(t for t in _TOKEN.findall(text) if t not in _STOP and len(t) > 1)
 
 
-def _weighted(name: str, desc: str, w_name: int = 3) -> Counter:
-    """A token vector that weights the dataset NAME higher than its description. Names are the
-    curated, high-signal label; descriptions share a lot of generic finance vocabulary, so
-    without this a broker-estimates set and a news set look related just from boilerplate words.
-    Weighting the name ~3x makes matches reflect what the dataset actually IS."""
-    c: Counter = Counter()
-    for t, n in _tokens(name).items():
-        c[t] += n * w_name
-    for t, n in _tokens(desc).items():
-        c[t] += n
-    return c
-
-
-def _shared(a: Counter, b: Counter, top: int = 6) -> list:
-    """The overlapping tokens that drove a match, strongest first — surfaced so the UI can show
-    WHY two datasets were linked instead of an opaque score."""
-    common = set(a) & set(b)
-    return sorted(common, key=lambda t: -(a[t] + b[t]))[:top]
-
-
 def _cosine(a: Counter, b: Counter) -> float:
     if not a or not b:
         return 0.0
@@ -272,37 +252,30 @@ def datasets_in_category(category: str, region: str = "", limit: int = 300) -> l
     return out
 
 
-def dataset_twins(dataset_id: str, region: str, delay: int, min_score: float = 0.45) -> dict:
-    """Find the same concept in OTHER regions: exact-id matches first (strongest), then
-    name/description-similar datasets above a threshold."""
+def dataset_twins(dataset_id: str, region: str, delay: int) -> dict:
+    """A TWIN is the SAME dataset (identical BRAIN dataset id) catalogued in ANOTHER region — the
+    only real, non-guessed cross-region equivalence BRAIN gives us. No lexical/word matching: an
+    entry appears only when the exact same id exists in another region, so every twin is genuine."""
     with SessionLocal() as db:
         base = db.scalar(select(M.Dataset).where(
-            M.Dataset.dataset_id == dataset_id, M.Dataset.region == region, M.Dataset.delay == delay))
-        if base is None:
-            base = db.scalar(select(M.Dataset).where(M.Dataset.dataset_id == dataset_id))
-        if base is None:
-            return {"dataset_id": dataset_id, "twins": []}
-        base_tok = _tokens(base.name, base.description)
-        base_cat = (base.category or "").strip().lower()
-        others = db.scalars(select(M.Dataset).where(M.Dataset.region != region)).all()
+            M.Dataset.dataset_id == dataset_id, M.Dataset.region == region)) or \
+            db.scalar(select(M.Dataset).where(M.Dataset.dataset_id == dataset_id))
         n_regions = db.scalar(select(func.count(func.distinct(M.Dataset.region)))) or 0
-        twins = []
+        if base is None:
+            return {"dataset_id": dataset_id, "region": region, "regions_known": n_regions,
+                    "name": dataset_id, "category": "", "twins": []}
+        others = db.scalars(select(M.Dataset).where(
+            M.Dataset.region != region, M.Dataset.dataset_id == dataset_id)).all()
+        seen, twins = set(), []
         for o in others:
-            exact = o.dataset_id == dataset_id
-            # Only compare WITHIN the same category (or an exact id match). A shared word across
-            # different categories — "analyst" text appearing in a sentiment dataset — must NOT
-            # create a bogus twin, so cross-category lexical matches are excluded up front.
-            same_cat = bool(base_cat) and (o.category or "").strip().lower() == base_cat
-            if not exact and not same_cat:
+            if o.region in seen:
                 continue
-            score = 1.0 if exact else _cosine(base_tok, _tokens(o.name, o.description))
-            if exact or score >= min_score:
-                twins.append({"dataset_id": o.dataset_id, "region": o.region, "delay": o.delay,
-                              "name": o.name, "category": o.category, "exact": exact,
-                              "score": round(score, 3)})
-        twins.sort(key=lambda t: (-t["exact"], -t["score"]))
+            seen.add(o.region)
+            twins.append({"dataset_id": o.dataset_id, "region": o.region, "delay": o.delay,
+                          "name": o.name, "category": o.category, "exact": True, "score": 1.0})
+        twins.sort(key=lambda t: t["region"])
         return {"dataset_id": dataset_id, "region": region, "regions_known": n_regions,
-                "name": base.name, "category": base.category, "twins": twins[:30]}
+                "name": base.name, "category": base.category, "twins": twins}
 
 
 def field_equivalents(field_id: str, region: str, delay: int) -> dict:
@@ -328,22 +301,27 @@ def field_equivalents(field_id: str, region: str, delay: int) -> dict:
         return {"field_id": field_id, "region": region, "type": base.type, "equivalents": out[:30]}
 
 
-def similar_datasets(dataset_id: str, region: str, delay: int, top: int = 8) -> list:
-    """Datasets in the SAME region most similar in concept — helps spread research across
-    related-but-different data rather than fixating on one dataset."""
+def similar_datasets(dataset_id: str, region: str, delay: int, top: int = 12) -> list:
+    """Datasets in the SAME region and SAME data CATEGORY — no word/lexical matching. Category is
+    the reliable relatedness signal (an Analyst set relates to other Analyst sets); WHY they pair
+    and how to use them together is left to the AI verification step, not a hand-rolled algorithm."""
     with SessionLocal() as db:
         base = db.scalar(select(M.Dataset).where(
-            M.Dataset.dataset_id == dataset_id, M.Dataset.region == region))
+            M.Dataset.dataset_id == dataset_id, M.Dataset.region == region)) or \
+            db.scalar(select(M.Dataset).where(M.Dataset.dataset_id == dataset_id))
         if base is None:
             return []
-        base_vec = _weighted(base.name, base.description)
+        cat = (base.category or "").strip()
+        if not cat:
+            return []   # no category on this dataset -> nothing to match by (we never guess by words)
         rows = db.scalars(select(M.Dataset).where(
-            M.Dataset.region == region, M.Dataset.dataset_id != dataset_id)).all()
-        scored = []
+            M.Dataset.region == region,
+            func.lower(M.Dataset.category) == cat.lower(),
+            M.Dataset.dataset_id != dataset_id)).all()
+        seen, out = set(), []
         for r in rows:
-            o_vec = _weighted(r.name, r.description)
-            scored.append({"dataset_id": r.dataset_id, "name": r.name, "category": r.category,
-                           "score": round(_cosine(base_vec, o_vec), 3),
-                           "shared": _shared(base_vec, o_vec)})
-        scored.sort(key=lambda x: -x["score"])
-        return [s for s in scored if s["score"] > 0.2][:top]
+            if r.dataset_id in seen:
+                continue
+            seen.add(r.dataset_id)
+            out.append({"dataset_id": r.dataset_id, "name": r.name, "category": r.category})
+        return out[:top]
