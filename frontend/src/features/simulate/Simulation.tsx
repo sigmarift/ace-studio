@@ -164,6 +164,23 @@ export function Simulation() {
     toast(`Swept ${sweepRegions.length} region(s) · ${passed} passed the gate.`, passed ? "ok" : "warn");
   }
 
+  const [wfBusy, setWfBusy] = useState(false);
+  const [wfRes, setWfRes] = usePersistentState<any[] | null>("sim:wfres", null);
+  async function runWalkForward() {
+    if (!exprs.length) return toast("Add expressions first.", "warn");
+    setWfBusy(true); setWfRes(null);
+    const start = await api.post<any>("/simulate/walkforward", {
+      expressions: exprs, regions: [R.ctx.region], instrument: R.ctx.instrument, neutralizations: neuts,
+      decay, truncation: trunc, concurrency: conc, limit_of_multi: multi, tag, winner_tag: winnerTag,
+    });
+    if (start.error || !start.job_id) { setWfBusy(false); return toastErr(start.error || "Could not start."); }
+    let s: any = {}; for (; ;) { s = await api.get(`/simulate/jobs/${start.job_id}`); if (s.status !== "running") break; await new Promise((r) => setTimeout(r, 1600)); }
+    setWfBusy(false);
+    if (s.status !== "done") return toastErr(s.error || s.status);
+    setWfRes(s.result?.delays || []);
+    toast("Walk-forward complete (delay 1 & 0).", "ok");
+  }
+
   const Pill = ({ on, label, onClick, title }: { on: boolean; label: string; onClick: () => void; title?: string }) =>
     <span className={"pill" + (on ? " on" : "")} onClick={onClick} title={title}>{label}</span>;
 
@@ -267,6 +284,15 @@ export function Simulation() {
               <tr key={i}><td><b>{rg.region}</b></td><td className="mut">{rg.universe || "—"}</td>
                 <td style={{ color: rg.passed ? "var(--ok)" : undefined }}>{rg.error ? "—" : rg.passed}</td>
                 <td className="mut">{rg.error ? <span style={{ color: "var(--bad)", fontSize: 11 }}>{rg.error}</span> : rg.simulated}</td></tr>))}</tbody></table> : null}
+
+          <div className="section" style={{ fontSize: 11, color: "var(--mut)", textTransform: "uppercase", letterSpacing: ".5px", marginTop: 14 }}>Walk-Forward (Both Delays)</div>
+          <div className="mut" style={{ fontSize: 12, marginBottom: 6 }}>Run the expressions at delay 1 AND delay 0 in {R.ctx.region} — an alpha that passes both is far more robust.</div>
+          <button className="btn ghost sm" onClick={runWalkForward} disabled={wfBusy || busy}>{wfBusy ? <><span className="spin" /> Running…</> : "▶ Walk-Forward Check"}</button>
+          {wfRes ? <table style={{ marginTop: 8 }}><thead><tr><th>Delay</th><th>Universe</th><th>Passed</th><th>Simulated</th></tr></thead>
+            <tbody>{wfRes.map((d: any, i: number) => (
+              <tr key={i}><td><b>D{d.delay}</b></td><td className="mut">{d.universe || "—"}</td>
+                <td style={{ color: d.passed ? "var(--ok)" : undefined }}>{d.error || d.skipped ? "—" : d.passed}</td>
+                <td className="mut">{d.error ? <span style={{ color: "var(--bad)", fontSize: 11 }}>{d.error}</span> : d.skipped ? <span style={{ fontSize: 11 }}>{d.skipped}</span> : d.simulated}</td></tr>))}</tbody></table> : null}
         </div>
       </div>
     </div>

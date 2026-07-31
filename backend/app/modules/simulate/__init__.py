@@ -111,6 +111,23 @@ def sweep(req: SweepReq):
     return {"job_id": jobs.submit("cross-region-sweep", task)}
 
 
+@router.post("/walkforward")
+def walkforward(req: SweepReq):
+    """Walk-forward robustness: run the expressions at both delay 1 and delay 0 in one region."""
+    if not req.expressions:
+        raise HTTPException(400, "No expressions.")
+    region = req.regions[0] if req.regions else "USA"
+
+    def task(progress, should_cancel):
+        return service.run_walk_forward(
+            expressions=req.expressions, region=region, instrument=req.instrument,
+            neutralizations=req.neutralizations, decay=req.decay, truncation=req.truncation,
+            concurrency=req.concurrency, limit_of_multi=req.limit_of_multi, tag=req.tag,
+            winner_tag=req.winner_tag, progress=progress, should_cancel=should_cancel)
+
+    return {"job_id": jobs.submit("walk-forward", task)}
+
+
 @router.get("/jobs/{jid}")
 def job(jid: str):
     j = jobs.get(jid)
