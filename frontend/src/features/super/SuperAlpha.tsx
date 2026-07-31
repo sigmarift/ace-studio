@@ -46,6 +46,17 @@ export function SuperAlpha() {
   const [busyExp, setBusyExp] = useState(false);
   const [busySugS, setBusySugS] = useState(false);
   const [busySugC, setBusySugC] = useState(false);
+  const [comboChk, setComboChk] = useState<any[] | null>(null);
+  const [comboChkBusy, setComboChkBusy] = useState(false);
+
+  async function checkCombos() {
+    if (!lines(combo).length) return toast("Write a combo expression first.", "warn");
+    setComboChkBusy(true);
+    const d = await api.post<any>("/super/validate", { selections: [], combos: lines(combo) });
+    setComboChkBusy(false);
+    if (d.error) return toastErr(d.error);
+    setComboChk(d.combo || []);
+  }
   const [prog, setProg] = useState("");
   const [view, setView] = useState<"res" | "vars">("res");
   const [vocab, setVocab] = useState<any>({ selection_variables: [], selection_non_variables: [] });
@@ -210,9 +221,15 @@ export function SuperAlpha() {
         <div className="panel dx-panel">
           <div className="dx-head"><b>2 · Combo & Run</b><span className="mut">How they are weighted</span></div>
           <div className="panel-scroll">
-            <label className="fld"><span>Combo Expressions (1 = Equal Weight)</span>
+            <label className="fld"><span>Combo Expressions ({lines(combo).length}, 1 = Equal Weight)</span>
               <textarea value={combo} onChange={(e) => setCombo(e.target.value)} style={{ minHeight: 44 }} /></label>
-            <div className="dx-filters" style={{ marginTop: 4 }}><button className="btn ghost sm" onClick={() => suggest("combo")} disabled={busySugC}>{busySugC ? <><span className="spin" /> Suggesting…</> : "✦ Suggest Combos"}</button></div>
+            <div className="dx-filters" style={{ marginTop: 4 }}>
+              <button className="btn ghost sm" onClick={() => suggest("combo")} disabled={busySugC}>{busySugC ? <><span className="spin" /> Suggesting…</> : "✦ Suggest Combos"}</button>
+              <button className="btn ghost sm" onClick={checkCombos} disabled={comboChkBusy}>{comboChkBusy ? <span className="spin" /> : "✓ Check Combos"}</button>
+            </div>
+            {comboChk ? <div style={{ fontSize: 12, marginTop: 4 }}>
+              {comboChk.map((c, i) => <div key={i} style={{ color: c.ok ? "var(--ok)" : "var(--bad)" }}>{c.ok ? "✓" : "✗"} <code style={{ fontSize: 11 }}>{c.expr.slice(0, 40)}</code>{c.ok ? "" : " — " + c.issues.map((x: any) => x.message || x.code).join(", ")}</div>)}
+            </div> : null}
 
             <label style={{ fontSize: 11, color: "var(--mut)", marginTop: 8, display: "block" }}>Universes</label>
             <div className="dx-filters wrap">{universes.map((u) => <span key={u} className={"pill" + (unis.includes(u) ? " on" : "")} onClick={() => toggle(unis, u, setUnis)}>{u}</span>)}</div>
