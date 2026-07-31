@@ -21,7 +21,6 @@ export function Generation() {
   const [rejected, setRejected] = usePersistentState<{ expr: string; issues: string[] }[]>("gen:rejected", []);
   const [meta, setMeta] = usePersistentState<{ provider?: string; used?: string[] }>("gen:meta", {});
   const [jobId, setJobId] = usePersistentState<string>("gen:job", "");
-  const [master, setMaster] = usePersistentState("gen:master", false);
   const [busy, setBusy] = useState(false);
   const [rewriteBusy, setRewriteBusy] = useState(false);
   const [libPrompts, setLibPrompts] = useState<{ id: number; name: string; body: string; datasets?: string[] }[]>([]);
@@ -66,17 +65,17 @@ export function Generation() {
     let s: any = {}; for (; ;) { s = await api.get(`/generate/jobs/${start.job_id}`); if (s.status !== "running") break; await new Promise((r) => setTimeout(r, 1400)); }
     setRewriteBusy(false);
     if (s.status !== "done") return toastErr(s.error || s.status);
-    if (s.result?.prompt) { setPrompt(s.result.prompt); setMaster(true); toast("Rewrote into a master prompt — review it, then Generate.", "ok"); }
+    if (s.result?.prompt) { setPrompt(s.result.prompt); toast("Rewrote into a rich instruction — the datasets & operators are added automatically at generation.", "ok"); }
   }
 
   async function run() {
     if (!selFields.length) return toast("Select datafields in the Data Explorer first.", "warn");
-    if (master && missingDs.length) return toast(`Fetch the required dataset(s) first: ${missingDs.join(", ")}.`, "warn");
+    if (missingDs.length) return toast(`Fetch the required dataset(s) first: ${missingDs.join(", ")}.`, "warn");
     setBusy(true); setValid([]); setRejected([]);
     const start = await api.post<{ job_id: string; error?: string }>("/generate/run", {
       mode, prompt, region: R.ctx.region, delay: R.ctx.delay, instrument: R.ctx.instrument,
       universe: R.ctx.universe, dataset_names: dsNames, fields: fieldPayload(),
-      categories: fieldCategory, max_operators: maxOps, n, raw_prompt: master,
+      categories: fieldCategory, max_operators: maxOps, n,
     });
     if (start.error || !start.job_id) { setBusy(false); return toastErr(start.error || "Could not start."); }
     setJobId(start.job_id); poll(start.job_id);
@@ -114,9 +113,8 @@ export function Generation() {
 
         <div className="dx-filters" style={{ marginTop: 8 }}>
           <button className="btn ghost sm" onClick={autoRewrite} disabled={rewriteBusy || busy}>
-            {rewriteBusy ? <><span className="spin" /> Rewriting…</> : "✦ Auto-Rewrite (Master Prompt)"}</button>
-          <span className={"pill" + (master ? " on" : "")} onClick={() => setMaster((v) => !v)}
-            title="When on, your instruction is sent to the model AS-IS (a full master prompt with its own operators/datafields). Turn off to let generation wrap a short instruction.">Master prompt</span>
+            {rewriteBusy ? <><span className="spin" /> Rewriting…</> : "✦ Auto-Rewrite Instruction"}</button>
+          <span className="mut" style={{ fontSize: 11 }}>datasets & operators are added automatically</span>
         </div>
 
         <div style={{ display: "flex", gap: 8, alignItems: "end", marginTop: 10 }}>

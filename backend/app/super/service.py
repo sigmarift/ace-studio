@@ -74,9 +74,12 @@ def _validator(kind: str) -> V.Validator:
 
 
 def vocab() -> dict:
-    out = {"selection_variables": V.SELECTION_VARIABLES,
-           "selection_non_variables": V.SELECTION_NON_VARIABLES,
-           "combo_variables": V.COMBO_VARIABLES,
+    sel = V.SELECTION_VARIABLES
+    sel_vars = list(sel.keys()) if isinstance(sel, dict) else list(sel)
+    out = {"selection_variables": sel_vars,
+           "selection_variable_help": sel if isinstance(sel, dict) else {},
+           "selection_non_variables": list(V.SELECTION_NON_VARIABLES),
+           "combo_variables": list(V.COMBO_VARIABLES),
            "min_components": SUPER_MIN_COMPONENTS, "max_concurrency": SUPER_MAX_CONCURRENCY,
            "selection_ops": [], "combo_ops": [], "source": "default"}
     try:

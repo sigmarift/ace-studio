@@ -176,8 +176,8 @@ export function SuperAlpha() {
           <div className="panel-scroll">
             {view === "vars" ?
               <div className="mut" style={{ fontSize: 12 }}>
-                <b>Usable attributes:</b> {(vocab.selection_variables || []).join(", ")}.<br /><br />
-                <b>Rejected by the platform:</b> {(vocab.selection_non_variables || []).join(", ")} — there is no way to filter on performance.
+                <b>Usable attributes:</b> {(Array.isArray(vocab.selection_variables) ? vocab.selection_variables : []).join(", ")}.<br /><br />
+                <b>Rejected by the platform:</b> {(Array.isArray(vocab.selection_non_variables) ? vocab.selection_non_variables : []).join(", ")} — there is no way to filter on performance.
                 <div style={{ marginTop: 8 }}><span className="pill" onClick={() => setView("res")}>← Back</span></div>
               </div> :
               <>

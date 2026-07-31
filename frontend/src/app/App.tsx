@@ -101,8 +101,8 @@ function ShellFooter() {
   return (
     <footer className="shell-foot">
       <span>ACE Studio</span><span className="sep">·</span>
-      <span>local alpha research studio</span>
-      <span className="right">Happy researching — may your alphas be many and uncorrelated ✦ · ⌘K to search</span>
+      <span>Local Alpha Research Studio</span>
+      <span className="right">Happy Research ✦ · Let's Shine Together!</span>
     </footer>
   );
 }

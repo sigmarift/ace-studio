@@ -334,44 +334,31 @@ def build_prompt(*, mode, prompt, region, delay, instrument, universe, dataset_n
 
 def rewrite_master_prompt(*, raw, region, delay, instrument, universe, dataset_names, fields,
                           categories, max_operators, n) -> str:
-    """A long, self-contained MASTER prompt the user can review/edit: role → market context →
-    the full hypotheses/strategy VERBATIM → operators (with examples) → datafields → constraints.
-    Nothing is summarised away — the raw notes are embedded as-is."""
-    try:
-        op_ref = operator_summary()
-    except Exception:
-        op_ref = ""
-    try:
-        from app.operators import service as opsvc
-        op_examples = opsvc.reference_block("REGULAR")
-    except Exception:
-        op_examples = ""
-    ds_line = ", ".join(dataset_names or []) or "the selected datasets"
-    d0 = ("\nThis is DELAY 0 — favour ideas with a strong risk-adjusted return (Sharpe).\n" if str(delay) == "0" else "")
+    """A clean, well-structured INSTRUCTION the user can review/edit — role → objective → the full
+    hypotheses/strategy VERBATIM → high-level directives. It deliberately does NOT dump the operator
+    list or the datafield list: those (and the exact field types/categories) are injected BEHIND THE
+    SCENES at generation time. Nothing in the notes is summarised away."""
+    d0 = (" For delay 0, favour ideas with a strong risk-adjusted return (Sharpe)." if str(delay) == "0" else "")
     return (
         "## Role\n"
         "You are a senior quantitative researcher and WorldQuant BRAIN alpha engineer with a risk-aware "
-        "portfolio manager's judgement.\n\n"
-        "## Market Context\n"
-        f"Region {region}, universe {universe}, delay {delay}, {instrument}. Datasets in play: {ds_line}." + d0 + "\n\n"
+        "portfolio manager's judgement. Think mechanism-first: what real economic force each idea captures and "
+        "why it should persist.\n\n"
         "## Objective\n"
-        f"Generate {n} distinct, high-quality FastExpr alpha expressions that TEST every hypothesis/idea below and "
-        "add genuine, low-correlation value. Spread the batch across ALL the datasets and mechanisms.\n\n"
-        "## Hypotheses / Strategy (test each one; example expressions are illustrations, not field restrictions)\n"
+        f"Generate distinct, high-quality FastExpr alpha expressions that TEST every hypothesis/idea below and add "
+        f"genuine, low-correlation value in {region} ({instrument}, delay {delay})." + d0 + " Spread the batch "
+        "across ALL the available datasets and across DIFFERENT mechanisms — do not fixate on one.\n\n"
+        "## Hypotheses / Strategy (test each one; any example expression is an ILLUSTRATION of the mechanism, "
+        "NOT a restriction on which datafields to use)\n"
         + (raw or "").strip() + "\n\n"
-        "## Operators (use ONLY these; examples show the correct keyword/semantic usage)\n"
-        + op_ref + "\n" + op_examples + "\n"
-        "## Datafields (type|category tagged — use ONLY these)\n"
-        + _field_summary(fields, categories) + "\n\n"
-        "## Constraints\n"
-        "- Use ONLY the datafields listed above; never invent a field.\n"
-        "- A [VECTOR] field MUST be wrapped in a vec_* operator before any other operator uses it; a [MATRIX] "
-        "field is used directly and never wrapped.\n"
-        "- Pass any NAMED parameter as a keyword (e.g. keep(x, f, period=5)); groups are identifiers, never numbers.\n"
-        "- Every expression a DIFFERENT mechanism/operator; cover all datasets; never use bucket() alone or densify() "
-        "on a raw field.\n"
-        f"- Use at most {_clamp_ops(max_operators)} operators per expression.\n\n"
-        "Return ONLY a JSON array of expression strings."
+        "## Directives\n"
+        "- Use ONLY the datafields you are given; never invent one. Wrap any VECTOR field in a vec_* operator "
+        "before use; use MATRIX fields directly.\n"
+        "- Every expression must express a DIFFERENT mechanism/operator family. Prefer real transformations over "
+        "filler — no identity arithmetic (no * 1, + 0, / 1).\n"
+        "- Pass named operator parameters as keywords; groups are identifiers, never numbers.\n"
+        "The exact operator list (with correct signatures/examples) and the available datafields are provided "
+        "separately at generation time — follow them precisely."
     )
 
 
@@ -535,8 +522,12 @@ def suggest_templates(*, region, delay, instrument, universe, dataset_names, fie
             "correlation, conditioning). Produce MANY structurally different two-field combinations."
             if multi_field
             else "Each template MUST contain {field} EXACTLY once and MUST NOT contain {field2}.")
-    ops = _scoped = engine.operators_df()
-    op_summary = wqb_llm._build_operator_summary(ops[ops["scope"] == "REGULAR"] if ("scope" in ops.columns and (ops["scope"] == "REGULAR").any()) else ops)
+    op_summary = operator_summary()
+    try:
+        from app.operators import service as opsvc
+        op_examples = opsvc.reference_block("REGULAR")
+    except Exception:
+        op_examples = ""
     meta = (
         "Design reusable WorldQuant FastExpr alpha TEMPLATES.\n"
         f"Region {region}, universe {universe}, delay {delay}, {instrument}. Datasets: {', '.join(dataset_names) or 'unspecified'}.\n"
@@ -544,26 +535,33 @@ def suggest_templates(*, region, delay, instrument, universe, dataset_names, fie
         "CRITICAL: a template is an abstract pattern, so use ONLY the literal placeholders {field}"
         + (" and {field2}" if multi_field else "") + " where a datafield goes. NEVER write an actual "
         "field id, dataset name, or any concrete data value in a template — placeholders only.\n"
+        "NO FILLER ARITHMETIC: never pad a template with identity operations — no '* 1', '+ 0', '/ 1', "
+        "'- 0', '0 *', '1 /'. Every arithmetic operator must CHANGE the signal (a real ratio, spread, or "
+        "sum of two DIFFERENT transformed terms), otherwise use none.\n"
+        "PASS NAMED PARAMETERS AS KEYWORDS (e.g. keep(x, f, period=5), ts_decay_linear(x, 20, dense=false)); "
+        "windows/groups are positional; groups are identifiers (industry/sector/…), never numbers.\n"
         "DIVERSIFY: every template a DIFFERENT economic idea AND operator family. NEVER use bucket() or any "
         "vec_* operator (the placeholder is substituted with an already-reduced field, so VECTOR handling is "
-        "applied at expansion time). Windows/groups positional; groups are identifiers (industry/sector/…), "
-        "never numbers.\n"
-        f"=== OPERATORS ===\n{op_summary}\n=== DATAFIELDS (for context only — do NOT put these ids in a template) ===\n{_field_summary(fields, categories)}\n"
+        "applied at expansion time).\n"
+        f"=== OPERATORS ===\n{op_summary}\n{op_examples}"
+        f"=== DATAFIELDS (for context only — do NOT put these ids in a template) ===\n{_field_summary(fields, categories)}\n"
         "Return ONLY a JSON array of template strings using placeholders only.")
     progress(message="suggesting templates…")
     res = L.MultiLLM(chain).generate_list(meta, n=n)
-    banned = __import__("re").compile(r"\bbucket\s*\(|\bvec_[A-Za-z0-9_]*\s*\(", __import__("re").IGNORECASE)
+    import re as _re
+    banned = _re.compile(r"\bbucket\s*\(|\bvec_[A-Za-z0-9_]*\s*\(", _re.IGNORECASE)
+    # identity arithmetic: `* 1`, `+ 0`, `/ 1`, `- 0`, `0 *`, `1 /` and similar padding
+    filler = _re.compile(r"([*/+\-]\s*[01](?![.\d])|(?<![.\d])[01]\s*[*/])")
     field_ids = {str(f.get("id")) for f in fields if f.get("id")}
 
     def literal_free(t: str) -> bool:
-        # Reject any template that inlined a concrete field id instead of a placeholder.
-        toks = set(__import__("re").findall(r"[A-Za-z_][A-Za-z0-9_]*", t))
+        toks = set(_re.findall(r"[A-Za-z_][A-Za-z0-9_]*", t))
         return not (toks & field_ids)
 
     need2 = "{field2}" if multi_field else None
-    tmpls = [t for t in res.expressions
+    tmpls = [t.strip() for t in res.expressions
              if "{field}" in t and (need2 is None or need2 in t)
-             and not banned.search(t) and literal_free(t)]
+             and not banned.search(t) and not filler.search(t) and literal_free(t)]
     return {"templates": tmpls[:max(1, n * 2)], "provider": res.provider, "model": res.model}
 
 
