@@ -84,7 +84,7 @@ export function ResultsAnalytics() {
   // then reload so verdicts become authoritative.
   async function runProdCorr(alphaIds: string[]) {
     const ids = [...new Set(alphaIds.filter(Boolean))];
-    if (!ids.length) return toast("No alpha ids to check.", "warn");
+    if (!ids.length) return toast("No metric-passing alphas with an id to check yet.", "warn");
     setProdBusy(true);
     const start = await api.post<any>("/analytics/prodcorr", { alpha_ids: ids, threshold: 0.7 });
     if (start.error || !start.job_id) { setProdBusy(false); return toastErr(start.error || "could not start"); }
@@ -186,8 +186,8 @@ export function ResultsAnalytics() {
             <select value={sort} onChange={(e) => setSort(e.target.value)} style={{ width: 120, padding: "4px 6px", fontSize: 12 }}>
               <option value="fit_desc">|fitness| ↓</option><option value="fit_asc">|fitness| ↑</option><option value="sharpe">|Sharpe| ↓</option>
             </select>
-            <button className="btn ghost sm" title="Run BRAIN production-correlation for metric-passing alphas not yet checked"
-              onClick={() => runProdCorr(rows.filter((r) => r.passed && r.prod_corr == null && r.alpha_id).map((r) => r.alpha_id))}
+            <button className="btn ghost sm" title="Run BRAIN production-correlation for EVERY metric-passing alpha (re-checks included)"
+              onClick={() => runProdCorr(rows.filter((r) => r.passed && r.alpha_id).map((r) => r.alpha_id))}
               disabled={prodBusy}>{prodBusy ? <><span className="spin" /> prod-corr…</> : "Verify prod-corr"}</button>
             <button className="btn ghost sm" onClick={csv}>CSV</button>
           </div>
