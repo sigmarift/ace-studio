@@ -26,6 +26,7 @@
 .dq-text {
   font-weight: 500;
   letter-spacing: .1px;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
 }
@@ -37,6 +38,24 @@
   flex: 0 0 auto;
   animation: dq-fade .5s ease both;
 }
+
+/* Theme tag pinned to the right end of the ribbon, coloured per theme. */
+.dq-tag {
+  margin-left: auto;
+  flex: 0 0 auto;
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: .9px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  animation: dq-fade .5s ease both;
+}
+.dq-boldness .dq-tag { color: #e0603a; background: rgba(224, 96, 58, .13); }
+.dq-choices  .dq-tag { color: #d9a520; background: rgba(217, 165, 32, .13); }
+.dq-research .dq-tag { color: var(--acc); background: var(--acc-weak); }
+.dq-teamwork .dq-tag { color: #2f9e6b; background: rgba(47, 158, 107, .13); }
+.dq-together .dq-tag { color: #7a5cff; background: rgba(122, 92, 255, .13); }
 
 /* Blinking type caret, only present while the once-a-day reveal is typing. */
 .dq-caret {

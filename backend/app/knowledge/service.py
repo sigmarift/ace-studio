@@ -31,6 +31,26 @@ def _tokens(*parts: str) -> Counter:
     return Counter(t for t in _TOKEN.findall(text) if t not in _STOP and len(t) > 1)
 
 
+def _weighted(name: str, desc: str, w_name: int = 3) -> Counter:
+    """A token vector that weights the dataset NAME higher than its description. Names are the
+    curated, high-signal label; descriptions share a lot of generic finance vocabulary, so
+    without this a broker-estimates set and a news set look related just from boilerplate words.
+    Weighting the name ~3x makes matches reflect what the dataset actually IS."""
+    c: Counter = Counter()
+    for t, n in _tokens(name).items():
+        c[t] += n * w_name
+    for t, n in _tokens(desc).items():
+        c[t] += n
+    return c
+
+
+def _shared(a: Counter, b: Counter, top: int = 6) -> list:
+    """The overlapping tokens that drove a match, strongest first — surfaced so the UI can show
+    WHY two datasets were linked instead of an opaque score."""
+    common = set(a) & set(b)
+    return sorted(common, key=lambda t: -(a[t] + b[t]))[:top]
+
+
 def _cosine(a: Counter, b: Counter) -> float:
     if not a or not b:
         return 0.0
@@ -316,10 +336,14 @@ def similar_datasets(dataset_id: str, region: str, delay: int, top: int = 8) -> 
             M.Dataset.dataset_id == dataset_id, M.Dataset.region == region))
         if base is None:
             return []
-        base_tok = _tokens(base.name, base.description)
+        base_vec = _weighted(base.name, base.description)
         rows = db.scalars(select(M.Dataset).where(
             M.Dataset.region == region, M.Dataset.dataset_id != dataset_id)).all()
-        scored = [{"dataset_id": r.dataset_id, "name": r.name, "category": r.category,
-                   "score": round(_cosine(base_tok, _tokens(r.name, r.description)), 3)} for r in rows]
+        scored = []
+        for r in rows:
+            o_vec = _weighted(r.name, r.description)
+            scored.append({"dataset_id": r.dataset_id, "name": r.name, "category": r.category,
+                           "score": round(_cosine(base_vec, o_vec), 3),
+                           "shared": _shared(base_vec, o_vec)})
         scored.sort(key=lambda x: -x["score"])
         return [s for s in scored if s["score"] > 0.2][:top]

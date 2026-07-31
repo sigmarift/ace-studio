@@ -131,6 +131,33 @@ export const QUOTES: Quote[] = [
   { text: "Your best work is a light for someone still finding theirs.", theme: "together" },
   { text: "Rise by lifting others.", author: "Robert Ingersoll", theme: "together" },
   { text: "Strong alone, unstoppable together.", theme: "together" },
+
+  // ── Third wave ────────────────────────────────────────────────────────────
+  { text: "Discipline is choosing between what you want now and what you want most.", theme: "choices" },
+  { text: "The market rewards patience more often than speed.", theme: "boldness" },
+  { text: "Every no is a yes to something you care about more.", theme: "choices" },
+  { text: "Great signals hide in the questions no one else is asking.", theme: "research" },
+  { text: "Fall in love with the problem, not your first solution.", theme: "research" },
+  { text: "Nobody remembers the idea you almost tried.", theme: "boldness" },
+  { text: "Standards are a gift you give the whole team.", theme: "teamwork" },
+  { text: "The quiet win today is the compounding of yesterday's care.", theme: "together" },
+  { text: "Precision beats prediction.", theme: "research" },
+  { text: "Backtest the humility, not just the returns.", theme: "research" },
+  { text: "Bring your best on the boring days; that's where edge hides.", theme: "boldness" },
+  { text: "Two researchers, one whiteboard, zero egos.", theme: "teamwork" },
+  { text: "Do the small thing well and the big thing follows.", theme: "choices" },
+  { text: "A clean expression is a kindness to whoever reads it next.", theme: "teamwork" },
+  { text: "Signal is rare; steal none of the credit for it.", theme: "together" },
+  { text: "Test the idea you fear is wrong — that's where learning lives.", theme: "research" },
+  { text: "Momentum is built one honest commit at a time.", theme: "together" },
+  { text: "When in doubt, shrink the bet and keep the nerve.", theme: "boldness" },
+  { text: "The plan survives contact with the data, or it wasn't a plan.", theme: "research" },
+  { text: "Choose depth over breadth until depth pays, then repeat.", theme: "choices" },
+  { text: "Answer a teammate's question and you sharpen your own thinking.", theme: "teamwork" },
+  { text: "We are lanterns, not spotlights — light the whole room.", theme: "together" },
+  { text: "The bravest research is the kind you might be wrong about publicly.", theme: "boldness" },
+  { text: "Fewer, better ideas — run them all the way through.", theme: "choices" },
+  { text: "Kindness scales. So does knowledge. Compound both.", theme: "together" },
 ];
 
 // A stable, per-browser seed. If we ever expose the BRAIN username we can pass it in; until
@@ -146,9 +173,10 @@ export function userSeed(): string {
   }
 }
 
-// Local calendar day, e.g. "2026-07-31" — the rotation key.
-export function todayKey(d = new Date()): string {
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+// Local calendar hour, e.g. "2026-07-31-14" — the rotation key. Changes every hour so the
+// reminder refreshes through the day rather than staying fixed.
+export function hourKey(d = new Date()): string {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}-${String(d.getHours()).padStart(2, "0")}`;
 }
 
 // Deterministic 32-bit string hash (FNV-1a style) — same input, same index, no storage.
@@ -158,7 +186,15 @@ function hash(s: string): number {
   return h >>> 0;
 }
 
-// The quote a given user sees on a given day. Stable all day, rotates each day, differs by user.
-export function pickDaily(seed = userSeed(), day = todayKey()): Quote {
-  return QUOTES[hash(`${seed}|${day}`) % QUOTES.length];
+// The quote for a given device in a given hour. Stable within the hour (no flicker on reload),
+// rotates every hour, and — because the seed is a per-device random id — appears in a different
+// order on every device. A second mix term keeps consecutive hours from feeling predictable.
+export function pickQuote(seed = userSeed(), bucket = hourKey()): Quote {
+  const i = hash(`${seed}|${bucket}`) ^ hash(`${bucket}|${seed}`);
+  return QUOTES[(i >>> 0) % QUOTES.length];
 }
+
+// Short, friendly label per theme for the ribbon's tag on the right end.
+export const THEME_LABEL: Record<QuoteTheme, string> = {
+  boldness: "Bold", choices: "Choices", research: "Rigor", teamwork: "Team", together: "Shine",
+};

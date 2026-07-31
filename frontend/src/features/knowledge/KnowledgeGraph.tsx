@@ -14,7 +14,7 @@ interface Twin {
   dataset_id: string; region: string; delay: number; name: string; category: string;
   exact: boolean; score: number; ai_related?: boolean; ai_reason?: string;
 }
-interface Sim { dataset_id: string; name: string; category?: string; score: number; ai_related?: boolean; ai_reason?: string; }
+interface Sim { dataset_id: string; name: string; category?: string; score: number; shared?: string[]; ai_related?: boolean; ai_reason?: string; }
 
 // Category → pillar → colour (matches the backend three-pillar map / the BRAIN guide).
 const PILLAR: Record<string, string> = {
@@ -212,7 +212,9 @@ export function KnowledgeGraph() {
             {!showSim.length ? <div className="empty">Pick a dataset on the left to see related datasets in {R.ctx.region}.</div> :
               <table><thead><tr><th>Dataset</th><th>Category</th><th>Match</th></tr></thead>
                 <tbody>{showSim.map((s, i) => (
-                  <tr key={i}><td><code>{s.dataset_id}</code><div className="mut sub">{(s.name || "").slice(0, 34)}</div>
+                  <tr key={i} title={s.shared?.length ? `Matched on shared words: ${s.shared.join(", ")}` : ""}>
+                    <td><code>{s.dataset_id}</code><div className="mut sub">{(s.name || "").slice(0, 34)}</div>
+                    {s.shared?.length ? <div className="mut sub" style={{ fontSize: 10.5 }}>↳ {s.shared.join(" · ")}</div> : null}
                     {s.ai_reason ? <div className="mut sub" style={{ fontStyle: "italic" }}>{s.ai_reason}</div> : null}</td>
                     <td className="mut">{s.category || "—"}</td>
                     <td className="mut">{s.score}{s.ai_related === true ? <span className="badge ok" style={{ marginLeft: 4 }}>AI ✓</span> : s.ai_related === false ? <span className="badge bad" style={{ marginLeft: 4 }}>AI ✗</span> : null}</td></tr>))}
@@ -220,11 +222,16 @@ export function KnowledgeGraph() {
 
             <div className="dx-head" style={{ marginTop: 12 }}><b>How This Works</b></div>
             <div className="mut" style={{ fontSize: 12, lineHeight: 1.7 }}>
-              Matches are found in stages. Candidates are first restricted to the <b>same data category</b> —
-              so an Analyst dataset only matches other Analyst datasets, never a Sentiment one that merely
-              shares a word. Within that category a fast <b>lexical pass</b> (token cosine over names/
-              descriptions) proposes candidates, and <b>Verify With AI</b> then confirms each is genuinely the
-              same or a substitutable concept (with a reason), dropping coincidental matches.
+              Related datasets are found by <b>word overlap</b> between this dataset and the others in your
+              region — a token cosine over their names and descriptions. The <b>name is weighted ~3× the
+              description</b>, because names are the curated high-signal label while descriptions share a lot of
+              generic finance vocabulary. Each row shows the <b>shared words</b> that drove the match (hover for
+              the full list), so a score is never opaque. <b>Verify With AI</b> then confirms each is genuinely
+              the same or a substitutable concept (with a reason), dropping coincidental overlaps.
+              <br /><br />
+              Note: this list is intentionally broad (any category) to help you <i>spread</i> research across
+              related-but-different data. For the same concept in another region, use Twins below — those are
+              exact-id matches, or same-category only.
               <br /><br />
               <b>Cross-region:</b> a “twin” is the same concept catalogued in another region — this needs
               datasets fetched in at least two regions. Use <b>Research Here</b> to switch your working region
