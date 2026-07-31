@@ -111,13 +111,21 @@ export function Simulation() {
     else toast(`${s.result.simulated} simulated · none passed the gate yet.`, "warn");
   }
 
-  async function run() {
-    if (!exprs.length) return toast("Add expressions (from Generation, or paste).", "warn");
+  function retryFailed() {
+    const failed = [...new Set((res?.results || []).filter((r: any) => !r.passed).map((r: any) => String(r.expr || "")).filter(Boolean))] as string[];
+    if (!failed.length) return toast("No failed configs to retry.", "warn");
+    setExpr(failed.join("\n"));
+    run(failed);
+  }
+
+  async function run(override?: string[]) {
+    const list = override && override.length ? override : exprs;
+    if (!list.length) return toast("Add expressions (from Generation, or paste).", "warn");
     if (!unis.length || !neuts.length) return toast("Pick at least one universe and neutralization.", "warn");
     localStorage.setItem("ace2-tag", tag); localStorage.setItem("ace2-winnertag", winnerTag);
     setBusy(true); setRes(null); setProg({ done: 0, total: 0, msg: "starting…" });
     const start = await api.post<{ job_id: string; error?: string }>("/simulate/run", {
-      expressions: exprs, region: R.ctx.region, delay: R.ctx.delay, universes: unis, neutralizations: neuts,
+      expressions: list, region: R.ctx.region, delay: R.ctx.delay, universes: unis, neutralizations: neuts,
       decay, truncation: trunc, concurrency: conc, limit_of_multi: multi,
       pasteurization: pasteur, nan_handling: nanH, max_trade: maxTrade, unit_handling: "VERIFY",
       min_sharpe: gate.sharpe, min_fitness: gate.fitness,
@@ -215,7 +223,7 @@ export function Simulation() {
         </div>
 
         <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
-          <button className="btn" style={{ flex: 1 }} onClick={run} disabled={busy}>
+          <button className="btn" style={{ flex: 1 }} onClick={() => run()} disabled={busy}>
             {busy ? <><span className="spin" /> Simulating…</> : "▶ Run Simulation"}</button>
           {busy ? <button className="btn ghost" onClick={stop}>Stop</button> : null}
         </div>
@@ -226,7 +234,10 @@ export function Simulation() {
       {/* results */}
       <div className="panel" style={{ padding: 14 }}>
         <div className="dx-head"><b>Results</b>
-          {res ? <span className="mut">{res.passed}/{res.simulated} passed the gate</span> : null}</div>
+          {res ? <span className="mut">{res.passed}/{res.simulated} passed the gate</span> : null}
+          {res && res.results?.some((r: any) => !r.passed) ?
+            <button className="btn ghost sm" style={{ marginLeft: "auto" }} onClick={retryFailed} disabled={busy}>
+              Retry {[...new Set(res.results.filter((r: any) => !r.passed).map((r: any) => r.expr))].length} failed</button> : null}</div>
         <div className="panel-scroll">
           {!res ? <div className="empty">Run a simulation. Each alpha is judged against every gate metric; a green ✓ means it passed all of them.</div> :
             !res.results?.length ? <div className="empty">Nothing simulated (check the log / session).</div> :
