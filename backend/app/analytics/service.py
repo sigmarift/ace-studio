@@ -138,6 +138,34 @@ def correlation(alpha_ids: list, threshold: float = 0.7, years: int = 4, progres
             "clusters": cliques[:20], "best_set": cliques[0] if cliques else [], "missing": missing}
 
 
+def prod_corr_check(alpha_ids: list, threshold: float = 0.7, progress=None) -> dict:
+    """Run BRAIN's PRODUCTION-correlation test for each alpha. This is the true submission gate:
+    an alpha is submittable only if its prod-corr is below the threshold. BRAIN accepts ONE
+    submission at a time, so this is judged PER ALPHA — not as a group. The measured value is
+    written back onto the stored result so the Results screen's verdict becomes authoritative."""
+    ids = list(dict.fromkeys(a.strip() for a in alpha_ids if a.strip()))
+    if not ids:
+        raise RuntimeError("Give at least one alpha id.")
+    out = []
+    for i, aid in enumerate(ids):
+        if progress:
+            progress(message=f"prod-corr {i + 1}/{len(ids)} · {aid}", total=len(ids), done=i)
+        r = engine.prod_corr(aid, threshold)
+        out.append(r)
+        val = r.get("value")
+        if val is not None:
+            # Persist onto the most recent stored result for this alpha so its verdict updates.
+            with SessionLocal() as db:
+                row = db.scalar(select(M.SimResult).where(M.SimResult.alpha_id == aid)
+                                .order_by(desc(M.SimResult.created_at)))
+                if row is not None:
+                    row.prod_corr = float(val)
+                    db.commit()
+    submittable = [r["alpha_id"] for r in out if r.get("submittable")]
+    return {"threshold": threshold, "results": out, "submittable": submittable,
+            "n_submittable": len(submittable)}
+
+
 def experiment_ledger() -> dict:
     """Multiple-testing tracker: how many alphas have been simulated per region (and per dataset),
     so a result found only after a wide sweep can be treated with suspicion."""

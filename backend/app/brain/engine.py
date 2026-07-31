@@ -297,6 +297,26 @@ def alpha_pnl(alpha_id: str) -> dict:
     return {"points": pts, "max_drawdown": round(dd, 2)}
 
 
+def prod_corr(alpha_id: str, threshold: float = 0.7) -> dict:
+    """The alpha's PRODUCTION correlation — its max correlation against the production/OS pool.
+    This is the real submission gate: an alpha is only submittable when this is below the
+    threshold (0.70). Returns {value, result, submittable}. value is None when BRAIN has no
+    prod-corr yet (e.g. the alpha isn't finished computing)."""
+    s = require_session()
+    try:
+        df = brain_call("prod correlation", ace.check_prod_corr_test, s, alpha_id, threshold)
+    except Exception as e:  # noqa: BLE001
+        return {"alpha_id": alpha_id, "value": None, "result": "ERROR",
+                "submittable": False, "error": str(e).splitlines()[0][:160]}
+    if df is None or getattr(df, "empty", True):
+        return {"alpha_id": alpha_id, "value": None, "result": "NONE", "submittable": False}
+    row = df.iloc[0].to_dict()
+    val = _json_safe(row.get("value"))
+    res = str(row.get("result") or "")
+    return {"alpha_id": alpha_id, "value": val, "result": res,
+            "threshold": threshold, "submittable": (res == "PASS")}
+
+
 def alpha_yearly(alpha_id: str) -> list:
     """Per-year statistics for an alpha (Sharpe/returns/turnover by year)."""
     s = require_session()

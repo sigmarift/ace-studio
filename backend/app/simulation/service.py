@@ -166,10 +166,11 @@ def run_simulation(*, expressions, region, delay, universes, neutralizations, de
         settings = cfg.get("settings", {}) if isinstance(cfg.get("settings"), dict) else {}
         expr = cfg.get("regular") or ""
         st = r.get("is_stats")
-        sharpe = fitness = turnover = returns = None
+        sharpe = fitness = turnover = returns = margin = drawdown = None
         if hasattr(st, "empty") and not st.empty:
             d = st.iloc[0].to_dict()
             sharpe, fitness, turnover, returns = _num(d.get("sharpe")), _num(d.get("fitness")), _num(d.get("turnover")), _num(d.get("returns"))
+            margin, drawdown = _num(d.get("margin")), _num(d.get("drawdown"))
         tests = r.get("is_tests")
         tests_failed = int((tests["result"] == "FAIL").sum()) if (hasattr(tests, "empty") and not tests.empty and "result" in tests.columns) else 0
 
@@ -217,6 +218,7 @@ def run_simulation(*, expressions, region, delay, universes, neutralizations, de
             db.add(M.SimResult(alpha_id=aid or "", expression=expr, region=region, delay=delay,
                                universe=settings.get("universe", ""), neutralization=settings.get("neutralization", ""),
                                sharpe=sharpe, fitness=fitness, turnover=turn, returns=returns,
+                               margin=margin, drawdown=drawdown,
                                self_corr=self_c, prod_corr=prod_c, powerpool_corr=pool_c,
                                tests_failed=tests_failed, passed_gate=ok_gate,
                                gate_reasons=json.dumps(reasons), n_ops=n_ops, tagged=tag_used))
@@ -234,7 +236,8 @@ def run_simulation(*, expressions, region, delay, universes, neutralizations, de
             passed += 1
         rows.append({"alpha_id": aid, "expr": expr, "universe": settings.get("universe"),
                      "neutralization": settings.get("neutralization"), "sharpe": sharpe,
-                     "fitness": fitness, "turnover": turn, "self_corr": self_c, "prod_corr": prod_c,
+                     "fitness": fitness, "turnover": turn, "returns": returns, "margin": margin,
+                     "drawdown": drawdown, "self_corr": self_c, "prod_corr": prod_c,
                      "powerpool_corr": pool_c, "tests_failed": tests_failed, "passed": ok_gate,
                      "reasons": reasons, "tag": tag_used})
 
@@ -349,7 +352,8 @@ def list_results(limit: int = 200) -> dict:
         rows = db.scalars(select(M.SimResult).order_by(desc(M.SimResult.created_at)).limit(limit)).all()
         out = [{"alpha_id": r.alpha_id, "expr": r.expression, "region": r.region, "delay": r.delay,
                 "universe": r.universe, "neutralization": r.neutralization, "sharpe": r.sharpe,
-                "fitness": r.fitness, "turnover": r.turnover, "self_corr": r.self_corr,
+                "fitness": r.fitness, "turnover": r.turnover, "returns": r.returns,
+                "margin": r.margin, "drawdown": r.drawdown, "self_corr": r.self_corr,
                 "prod_corr": r.prod_corr, "powerpool_corr": r.powerpool_corr,
                 "tests_failed": r.tests_failed, "passed": r.passed_gate,
                 "reasons": json.loads(r.gate_reasons or "[]"), "tag": r.tagged} for r in rows]

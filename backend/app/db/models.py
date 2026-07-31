@@ -111,6 +111,8 @@ class SimResult(Base):
     fitness: Mapped[float] = mapped_column(Float, nullable=True)
     turnover: Mapped[float] = mapped_column(Float, nullable=True)
     returns: Mapped[float] = mapped_column(Float, nullable=True)
+    margin: Mapped[float] = mapped_column(Float, nullable=True)
+    drawdown: Mapped[float] = mapped_column(Float, nullable=True)
     self_corr: Mapped[float] = mapped_column(Float, nullable=True)
     prod_corr: Mapped[float] = mapped_column(Float, nullable=True)
     powerpool_corr: Mapped[float] = mapped_column(Float, nullable=True)

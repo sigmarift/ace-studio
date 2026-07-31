@@ -4,13 +4,42 @@ import { api } from "../../lib/api";
 import { useToast } from "../../lib/toast";
 
 const num = (v: any) => (v == null ? "—" : (+v).toFixed(3));
+const pct = (v: any) => (v == null ? "—" : (v * 100).toFixed(2) + "%");
 // A near-miss worth retrying: didn't pass, but |Sharpe| > 1 and |fitness| > 0.7.
 const nearMiss = (r: any) => !r.passed && Math.abs(r.sharpe || 0) > 1 && Math.abs(r.fitness || 0) > 0.7;
+const MARGIN_MIN = 0.05;   // "thin margin" flag threshold (5%)
 
 interface Row {
   alpha_id: string; expr: string; region: string; delay: number; universe: string;
-  sharpe: number; fitness: number; turnover: number; self_corr: number; prod_corr: number;
+  sharpe: number; fitness: number; turnover: number; returns: number; margin: number; drawdown: number;
+  self_corr: number; prod_corr: number;
   powerpool_corr: number; tests_failed: number; passed: boolean; reasons: string[]; tag: string;
+}
+
+// Three-state verdict. "Passed all gates" (green) requires the metric gate AND that the
+// production-correlation test has actually been RUN and is below 0.70. If prod-corr was never
+// run we can only say the metrics passed — never that it cleared every gate.
+type Verdict = "pass" | "metrics" | "fail";
+function verdict(r: Row): Verdict {
+  if (!r.passed) return "fail";                                   // metric gate failed
+  if (r.prod_corr == null) return "metrics";                     // prod-corr not checked yet
+  if (Math.abs(r.prod_corr) >= 0.7) return "fail";               // prod-corr too high
+  return "pass";                                                  // metrics + prod-corr < 0.70
+}
+// An alpha "needs negation" when its raw metrics are negative — the signal works inverted, so
+// you'd submit -1 * it. Drawdown/margin/returns of the RAW alpha are meaningless in that case.
+const needsNeg = (r: Row) => r.sharpe != null && r.sharpe < 0;
+
+// Eval red-flags — ONLY for alphas that don't need negation (for those we recommend negating
+// instead, since the raw drawdown/returns/margin would be misleading).
+function evalFlags(r: Row): string[] {
+  if (needsNeg(r)) return [];
+  const f: string[] = [];
+  if (r.drawdown != null && r.returns != null && Math.abs(r.drawdown) > Math.abs(r.returns))
+    f.push("drawdown > returns");
+  if (r.margin != null && Math.abs(r.margin) < MARGIN_MIN)
+    f.push("margin < 5%");
+  return f;
 }
 interface Insight { operator: string; count: number; avg_fitness: number; }
 
@@ -35,13 +64,33 @@ export function ResultsAnalytics() {
     setPnl(d.pnl || { points: [], max_drawdown: 0 }); setYearly(d.yearly || []);
   }
 
-  // Submission-readiness (informational only — no submit action here).
+  // Submission-readiness (informational only — no submit action here). Prod-corr is the real
+  // gate: if it hasn't been run, it's an explicit gap — never treated as "ready".
   function readiness(r: Row) {
     const gaps: string[] = [];
-    if (!r.passed) gaps.push("not through the gate");
+    if (!r.passed) gaps.push("not through the metric gate");
+    if (r.prod_corr == null) gaps.push("prod-corr not checked");
     const c = (v: any, lbl: string) => { if (v != null && Math.abs(v) >= 0.7) gaps.push(`${lbl} ≥ 0.70`); };
     c(r.self_corr, "self-corr"); c(r.prod_corr, "prod-corr"); c(r.powerpool_corr, "powerpool-corr");
     return gaps;
+  }
+
+  const [prodBusy, setProdBusy] = useState(false);
+  // Run BRAIN's production-correlation test (the true submission gate) for the given alphas,
+  // then reload so verdicts become authoritative.
+  async function runProdCorr(alphaIds: string[]) {
+    const ids = [...new Set(alphaIds.filter(Boolean))];
+    if (!ids.length) return toast("No alpha ids to check.", "warn");
+    setProdBusy(true);
+    const start = await api.post<any>("/analytics/prodcorr", { alpha_ids: ids, threshold: 0.7 });
+    if (start.error || !start.job_id) { setProdBusy(false); return toastErr(start.error || "could not start"); }
+    let s: any = {};
+    for (; ;) { s = await api.get(`/analytics/jobs/${start.job_id}`); if (s.status !== "running") break; await new Promise((r) => setTimeout(r, 1500)); }
+    setProdBusy(false);
+    if (s.status !== "done") return toastErr(s.error || s.status);
+    await load();
+    if (sel) { const fresh = (await api.get<any>("/analytics/results?limit=400")).results?.find((x: Row) => x.alpha_id === sel.alpha_id); if (fresh) setSel(fresh); }
+    toast(`Prod-corr checked · ${s.result?.n_submittable ?? 0}/${ids.length} submittable (<0.70).`, "ok");
   }
 
   // Turn a near-miss expression back into a template ({field}/{field2}) and open it in Template
@@ -105,9 +154,9 @@ export function ResultsAnalytics() {
       <div style={{ display: "grid", gridTemplateColumns: "repeat(4,1fr)", gap: 12 }}>
         {[
           { l: "Success rate", v: `${Math.round(rate.success_rate * 100)}%` },
-          { l: "Passed the gate", v: rate.passed },
+          { l: "Passed metrics", v: rate.passed },
+          { l: "Fully verified", v: rows.filter((r) => verdict(r) === "pass").length },
           { l: "Simulated", v: rate.total },
-          { l: "Showing", v: view.length },
         ].map((k) => (
           <div key={k.l} className="panel" style={{ padding: 12 }}>
             <div className="mut" style={{ fontSize: 11, textTransform: "uppercase", letterSpacing: ".5px" }}>{k.l}</div>
@@ -133,18 +182,30 @@ export function ResultsAnalytics() {
             <select value={sort} onChange={(e) => setSort(e.target.value)} style={{ width: 120, padding: "4px 6px", fontSize: 12 }}>
               <option value="fit_desc">|fitness| ↓</option><option value="fit_asc">|fitness| ↑</option><option value="sharpe">|Sharpe| ↓</option>
             </select>
+            <button className="btn ghost sm" title="Run BRAIN production-correlation for metric-passing alphas not yet checked"
+              onClick={() => runProdCorr(rows.filter((r) => r.passed && r.prod_corr == null && r.alpha_id).map((r) => r.alpha_id))}
+              disabled={prodBusy}>{prodBusy ? <><span className="spin" /> prod-corr…</> : "Verify prod-corr"}</button>
             <button className="btn ghost sm" onClick={csv}>CSV</button>
           </div>
           <div className="panel-scroll">
             {!view.length ? <div className="empty">No results yet — Generate → Simulate.</div> :
-              <table><thead><tr><th></th><th>alpha</th><th>Sharpe</th><th>Fit</th><th>Turn</th><th>why not</th><th>retry</th></tr></thead>
-                <tbody>{view.map((r, i) => (
+              <table><thead><tr><th></th><th>alpha</th><th>Sharpe</th><th>Fit</th><th>Turn</th><th>flags</th><th>why not</th><th>retry</th></tr></thead>
+                <tbody>{view.map((r, i) => {
+                  const vd = verdict(r);
+                  return (
                   <tr key={i}>
-                    <td>{r.passed ? <span style={{ color: "var(--ok)" }}>✓</span> : <span style={{ color: "var(--bad)" }}>✗</span>}</td>
+                    <td title={vd === "pass" ? "Passed all gates (metrics + prod-corr < 0.70)"
+                      : vd === "metrics" ? "Metrics passed — prod-corr NOT checked yet" : "Failed"}>
+                      {vd === "pass" ? <span style={{ color: "var(--ok)" }}>✓</span>
+                        : vd === "metrics" ? <span style={{ color: "var(--warn)" }}>◐</span>
+                          : <span style={{ color: "var(--bad)" }}>✗</span>}</td>
                     <td>{r.alpha_id ? <a href={`https://platform.worldquantbrain.com/alpha/${r.alpha_id}`} target="_blank" rel="noopener"><code>{r.alpha_id}</code></a> : "—"}
                       <div className="mut" style={{ fontSize: 11 }}>{(r.expr || "").slice(0, 34)}</div></td>
                     <td>{num(r.sharpe)}</td><td>{num(r.fitness)}</td>
                     <td style={{ color: (r.turnover != null && r.turnover > 0.7) ? "var(--bad)" : undefined }}>{r.turnover == null ? "—" : (r.turnover * 100).toFixed(0) + "%"}</td>
+                    <td style={{ fontSize: 10.5, whiteSpace: "nowrap" }}>
+                      {needsNeg(r) ? <span className="badge" style={{ color: "var(--warn)" }} title="Metrics are negative — recommend submitting the negated signal (multiply by -1)">↔ negate</span>
+                        : evalFlags(r).map((f) => <span key={f} className="badge bad" style={{ marginRight: 3 }} title="Eval red-flag">{f === "drawdown > returns" ? "DD>Ret" : "margin<5%"}</span>)}</td>
                     <td className="mut" style={{ fontSize: 11 }}>{(r.reasons || []).slice(0, 2).join(", ")}</td>
                     <td style={{ whiteSpace: "nowrap" }}>
                       {r.alpha_id ? <button className="btn ghost sm" title="Equity curve & yearly stats" onClick={() => openChart(r)}>📈</button> : null}
@@ -153,11 +214,11 @@ export function ResultsAnalytics() {
                           onClick={() => reuse(r)} disabled={!!busyReuse} style={{ marginLeft: 4 }}>
                           {busyReuse === (r.alpha_id || r.expr) ? <span className="spin" /> : "⟳"}</button>
                         : null}</td>
-                  </tr>))}</tbody></table>}
+                  </tr>);})}</tbody></table>}
           </div>
         </div>
 
-        <div className="panel" style={{ padding: 14, maxWidth: 360 }}>
+        <div className="panel" style={{ padding: 14, minWidth: 420 }}>
           {sel ? (
             <>
               <div className="dx-head"><b>{sel.alpha_id}</b>
@@ -177,10 +238,25 @@ export function ResultsAnalytics() {
                       <div className="mut" style={{ fontSize: 11, marginTop: 4 }}>
                         Cumulative PnL · {pnl.points.length} days · max drawdown {pnl.max_drawdown.toLocaleString()}
                       </div>
-                      <div className="dx-head" style={{ marginTop: 12 }}><b>Submission readiness</b></div>
+                      <div className="dx-head" style={{ marginTop: 12 }}><b>Eval</b>
+                        <span className="mut">ret {pct(sel.returns)} · margin {pct(sel.margin)} · maxDD {pct(sel.drawdown)}</span></div>
+                      {needsNeg(sel)
+                        ? <div style={{ fontSize: 12, color: "var(--warn)" }}>↔ <b>Recommend negating</b> — metrics are negative (Sharpe {num(sel.sharpe)}). Submit the inverted signal (multiply by -1); drawdown/returns/margin flags don't apply until it's negated.</div>
+                        : evalFlags(sel).length
+                          ? <div style={{ fontSize: 12, color: "var(--bad)" }}>⚠ {evalFlags(sel).join(" · ")} — weak risk/reward, review before submitting.</div>
+                          : <div style={{ fontSize: 12, color: "var(--ok)" }}>✓ Drawdown within returns and margin healthy.</div>}
+
+                      <div className="dx-head" style={{ marginTop: 12 }}><b>Submission readiness</b>
+                        {sel.alpha_id ? <button className="btn ghost sm" style={{ marginLeft: "auto" }} onClick={() => runProdCorr([sel.alpha_id])} disabled={prodBusy}>
+                          {prodBusy ? <><span className="spin" /> …</> : sel.prod_corr == null ? "Run prod-corr" : "Re-check prod-corr"}</button> : null}</div>
+                      <div className="mut" style={{ fontSize: 12 }}>
+                        Prod-corr: {sel.prod_corr == null ? <span style={{ color: "var(--warn)" }}>not checked</span>
+                          : <b style={{ color: Math.abs(sel.prod_corr) < 0.7 ? "var(--ok)" : "var(--bad)" }}>{num(sel.prod_corr)}</b>}
+                        {sel.prod_corr != null ? (Math.abs(sel.prod_corr) < 0.7 ? " — under 0.70 ✓" : " — ≥ 0.70 ✗") : ""}
+                      </div>
                       {readiness(sel).length
-                        ? <div className="mut" style={{ fontSize: 12 }}>Not ready: {readiness(sel).join(", ")}. (Run the correlation & submission check for full corr data.)</div>
-                        : <div style={{ fontSize: 12, color: "var(--ok)" }}>✓ Passed the gate with correlations under 0.70 — worth considering. Submit from BRAIN directly.</div>}
+                        ? <div className="mut" style={{ fontSize: 12, marginTop: 3 }}>Not ready: {readiness(sel).join(", ")}.</div>
+                        : <div style={{ fontSize: 12, color: "var(--ok)", marginTop: 3 }}>✓ Passed all gates (metrics + prod-corr &lt; 0.70). BRAIN takes one submission at a time — submit it there yourself.</div>}
                       {yearly.length ? <>
                         <div className="dx-head" style={{ marginTop: 12 }}><b>Yearly stats</b></div>
                         <table style={{ fontSize: 11 }}><thead><tr>{Object.keys(yearly[0]).filter((k) => k !== "alpha_id").slice(0, 5).map((k) => <th key={k}>{k}</th>)}</tr></thead>

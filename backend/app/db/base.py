@@ -32,6 +32,26 @@ class Base(DeclarativeBase):
 def init_db() -> None:
     from app.db import models  # noqa: F401  (register mappers)
     Base.metadata.create_all(engine)
+    _ensure_columns()
+
+
+def _ensure_columns() -> None:
+    """create_all() never ADDS columns to a table that already exists, so a DB created before a
+    new column was introduced would be missing it. This adds any missing nullable columns with a
+    plain ALTER TABLE — idempotent and safe for the local single-file SQLite DB."""
+    from sqlalchemy import inspect, text
+    wanted = {
+        "sim_results": [("margin", "FLOAT"), ("drawdown", "FLOAT")],
+    }
+    insp = inspect(engine)
+    with engine.begin() as conn:
+        for table, cols in wanted.items():
+            if not insp.has_table(table):
+                continue
+            have = {c["name"] for c in insp.get_columns(table)}
+            for name, sqltype in cols:
+                if name not in have:
+                    conn.execute(text(f'ALTER TABLE {table} ADD COLUMN {name} {sqltype}'))
 
 
 def get_db():

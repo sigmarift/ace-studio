@@ -49,6 +49,23 @@ class CorrReq(BaseModel):
     years: int = 4
 
 
+class ProdCorrReq(BaseModel):
+    alpha_ids: list[str]
+    threshold: float = 0.7
+
+
+@router.post("/prodcorr")
+def prodcorr(req: ProdCorrReq):
+    """Production-correlation check (the real submission gate) — per alpha, not as a group."""
+    def task(progress, should_cancel):
+        try:
+            return service.prod_corr_check(req.alpha_ids, req.threshold, progress=progress)
+        except service.engine.SessionExpired as e:
+            raise RuntimeError(str(e))
+
+    return {"job_id": jobs.submit("prod-corr", task)}
+
+
 @router.post("/correlation")
 def correlation(req: CorrReq):
     def task(progress, should_cancel):
