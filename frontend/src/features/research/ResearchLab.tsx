@@ -9,7 +9,7 @@ import "../templates/templates.css";
 
 interface Hyp {
   idea: string; mechanism: string; sign: string; horizon: string; expression: string;
-  expression_valid?: boolean; expression_issues?: string[];
+  confidence?: number; expression_valid?: boolean; expression_issues?: string[];
 }
 
 const MODES: { id: string; label: string; hint: string }[] = [
@@ -42,6 +42,7 @@ export function ResearchLab() {
 
   const [busy, setBusy] = useState(false);
   const [pushBusy, setPushBusy] = useState(false);
+  const [sortConf, setSortConf] = usePersistentState("research:sortconf", false);
   const fileRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => { api.get<any>("/research/providers").then(setProviders); }, []);
@@ -191,17 +192,19 @@ export function ResearchLab() {
       <div className="panel tpl-panel">
         <div className="dx-head"><b>Hypotheses</b>
           {meta.provider ? <span className="mut">via {meta.provider}</span> : null}
+          {hyps.length ? <span className={"pill sm" + (sortConf ? " on" : "")} onClick={() => setSortConf((v) => !v)} title="Sort by AI confidence">★ sort</span> : null}
           {hyps.length ? <button className="btn ghost sm" style={{ marginLeft: "auto" }} onClick={pushToGenerate} disabled={pushBusy}>
             {pushBusy ? <><span className="spin" /> Saving…</> : "Push To Generation →"}</button> : null}
         </div>
         <div className="tpl-body">
           {!hyps.length ? <div className="empty">Set up your research on the left and hit Run. Results are grounded in your selected fields and region, validated for field type and vector wrapping, and can be pushed to generation.</div> :
             <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-              {hyps.map((h, i) => (
+              {(sortConf ? [...hyps].sort((a, b) => (b.confidence || 0) - (a.confidence || 0)) : hyps).map((h, i) => (
                 <div key={i} className="panel" style={{ padding: "10px 12px", boxShadow: "none" }}>
                   <div style={{ fontWeight: 600 }}>{i + 1}. {h.idea}</div>
                   <div className="mut" style={{ fontSize: 12, marginTop: 3 }}>{h.mechanism}</div>
                   <div className="dx-filters" style={{ marginTop: 6, marginBottom: 4 }}>
+                    {h.confidence ? <span className="badge" style={{ background: "var(--ok-weak)", color: "var(--ok)" }}>{"★".repeat(h.confidence)} {h.confidence}/5</span> : null}
                     {h.sign ? <span className="badge" style={{ background: "var(--acc-weak)", color: "var(--acc)" }}>sign {h.sign}</span> : null}
                     {h.horizon ? <span className="badge" style={{ background: "var(--faint)", color: "var(--mut)" }}>~{h.horizon}d</span> : null}
                     {h.expression ? (h.expression_valid === false

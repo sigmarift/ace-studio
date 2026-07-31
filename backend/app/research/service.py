@@ -123,7 +123,8 @@ def _prompt(category, region, delay, instrument, dataset_names, fields, categori
         + f"=== DATAFIELDS (type|category tagged) ===\n{_field_summary(fields, categories)}\n\n"
         + f"Return ONLY a JSON array of {n} strings. Each string MUST use this exact delimited form:\n"
         f"  idea {DELIM} mechanism (why it predicts returns, region-aware) {DELIM} expected sign {DELIM} "
-        f"horizon in days {DELIM} candidate FastExpr (following ALL rules above)\n"
+        f"horizon in days {DELIM} confidence 1-5 (your conviction in the edge) {DELIM} candidate FastExpr "
+        f"(following ALL rules above)\n"
     )
 
 
@@ -132,15 +133,25 @@ def _parse(items: list) -> tuple[list, list]:
     for s in items:
         parts = [p.strip() for p in str(s).split(DELIM)]
         if len(parts) >= 2:
+            # The expression is always the LAST field; confidence (1-5) is the 5th when present.
+            conf = ""
+            if len(parts) >= 6:
+                conf, expr = parts[4], parts[5]
+            else:
+                expr = parts[4] if len(parts) > 4 else ""
+            try:
+                conf_n = max(1, min(5, int(float(conf))))
+            except (TypeError, ValueError):
+                conf_n = 0
             h = {"idea": parts[0], "mechanism": parts[1],
                  "sign": parts[2] if len(parts) > 2 else "",
                  "horizon": parts[3] if len(parts) > 3 else "",
-                 "expression": parts[4] if len(parts) > 4 else ""}
+                 "confidence": conf_n, "expression": expr}
             hypotheses.append(h)
             if h["expression"]:
                 expressions.append(h["expression"])
         else:
-            hypotheses.append({"idea": str(s), "mechanism": "", "sign": "", "horizon": "", "expression": ""})
+            hypotheses.append({"idea": str(s), "mechanism": "", "sign": "", "horizon": "", "confidence": 0, "expression": ""})
     return hypotheses, expressions
 
 
