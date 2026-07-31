@@ -28,47 +28,43 @@ _TAGS = {
     "nature": "relaxation",
 }
 
-# Reliable royalty-free streams as a floor so the player always has something (SomaFM asks only
-# for attribution). Used only if Jamendo returns nothing.
-_CURATED = [
-    {"name": "Drone Zone", "artist": "SomaFM", "url": "https://ice1.somafm.com/dronezone-128-mp3", "image": ""},
-    {"name": "Groove Salad", "artist": "SomaFM", "url": "https://ice1.somafm.com/groovesalad-128-mp3", "image": ""},
-    {"name": "Space Station", "artist": "SomaFM", "url": "https://ice1.somafm.com/spacestation-128-mp3", "image": ""},
-]
-
-
 def _jamendo(tag: str, limit: int) -> list:
-    try:
-        r = requests.get(
-            "https://api.jamendo.com/v3.0/tracks/",
-            params={
-                "client_id": JAMENDO_CLIENT_ID, "format": "json", "limit": limit,
-                "fuzzytags": _TAGS.get(tag, tag), "audioformat": "mp32",
-                "include": "musicinfo", "order": "popularity_total", "boost": "popularity_month",
-            },
-            headers={"User-Agent": "ACE-Studio/1.0"}, timeout=8)
-        if r.status_code != 200:
-            return []
-        out = []
-        for t in r.json().get("results", []):
-            url = (t.get("audio") or "").strip()
-            name = (t.get("name") or "").strip()
-            if url and name:
-                out.append({
-                    "name": name[:60], "artist": (t.get("artist_name") or "").strip()[:40],
-                    "url": url, "image": t.get("image") or t.get("album_image") or "",
-                    "duration": t.get("duration") or 0,
-                })
-        return out
-    except Exception:
-        return []
+    # A couple of attempts — Jamendo is reliable but a single request can transiently fail.
+    for _ in range(2):
+        try:
+            r = requests.get(
+                "https://api.jamendo.com/v3.0/tracks/",
+                params={
+                    "client_id": JAMENDO_CLIENT_ID, "format": "json", "limit": limit,
+                    "fuzzytags": _TAGS.get(tag, tag), "audioformat": "mp32",
+                    "include": "musicinfo", "order": "popularity_total", "boost": "popularity_month",
+                },
+                headers={"User-Agent": "ACE-Studio/1.0"}, timeout=10)
+            if r.status_code != 200:
+                continue
+            out = []
+            for t in r.json().get("results", []):
+                url = (t.get("audio") or "").strip()
+                name = (t.get("name") or "").strip()
+                if url and name:
+                    out.append({
+                        "name": name[:60], "artist": (t.get("artist_name") or "").strip()[:40],
+                        "url": url, "image": t.get("image") or t.get("album_image") or "",
+                        "duration": t.get("duration") or 0,
+                    })
+            if out:
+                return out
+        except Exception:
+            continue
+    return []
 
 
 @router.get("/stations")
 def stations(tag: str = "ambient", limit: int = 20):
-    """A playlist of tracks for a genre tag from Jamendo; curated streams as a fallback."""
+    """A playlist of royalty-free tracks for a genre tag from Jamendo. We do NOT fall back to
+    internet-radio streams — those (e.g. SomaFM) return 403 to a browser <audio> element, so a
+    broken fallback is worse than an honest error the UI can show."""
     tag = (tag or "ambient").lower().strip()
     tracks = _jamendo(tag, limit)
-    if tracks:
-        return {"tag": tag, "stations": tracks, "source": "jamendo"}
-    return {"tag": tag, "stations": _CURATED, "source": "curated"}
+    return {"tag": tag, "stations": tracks, "source": "jamendo",
+            "error": None if tracks else "Couldn't load tracks from Jamendo — check the connection and try again."}

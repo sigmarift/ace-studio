@@ -17,23 +17,26 @@ export function AmbientPlayer() {
   const [idx, setIdx] = useState(0);
   const [playing, setPlaying] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [err, setErr] = useState("");
   const audio = useRef<HTMLAudioElement | null>(null);
   const wrap = useRef<HTMLDivElement | null>(null);
 
   async function loadGenre(g: string, autoplay = false) {
-    setGenre(g); setLoading(true);
+    setGenre(g); setLoading(true); setErr("");
     const d = await api.get<any>(`/ambient/stations?tag=${encodeURIComponent(g)}`);
     setLoading(false);
     const st: Station[] = d.stations || [];
     setStations(st); setIdx(0);
-    if (autoplay && st.length) play(st, 0);
+    if (!st.length) { setErr(d.error || "No tracks found — try again."); return; }
+    if (autoplay) play(st, 0);
   }
 
   function play(st: Station[], i: number) {
     const s = st[i]; const a = audio.current;
     if (!s || !a) return;
+    setErr("");
     a.src = s.url; a.volume = vol;
-    a.play().then(() => setPlaying(true)).catch(() => setPlaying(false));
+    a.play().then(() => setPlaying(true)).catch(() => { setPlaying(false); setErr("This track wouldn't play — skipping."); });
     setIdx(i);
   }
 
@@ -42,6 +45,15 @@ export function AmbientPlayer() {
     if (playing) { a.pause(); setPlaying(false); }
     else if (stations.length) play(stations, idx);
     else loadGenre(genre, true);
+  }
+  // Header button: open the panel AND start music on click (unless it's already playing).
+  function onButton() {
+    const willOpen = !open;
+    setOpen(willOpen);
+    if (willOpen && !playing) {
+      if (stations.length) play(stations, idx);
+      else loadGenre(genre, true);
+    }
   }
   const next = () => { if (stations.length) play(stations, (idx + 1) % stations.length); };
 
@@ -60,8 +72,8 @@ export function AmbientPlayer() {
   return (
     <div className="amb" ref={wrap}>
       <audio ref={audio} onEnded={next} onError={() => setPlaying(false)} />
-      <button className={"amb-btn" + (playing ? " on" : "")} onClick={() => setOpen((v) => !v)}
-        title={playing ? `Playing: ${stations[idx]?.name || "ambient"}` : "Ambient music"} aria-label="Ambient music">
+      <button className={"amb-btn" + (playing ? " on" : "")} onClick={onButton}
+        title={playing ? `Playing: ${stations[idx]?.name || "ambient"}` : "Play ambient music"} aria-label="Ambient music">
         <span className="amb-eq"><i /><i /><i /><i /></span>
       </button>
       {open ? (
@@ -78,6 +90,7 @@ export function AmbientPlayer() {
                 {stations[idx].artist ? <span className="amb-artist">{stations[idx].artist}</span> : null}
               </span></> : <span className="amb-now-txt">Pick a genre to play</span>}
           </div>
+          {err ? <div className="amb-err">{err}</div> : null}
           <div className="amb-controls">
             <button className="btn ghost sm" onClick={toggle}>{playing ? "⏸ Pause" : "▶ Play"}</button>
             <button className="btn ghost sm" onClick={next} disabled={!stations.length}>⏭ Next</button>
