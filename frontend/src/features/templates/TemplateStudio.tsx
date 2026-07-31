@@ -3,6 +3,7 @@ import { useNavigate } from "react-router-dom";
 import { api } from "../../lib/api";
 import { useResearch } from "../../lib/store";
 import { usePersistentState } from "../../lib/persist";
+import { NumberInput } from "../../lib/NumberInput";
 import { useToast } from "../../lib/toast";
 import "./templates.css";
 
@@ -213,8 +214,7 @@ export function TemplateStudio() {
               </div>
             </div>
             <label className="fld" style={{ width: 88 }}><span>Max Ops</span>
-              <input type="number" min={1} value={maxOps}
-                onChange={(e) => setMaxOps(Math.max(1, +e.target.value || 4))} /></label>
+              <NumberInput min={1} fallback={4} value={maxOps} onChange={setMaxOps} /></label>
 
             {multi ? <div style={{ gridColumn: "1 / -1" }}>
               <label className="fld"><span>{"{field2}"} source</span>

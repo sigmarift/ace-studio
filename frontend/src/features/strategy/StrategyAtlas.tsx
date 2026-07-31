@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { api } from "../../lib/api";
 import { useResearch } from "../../lib/store";
 import { usePersistentState } from "../../lib/persist";
+import { NumberInput } from "../../lib/NumberInput";
 import { useToast } from "../../lib/toast";
 
 interface DsRef { id: string; name?: string; }
@@ -60,7 +61,7 @@ export function StrategyAtlas() {
       <div className="panel panel-scroll" style={{ padding: 14, maxWidth: 300 }}>
         <div className="dx-head"><b>Categories</b><span className="mut">{R.ctx.region} D{R.ctx.delay}</span>
           <label className="fld" style={{ width: 70, marginLeft: "auto" }}><span>Count</span>
-            <input type="number" min={1} value={count} onChange={(e) => setCount(Math.max(1, +e.target.value || 6))} /></label></div>
+            <NumberInput min={1} fallback={6} value={count} onChange={setCount} /></label></div>
         <div className="dx-filters" style={{ marginBottom: 8 }}>
           <span className={"pill" + (twoCat ? " on" : "")} onClick={() => setTwoCat((v) => !v)}
             title="Pairs the chosen category with the safest different-mechanism category (per the BRAIN combining-safely guide) for two-field strategies.">Two Categories</span>

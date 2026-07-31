@@ -3,6 +3,7 @@ import { useNavigate } from "react-router-dom";
 import { api } from "../../lib/api";
 import { useResearch } from "../../lib/store";
 import { usePersistentState } from "../../lib/persist";
+import { NumberInput } from "../../lib/NumberInput";
 import { useToast } from "../../lib/toast";
 
 // Generation v2: deep single-field extraction or ≤2-category multi-field, both LLM-driven,
@@ -93,9 +94,9 @@ export function Generation() {
 
         <div style={{ display: "flex", gap: 8, alignItems: "end", marginTop: 10 }}>
           <label className="fld" style={{ width: 84 }}><span>Max Ops</span>
-            <input type="number" min={1} max={12} value={maxOps} onChange={(e) => setMaxOps(Math.max(1, Math.min(12, +e.target.value || 4)))} /></label>
+            <NumberInput min={1} max={12} fallback={4} value={maxOps} onChange={setMaxOps} /></label>
           <label className="fld" style={{ width: 84 }}><span>Count</span>
-            <input type="number" min={1} value={n} onChange={(e) => setN(Math.max(1, +e.target.value || 12))} /></label>
+            <NumberInput min={1} fallback={12} value={n} onChange={setN} /></label>
           <button className="btn" onClick={run} disabled={busy} style={{ flex: 1 }}>
             {busy ? <><span className="spin" /> generating…</> : "✦ Generate"}</button>
         </div>

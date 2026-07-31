@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../../lib/api";
 import { useResearch } from "../../lib/store";
 import { usePersistentState } from "../../lib/persist";
+import { NumberInput } from "../../lib/NumberInput";
 import { useToast } from "../../lib/toast";
 import "../data/data.css";
 
@@ -148,7 +149,7 @@ export function SuperAlpha() {
           <label className="fld"><span>Delay</span>
             <select value={String(sDelay)} onChange={(e) => setSDelay(intOr(e.target.value, 1))}>{delays.map((d) => <option key={d} value={String(d)}>{d}</option>)}</select></label>
           <label className="fld"><span>Selection Limit (How Many To Count)</span>
-            <input type="number" value={selLimit} onChange={(e) => setSelLimit(+e.target.value || 1000)} /></label>
+            <NumberInput min={1} fallback={1000} value={selLimit} onChange={setSelLimit} /></label>
           {busy ? <span className="badge ok" style={{ alignSelf: "end" }}>running</span> : null}
         </div>
       </div>
@@ -209,9 +210,9 @@ export function SuperAlpha() {
             <div className="dx-filters wrap">{neutOpts.map((nn) => <span key={nn} className={"pill" + (neuts.includes(nn) ? " on" : "")} onClick={() => toggle(neuts, nn, setNeuts)}>{nn}</span>)}</div>
 
             <div style={{ display: "grid", gridTemplateColumns: "repeat(4,1fr)", gap: 8, marginTop: 8 }}>
-              <label className="fld"><span>|Sharpe| ≥ {sDelay === 0 ? "(D0)" : ""}</span><input type="number" step="0.01" value={gate.sharpe} onChange={(e) => setGate({ ...gate, sharpe: +e.target.value || 0 })} /></label>
-              <label className="fld"><span>|Fitness| ≥</span><input type="number" step="0.1" value={gate.fitness} onChange={(e) => setGate({ ...gate, fitness: +e.target.value || 0 })} /></label>
-              <label className="fld"><span>Concurrency (≤3)</span><input type="number" min={1} max={3} value={conc} onChange={(e) => setConc(Math.max(1, Math.min(3, +e.target.value || 3)))} /></label>
+              <label className="fld"><span>|Sharpe| ≥ {sDelay === 0 ? "(D0)" : ""}</span><NumberInput step="0.01" min={0} fallback={0} value={gate.sharpe} onChange={(v) => setGate({ ...gate, sharpe: v })} /></label>
+              <label className="fld"><span>|Fitness| ≥</span><NumberInput step="0.1" min={0} fallback={0} value={gate.fitness} onChange={(v) => setGate({ ...gate, fitness: v })} /></label>
+              <label className="fld"><span>Concurrency (≤3)</span><NumberInput min={1} max={3} fallback={3} value={conc} onChange={setConc} /></label>
               <label className="fld"><span>Tag</span><input value={tag} onChange={(e) => setTag(e.target.value)} placeholder="my_super" /></label>
             </div>
             <div style={{ display: "grid", gridTemplateColumns: "1fr", gap: 8, marginTop: 8 }}>

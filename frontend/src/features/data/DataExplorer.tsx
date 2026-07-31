@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { api } from "../../lib/api";
 import { useResearch, type Dataset, type Field } from "../../lib/store";
+import { NumberInput } from "../../lib/NumberInput";
 import { useToast } from "../../lib/toast";
 import "./data.css";
 
@@ -152,7 +153,7 @@ export function DataExplorer() {
               <button className="btn ghost sm" onClick={selectAllDs}>Select all shown</button>
               <button className="btn ghost sm" onClick={() => R.setSelDatasets([])}>Clear</button>
               <button className="btn ghost sm" onClick={randomDs}>Random</button>
-              <input type="number" min={1} value={dsN} onChange={(e) => setDsN(intOr(e.target.value, 20))} style={{ width: 64 }} />
+              <NumberInput min={1} fallback={20} value={dsN} onChange={setDsN} style={{ width: 64 }} />
             </div> : null}
           <div className="panel-scroll">
             {!R.datasets.length ? <div className="empty">Pick a context and fetch datasets.</div> :
@@ -190,7 +191,7 @@ export function DataExplorer() {
             <button className="btn ghost sm" onClick={selectShown}>Select shown</button>
             <button className="btn ghost sm" onClick={() => R.setSelFields([])}>Clear</button>
             <button className="btn ghost sm" onClick={sample}>Sample</button>
-            <input type="number" min={1} value={sampleN} onChange={(e) => setSampleN(intOr(e.target.value, 50))} style={{ width: 64 }} />
+            <NumberInput min={1} fallback={50} value={sampleN} onChange={setSampleN} style={{ width: 64 }} />
           </div>
           <div className="panel-scroll">
             {!R.fields.length ? <div className="empty">Select datasets, then fetch fields.</div> :

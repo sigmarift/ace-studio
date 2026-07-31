@@ -2,9 +2,9 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../../lib/api";
 import { useResearch } from "../../lib/store";
 import { usePersistentState } from "../../lib/persist";
+import { NumberInput } from "../../lib/NumberInput";
 import { useToast } from "../../lib/toast";
 
-const intOr = (v: any, d: number) => { const n = parseInt(v, 10); return Number.isFinite(n) ? n : d; };
 const num = (v: any) => (v == null ? "—" : (+v).toFixed(3));
 
 // Simulation + the success gate. Alphas run across the chosen universes/neutralizations;
@@ -152,12 +152,12 @@ export function Simulation() {
           <span key={nu} className={"pill" + (neuts.includes(nu) ? " on" : "")} onClick={() => toggle(neuts, nu, setNeuts)}>{nu}</span>)}</div>
 
         <div style={{ display: "grid", gridTemplateColumns: "repeat(4,1fr)", gap: 8, marginTop: 8 }}>
-          <label className="fld"><span>Decay</span><input type="number" value={decay} onChange={(e) => setDecay(intOr(e.target.value, 4))} /></label>
-          <label className="fld"><span>Truncation</span><input type="number" step="0.01" value={trunc} onChange={(e) => setTrunc(+e.target.value || 0.08)} /></label>
-          <label className="fld"><span>Concurrency (1–8)</span><input type="number" min={1} max={8} value={conc} onChange={(e) => setConc(Math.max(1, Math.min(8, intOr(e.target.value, 3))))} /></label>
-          <label className="fld"><span>Multi-batch (2–10)</span><input type="number" min={2} max={10} value={multi} onChange={(e) => setMulti(Math.max(2, Math.min(10, intOr(e.target.value, 10))))} /></label>
-          <label className="fld"><span>|Sharpe| ≥ {R.ctx.delay === 0 ? "(D0)" : ""}</span><input type="number" step="0.01" value={gate.sharpe} onChange={(e) => setGate({ ...gate, sharpe: +e.target.value || 0 })} /></label>
-          <label className="fld"><span>|Fitness| ≥</span><input type="number" step="0.1" value={gate.fitness} onChange={(e) => setGate({ ...gate, fitness: +e.target.value || 0 })} /></label>
+          <label className="fld"><span>Decay</span><NumberInput min={0} fallback={4} value={decay} onChange={setDecay} /></label>
+          <label className="fld"><span>Truncation</span><NumberInput step="0.01" min={0} fallback={0.08} value={trunc} onChange={setTrunc} /></label>
+          <label className="fld"><span>Concurrency (1–8)</span><NumberInput min={1} max={8} fallback={3} value={conc} onChange={setConc} /></label>
+          <label className="fld"><span>Multi-batch (2–10)</span><NumberInput min={2} max={10} fallback={10} value={multi} onChange={setMulti} /></label>
+          <label className="fld"><span>|Sharpe| ≥ {R.ctx.delay === 0 ? "(D0)" : ""}</span><NumberInput step="0.01" min={0} fallback={0} value={gate.sharpe} onChange={(v) => setGate({ ...gate, sharpe: v })} /></label>
+          <label className="fld"><span>|Fitness| ≥</span><NumberInput step="0.1" min={0} fallback={0} value={gate.fitness} onChange={(v) => setGate({ ...gate, fitness: v })} /></label>
         </div>
 
         <div className="section" style={{ fontSize: 11, color: "var(--mut)", textTransform: "uppercase", letterSpacing: ".5px", marginTop: 10 }}>Engine Settings</div>
@@ -175,7 +175,7 @@ export function Simulation() {
         <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr auto", gap: 8 }}>
           <label className="fld"><span>Tag Every Alpha</span><input value={tag} onChange={(e) => setTag(e.target.value)} placeholder="e.g. my_news" /></label>
           <label className="fld"><span>Winner Tag</span><input value={winnerTag} onChange={(e) => setWinnerTag(e.target.value)} placeholder="e.g. my_winner" /></label>
-          <label className="fld"><span>Winner |fit| ≥</span><input type="number" step="0.1" value={winAbove} onChange={(e) => setWinAbove(+e.target.value || 2)} style={{ width: 80 }} /></label>
+          <label className="fld"><span>Winner |fit| ≥</span><NumberInput step="0.1" min={0} fallback={2} value={winAbove} onChange={setWinAbove} style={{ width: 80 }} /></label>
         </div>
         <div className="dx-filters" style={{ marginTop: 8 }}>
           <span className={"pill" + (checkSub ? " on" : "")} onClick={() => setCheckSub((v) => !v)}
@@ -184,8 +184,8 @@ export function Simulation() {
 
         <div className="section" style={{ fontSize: 11, color: "var(--mut)", textTransform: "uppercase", letterSpacing: ".5px", marginTop: 10 }}>Simulate A Range (Of {allExprs.length})</div>
         <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr auto", gap: 8, alignItems: "end" }}>
-          <label className="fld"><span>From (1-based)</span><input type="number" min={1} value={rangeFrom} onChange={(e) => setRangeFrom(Math.max(1, intOr(e.target.value, 1)))} /></label>
-          <label className="fld"><span>To (0 = end)</span><input type="number" min={0} value={rangeTo} onChange={(e) => setRangeTo(Math.max(0, intOr(e.target.value, 0)))} /></label>
+          <label className="fld"><span>From (1-based)</span><NumberInput min={1} fallback={1} value={rangeFrom} onChange={setRangeFrom} /></label>
+          <label className="fld"><span>To (0 = end)</span><NumberInput min={0} fallback={0} value={rangeTo} onChange={setRangeTo} /></label>
           <button className="btn ghost sm" onClick={() => { setRangeFrom(1); setRangeTo(0); }}>All</button>
         </div>
 
