@@ -164,6 +164,30 @@ export function Simulation() {
     toast(`Swept ${sweepRegions.length} region(s) · ${passed} passed the gate.`, passed ? "ok" : "warn");
   }
 
+  // ── batch queue (run several expression sets sequentially, unattended) ───────────────
+  const [queue, setQueue] = usePersistentState<{ label: string; expressions: string[] }[]>("sim:queue", []);
+  const [queueBusy, setQueueBusy] = useState(false);
+  const [queueRes, setQueueRes] = usePersistentState<any[] | null>("sim:queueres", null);
+  function enqueue() {
+    if (!exprs.length) return toast("Nothing to queue.", "warn");
+    setQueue((q) => [...q, { label: `${R.ctx.region} · ${exprs.length} expr · #${q.length + 1}`, expressions: exprs }]);
+    toast("Added to the batch queue.");
+  }
+  async function runQueue() {
+    if (!queue.length) return toast("The queue is empty.", "warn");
+    setQueueBusy(true); setQueueRes(null);
+    const start = await api.post<any>("/simulate/batch", {
+      batches: queue, region: R.ctx.region, delay: R.ctx.delay, universes: unis, neutralizations: neuts,
+      decay, truncation: trunc, concurrency: conc, limit_of_multi: multi, min_sharpe: gate.sharpe, min_fitness: gate.fitness, tag, winner_tag: winnerTag,
+    });
+    if (start.error || !start.job_id) { setQueueBusy(false); return toastErr(start.error || "Could not start."); }
+    let s: any = {}; for (; ;) { s = await api.get(`/simulate/jobs/${start.job_id}`); if (s.status !== "running") break; await new Promise((r) => setTimeout(r, 2000)); }
+    setQueueBusy(false);
+    if (s.status !== "done") return toastErr(s.error || s.status);
+    setQueueRes(s.result?.batches || []);
+    toast("Batch queue complete.", "ok");
+  }
+
   const [wfBusy, setWfBusy] = useState(false);
   const [wfRes, setWfRes] = usePersistentState<any[] | null>("sim:wfres", null);
   async function runWalkForward() {
@@ -284,6 +308,18 @@ export function Simulation() {
               <tr key={i}><td><b>{rg.region}</b></td><td className="mut">{rg.universe || "—"}</td>
                 <td style={{ color: rg.passed ? "var(--ok)" : undefined }}>{rg.error ? "—" : rg.passed}</td>
                 <td className="mut">{rg.error ? <span style={{ color: "var(--bad)", fontSize: 11 }}>{rg.error}</span> : rg.simulated}</td></tr>))}</tbody></table> : null}
+
+          <div className="section" style={{ fontSize: 11, color: "var(--mut)", textTransform: "uppercase", letterSpacing: ".5px", marginTop: 14 }}>Batch Queue (Run Sequentially, Unattended)</div>
+          <div className="dx-filters">
+            <button className="btn ghost sm" onClick={enqueue}>+ Add Current ({exprs.length})</button>
+            <button className="btn ghost sm" onClick={() => { setQueue([]); setQueueRes(null); }} disabled={!queue.length}>Clear Queue</button>
+            <button className="btn sm" onClick={runQueue} disabled={queueBusy || busy || !queue.length}>{queueBusy ? <><span className="spin" /> Running…</> : `▶ Run Queue (${queue.length})`}</button>
+          </div>
+          {queue.length ? <div className="mut" style={{ fontSize: 11, marginTop: 4 }}>{queue.map((b, i) => <div key={i}>{i + 1}. {b.label}</div>)}</div> : null}
+          {queueRes ? <table style={{ marginTop: 6 }}><thead><tr><th>Batch</th><th>Passed</th><th>Simulated</th></tr></thead>
+            <tbody>{queueRes.map((b: any, i: number) => (
+              <tr key={i}><td>{b.label}</td><td style={{ color: b.passed ? "var(--ok)" : undefined }}>{b.error || b.skipped ? "—" : b.passed}</td>
+                <td className="mut">{b.error ? <span style={{ color: "var(--bad)", fontSize: 11 }}>{b.error}</span> : b.skipped || b.simulated}</td></tr>))}</tbody></table> : null}
 
           <div className="section" style={{ fontSize: 11, color: "var(--mut)", textTransform: "uppercase", letterSpacing: ".5px", marginTop: 14 }}>Walk-Forward (Both Delays)</div>
           <div className="mut" style={{ fontSize: 12, marginBottom: 6 }}>Run the expressions at delay 1 AND delay 0 in {R.ctx.region} — an alpha that passes both is far more robust.</div>

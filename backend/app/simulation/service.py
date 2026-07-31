@@ -278,6 +278,37 @@ def run_cross_region_sweep(*, expressions, regions, delay, instrument, neutraliz
     return {"regions": out}
 
 
+def run_batch(*, batches, region, delay, universes, neutralizations, decay, truncation,
+              concurrency, limit_of_multi, min_sharpe, min_fitness, tag, winner_tag,
+              progress, should_cancel) -> dict:
+    """Run several expression batches sequentially in one background job — queue them and let it
+    work unattended. Each batch reports its own pass count."""
+    out = []
+    for i, b in enumerate(batches):
+        if should_cancel():
+            break
+        exprs = [e.strip() for e in b.get("expressions", []) if e.strip()]
+        progress(total=len(batches), done=i, message=f"batch {i + 1}/{len(batches)} · {b.get('label', '')} ({len(exprs)})")
+        if not exprs:
+            out.append({"label": b.get("label", ""), "skipped": "empty"})
+            continue
+        try:
+            res = run_simulation(
+                expressions=exprs, region=region, delay=delay, universes=universes or ["TOP3000"],
+                neutralizations=neutralizations or ["INDUSTRY"], decay=decay, truncation=truncation,
+                test_period="P0Y", pasteurization="ON", unit_handling="VERIFY", nan_handling="OFF",
+                max_trade="OFF", visualization=False, concurrency=concurrency, limit_of_multi=limit_of_multi,
+                max_turnover=0.70, min_sharpe=min_sharpe, min_fitness=min_fitness, max_corr=0.70,
+                tag=tag, winner_tag=winner_tag, winner_color="GREEN", tag_winners_above=1.0,
+                check_submission=False, get_pnl=False, get_stats=False,
+                progress=lambda **k: None, should_cancel=should_cancel)
+            out.append({"label": b.get("label", ""), "passed": res.get("passed", 0), "simulated": res.get("simulated", 0)})
+        except Exception as e:  # noqa: BLE001
+            out.append({"label": b.get("label", ""), "error": str(e).splitlines()[0][:140]})
+    progress(total=len(batches), done=len(batches), message="queue complete")
+    return {"batches": out}
+
+
 def run_walk_forward(*, expressions, region, instrument, neutralizations, decay, truncation,
                      concurrency, limit_of_multi, tag, winner_tag, progress, should_cancel) -> dict:
     """Regime/robustness check: run the same expressions at BOTH delay 1 and delay 0 (each with a

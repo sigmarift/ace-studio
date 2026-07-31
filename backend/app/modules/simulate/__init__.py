@@ -111,6 +111,41 @@ def sweep(req: SweepReq):
     return {"job_id": jobs.submit("cross-region-sweep", task)}
 
 
+class BatchReq(BaseModel):
+    batches: list[dict]                 # [{label, expressions:[...]}]
+    region: str = "USA"
+    delay: int = 1
+    universes: list[str] = ["TOP3000"]
+    neutralizations: list[str] = ["INDUSTRY"]
+    decay: int = 4
+    truncation: float = 0.08
+    concurrency: int = 3
+    limit_of_multi: int = 10
+    min_sharpe: float | None = None
+    min_fitness: float | None = None
+    tag: str = ""
+    winner_tag: str = ""
+
+
+@router.post("/batch")
+def batch(req: BatchReq):
+    """Queue several expression batches to run sequentially, unattended, in one background job."""
+    if not req.batches:
+        raise HTTPException(400, "The queue is empty.")
+    t = service.gate_thresholds(req.delay)
+    ms = req.min_sharpe if req.min_sharpe is not None else t["sharpe"]
+    mf = req.min_fitness if req.min_fitness is not None else t["fitness"]
+
+    def task(progress, should_cancel):
+        return service.run_batch(
+            batches=req.batches, region=req.region, delay=req.delay, universes=req.universes,
+            neutralizations=req.neutralizations, decay=req.decay, truncation=req.truncation,
+            concurrency=req.concurrency, limit_of_multi=req.limit_of_multi, min_sharpe=ms, min_fitness=mf,
+            tag=req.tag, winner_tag=req.winner_tag, progress=progress, should_cancel=should_cancel)
+
+    return {"job_id": jobs.submit("batch-queue", task)}
+
+
 @router.post("/walkforward")
 def walkforward(req: SweepReq):
     """Walk-forward robustness: run the expressions at both delay 1 and delay 0 in one region."""
