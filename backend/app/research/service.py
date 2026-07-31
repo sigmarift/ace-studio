@@ -259,37 +259,58 @@ def _fallback_compose(raw: str, category: str, region: str, dataset_names, sourc
 
 
 def compose_prompt(*, raw, category, region, dataset_names, source="research") -> dict:
-    """Rewrite raw research/strategy notes into a STRUCTURED prompt (Role → Context → Objective →
-    Instructions → Constraints) with a concise, descriptive, LLM-generated name. Falls back to a
-    deterministic structure if no LLM is available."""
+    """Wrap raw research/strategy notes in a STRUCTURED prompt (Role → Context → Objective →
+    Instructions → Constraints) with a concise, descriptive name. The LLM only writes the framing
+    sections and the name; the ORIGINAL notes are embedded VERBATIM as the Instructions section,
+    so every hypothesis/strategy survives intact. Falls back fully if no LLM is available."""
+    raw = (raw or "").strip()
+    ds_line = ", ".join(dataset_names or []) or "the selected datasets"
+    instructions = (
+        "## Instructions\n"
+        "Generate diverse alpha expressions that TEST each of the ideas below. Treat every idea on its own; "
+        "spread across the ideas and the available datafields. Any example expression is an ILLUSTRATION of the "
+        "mechanism, NOT a field restriction.\n\n" + raw
+    )
     chain = L.default_chain(keymgr.get_preferred())
     if not chain:
         return _fallback_compose(raw, category, region, dataset_names, source)
     meta = (
-        "Rewrite the research notes below into a STRUCTURED, high-quality prompt that will instruct an LLM to "
-        "generate WorldQuant BRAIN alpha expressions. Make it thorough and complex.\n"
+        "You are packaging research notes into a high-quality prompt for generating WorldQuant BRAIN alphas. Do "
+        "NOT rewrite or summarise the notes themselves — only write the framing.\n"
         "Return ONLY a JSON array of strings:\n"
-        "- The FIRST string MUST be 'NAME||| <a concise, descriptive 4-8 word name — human readable, NOT just the "
-        "category>'.\n"
-        "- Each REMAINING string is ONE section beginning with a '## ' header, in this order: '## Role' (assign one "
-        "or MORE expert roles to the model), '## Context' (region, category, datasets), '## Objective', "
-        "'## Instructions' (numbered, detailed, mechanism-first), '## Constraints' (only provided fields, wrap "
-        "VECTOR fields in vec_*, keyword args, diversify, examples are illustrative).\n"
-        f"Region: {region}. Category: {category or 'mixed'}. Datasets: {', '.join(dataset_names or []) or 'unspecified'}.\n"
-        f"=== RESEARCH NOTES ===\n{raw}\n")
+        "- FIRST string: 'NAME||| <a concise, descriptive 4-8 word name, human readable, NOT just the category>'.\n"
+        "- Then ONE string per section, each starting with a '## ' header, in this order: '## Role' (assign one or "
+        "MORE expert roles), '## Context' (region, category, datasets), '## Objective', '## Constraints' (use only "
+        "provided datafields, wrap VECTOR fields in a vec_* op, pass named params as keywords, every expression a "
+        "DIFFERENT mechanism, examples are illustrative). Do NOT include an Instructions section — it is added "
+        "separately.\n"
+        f"Region: {region}. Category: {category or 'mixed'}. Datasets: {ds_line}.\n"
+        f"For reference only (do not copy): the notes have {raw.count(chr(10)) + 1} lines of ideas.\n")
     try:
         res = L.MultiLLM(chain).generate_list(meta, n=6)
         items = [str(x).strip() for x in res.expressions if str(x).strip()]
-        name, sections = "", []
+        name, role, context, objective, constraints = "", "", "", "", ""
         for it in items:
             up = it.upper()
             if up.startswith("NAME|||") or up.startswith("NAME:") or up.startswith("NAME "):
                 name = _re.split(r"\|\|\||:", it, maxsplit=1)[-1].strip().strip('"')[:80]
-            elif it.startswith("##"):
-                sections.append(it)
-        body = "\n\n".join(sections)
-        if not body or "##" not in body:
+            elif up.startswith("## ROLE"):
+                role = it
+            elif up.startswith("## CONTEXT"):
+                context = it
+            elif up.startswith("## OBJECTIVE"):
+                objective = it
+            elif up.startswith("## CONSTRAINT"):
+                constraints = it
+        if not (role or context or objective):
             return _fallback_compose(raw, category, region, dataset_names, source)
+        role = role or "## Role\nYou are a senior quantitative researcher and WorldQuant BRAIN alpha engineer."
+        context = context or f"## Context\nRegion {region}. Category: {category or 'mixed'}. Datasets: {ds_line}."
+        objective = objective or "## Objective\nGenerate high-quality, diverse alphas that add low-correlation value."
+        constraints = constraints or (
+            "## Constraints\nUse ONLY the provided datafields; wrap VECTOR fields in a vec_* operator; pass named "
+            "parameters as keywords; every expression must express a DIFFERENT mechanism.")
+        body = "\n\n".join([role, context, objective, instructions, constraints])
         if not name:
             name = _fallback_name(category, region, source)
         return {"name": name, "body": body, "provider": res.provider}

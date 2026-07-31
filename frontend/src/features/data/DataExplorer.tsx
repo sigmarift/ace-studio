@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { api } from "../../lib/api";
 import { useResearch, type Dataset, type Field } from "../../lib/store";
 import { NumberInput } from "../../lib/NumberInput";
@@ -7,6 +7,10 @@ import "./data.css";
 
 // Delay 0 is a real, valid delay but 0 is falsy — parse without the `|| default` trap.
 const intOr = (v: any, d: number) => { const n = parseInt(v, 10); return Number.isFinite(n) ? n : d; };
+
+// The category tag: prefer the fetched category, else derive it from the dataset id prefix
+// (ids encode it — analyst4, fundamental6, socialmedia12, pv3, …), so a tag always shows.
+const catOf = (d: Dataset) => d.category_id || d.category_name || (String(d.id).match(/^[a-zA-Z]+/)?.[0] || "");
 
 export function DataExplorer() {
   const R = useResearch();
@@ -41,6 +45,18 @@ export function DataExplorer() {
     if (us.length && !us.includes(universe)) universe = us[0];
     R.setCtx({ instrument: inst, region, delay, universe });
   }
+
+  // Once options load, snap any stale/invalid delay+universe (e.g. a persisted JPN + TOP3000) to a
+  // real one for the region, so the fetch request itself sends the correct universe.
+  useEffect(() => {
+    if (!R.options.length) return;
+    const ds = R.delays(R.ctx.instrument, R.ctx.region);
+    const delay = (ds.length && !ds.includes(R.ctx.delay)) ? ds[0] : R.ctx.delay;
+    const us = R.universes(R.ctx.instrument, R.ctx.region, delay);
+    const universe = (us.length && !us.includes(R.ctx.universe)) ? us[0] : R.ctx.universe;
+    if (delay !== R.ctx.delay || universe !== R.ctx.universe) R.setCtx({ delay, universe });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [R.options.length, R.ctx.instrument, R.ctx.region]);
 
   async function fetchDatasets() {
     setBusyDs(true);
@@ -175,7 +191,7 @@ export function DataExplorer() {
                 <tbody>{shownDatasets.map((d) => (
                   <tr key={d.id}>
                     <td><input type="checkbox" checked={R.selDatasets.includes(d.id)} onChange={() => toggleDs(d.id)} /></td>
-                    <td><code>{d.id}</code>{(d.category_id || d.category_name) ? <span className="cat-tag" title="category">{d.category_id || d.category_name}</span> : null}
+                    <td><code>{d.id}</code>{catOf(d) ? <span className="cat-tag" title="category">{catOf(d)}</span> : null}
                       <div className="mut sub">{(d.name || d.description || "").slice(0, 46)}</div></td>
                     <td>{d.valueScore ?? "—"}</td><td>{d.alphaCount ?? "—"}</td>
                   </tr>))}</tbody></table>}

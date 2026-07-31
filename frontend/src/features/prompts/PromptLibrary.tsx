@@ -10,8 +10,8 @@ function sections(body: string): { title: string; content: string }[] {
   if (!body) return [];
   const parts = body.split(/\n(?=##\s)/);
   const out = parts.map((p) => {
-    const m = p.match(/^##\s*(.+?)\r?\n([\s\S]*)$/);
-    return m ? { title: m[1].trim(), content: m[2].trim() } : { title: "", content: p.trim() };
+    const m = p.match(/^##\s*(.+?)(?:\r?\n([\s\S]*))?$/);   // content is optional
+    return m ? { title: m[1].trim(), content: (m[2] || "").trim() } : { title: "", content: p.trim() };
   }).filter((s) => s.title || s.content);
   return out;
 }
