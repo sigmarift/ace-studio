@@ -15,6 +15,7 @@ one LLM call and avoids relying on nested-object parsing.
 from __future__ import annotations
 
 import json
+import time
 
 from app.brain import engine  # noqa: F401  — loads the vendored engine
 
@@ -352,6 +353,41 @@ def save_prompt(*, name, scope, category, region, body, dataset_names, research_
         db.add(row)
         db.commit()
         return {"id": row.id, "name": row.name, "duplicate": False}
+
+
+def export_all() -> dict:
+    """Everything portable: saved prompts (generate + template scope) and research sessions."""
+    from app.db.base import SessionLocal
+    from app.db import models as M
+    from sqlalchemy import select
+    with SessionLocal() as db:
+        prompts = [{"name": p.name, "scope": p.scope, "category": p.category, "region": p.region,
+                    "body": p.body, "datasets": json.loads(p.datasets_json or "[]")}
+                   for p in db.scalars(select(M.Prompt)).all()]
+        sessions = [{"category": s.category, "region": s.region, "delay": s.delay, "goal": s.goal,
+                     "dataset_names": json.loads(s.datasets_json or "[]"), "provider": s.provider,
+                     "paper_name": s.paper_name, "hypotheses": json.loads(s.hypotheses_json or "[]"),
+                     "expressions": json.loads(s.expressions_json or "[]")}
+                    for s in db.scalars(select(M.ResearchSession)).all()]
+    return {"format": "ace-studio/v2", "exported_at": time.time(), "prompts": prompts, "research_sessions": sessions}
+
+
+def import_all(payload: dict) -> dict:
+    """Merge an exported bundle back in, de-duplicating prompts by body."""
+    added_p = 0
+    for p in payload.get("prompts", []):
+        r = save_prompt(name=p.get("name", ""), scope=p.get("scope", "generate"),
+                        category=p.get("category", ""), region=p.get("region", ""),
+                        body=p.get("body", ""), dataset_names=p.get("datasets", []))
+        if not r.get("duplicate"):
+            added_p += 1
+    added_s = 0
+    for s in payload.get("research_sessions", []):
+        try:
+            save_session(s); added_s += 1
+        except Exception:
+            pass
+    return {"prompts_added": added_p, "sessions_added": added_s}
 
 
 def extract_pdf_text(data: bytes, pages: str = "") -> str:

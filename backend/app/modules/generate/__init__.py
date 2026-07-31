@@ -152,3 +152,22 @@ def prompts(scope: str = ""):
 def delete_prompt(pid: int):
     service.delete_prompt(pid)
     return {"ok": True}
+
+
+@router.get("/export")
+def export_all():
+    """Portable bundle of saved prompts + research sessions (for backup / sharing setups)."""
+    from app.research import service as rs
+    return rs.export_all()
+
+
+class ImportReq(BaseModel):
+    format: str = ""
+    prompts: list[dict] = []
+    research_sessions: list[dict] = []
+
+
+@router.post("/import")
+def import_all(req: ImportReq):
+    from app.research import service as rs
+    return rs.import_all(req.model_dump())

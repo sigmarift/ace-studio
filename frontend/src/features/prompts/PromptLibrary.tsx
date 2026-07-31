@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { api } from "../../lib/api";
 import { useToast } from "../../lib/toast";
@@ -14,6 +14,25 @@ export function PromptLibrary() {
   const [prompts, setPrompts] = useState<Prompt[]>([]);
   const [sel, setSel] = useState<Prompt | null>(null);
   const [q, setQ] = useState("");
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  async function exportAll() {
+    const d = await api.get<any>("/generate/export");
+    if (d.error) return toastErr(d.error);
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([JSON.stringify(d, null, 2)], { type: "application/json" }));
+    a.download = `ace_studio_export_${new Date().toISOString().slice(0, 10)}.json`;
+    document.body.appendChild(a); a.click(); a.remove();
+    toast(`Exported ${d.prompts?.length || 0} prompt(s) + ${d.research_sessions?.length || 0} session(s).`, "ok");
+  }
+  async function importFile(f: File) {
+    let payload: any;
+    try { payload = JSON.parse(await f.text()); } catch { return toast("That isn't a valid export file.", "warn"); }
+    const r = await api.post<any>("/generate/import", payload);
+    if (r.error) return toastErr(r.error);
+    toast(`Imported ${r.prompts_added} new prompt(s), ${r.sessions_added} session(s).`, "ok");
+    load();
+  }
 
   const load = () => api.get<{ prompts: Prompt[] }>("/generate/prompts").then((d) => {
     setPrompts(d.prompts || []);
@@ -35,7 +54,11 @@ export function PromptLibrary() {
     <div className="dx-split" style={{ flex: 1, minHeight: 0 }}>
       <div className="panel" style={{ padding: 14, maxWidth: 340 }}>
         <div className="dx-head"><b>Prompts</b><span className="mut">{prompts.length}</span>
-          <button className="btn ghost sm" style={{ marginLeft: "auto" }} onClick={load}>Refresh</button></div>
+          <button className="btn ghost sm" style={{ marginLeft: "auto" }} onClick={load}>Refresh</button>
+          <button className="btn ghost sm" onClick={exportAll} title="Download all prompts + research sessions">Export</button>
+          <button className="btn ghost sm" onClick={() => fileRef.current?.click()} title="Import a bundle">Import</button>
+          <input ref={fileRef} type="file" accept="application/json" style={{ display: "none" }}
+            onChange={(e) => { const f = e.target.files?.[0]; if (f) importFile(f); e.currentTarget.value = ""; }} /></div>
         <input placeholder="filter by name / category" value={q} onChange={(e) => setQ(e.target.value)} style={{ marginBottom: 8 }} />
         <div className="panel-scroll">
           {!view.length ? <div className="empty">No saved prompts yet. Run research or explore strategies, then “Push”.</div> :
