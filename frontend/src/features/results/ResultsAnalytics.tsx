@@ -5,9 +5,12 @@ import { useToast } from "../../lib/toast";
 
 const num = (v: any) => (v == null ? "—" : (+v).toFixed(3));
 const pct = (v: any) => (v == null ? "—" : (v * 100).toFixed(2) + "%");
+// BRAIN reports margin as a fraction (0.0012 = 12 bps). Margin is conventionally read in bps.
+const bpsNum = (v: any) => (v == null ? null : v * 10000);
+const bps = (v: any) => (v == null ? "—" : (v * 10000).toFixed(1) + " bps");
 // A near-miss worth retrying: didn't pass, but |Sharpe| > 1 and |fitness| > 0.7.
 const nearMiss = (r: any) => !r.passed && Math.abs(r.sharpe || 0) > 1 && Math.abs(r.fitness || 0) > 0.7;
-const MARGIN_MIN = 0.05;   // "thin margin" flag threshold (5%)
+const MARGIN_MIN_BPS = 5;   // "thin margin" flag: alphas earning under ~5 bps per dollar traded
 
 interface Row {
   alpha_id: string; expr: string; region: string; delay: number; universe: string;
@@ -37,8 +40,9 @@ function evalFlags(r: Row): string[] {
   const f: string[] = [];
   if (r.drawdown != null && r.returns != null && Math.abs(r.drawdown) > Math.abs(r.returns))
     f.push("drawdown > returns");
-  if (r.margin != null && Math.abs(r.margin) < MARGIN_MIN)
-    f.push("margin < 5%");
+  const mbps = bpsNum(r.margin);
+  if (mbps != null && Math.abs(mbps) < MARGIN_MIN_BPS)
+    f.push("thin margin");
   return f;
 }
 interface Insight { operator: string; count: number; avg_fitness: number; }
@@ -205,7 +209,7 @@ export function ResultsAnalytics() {
                     <td style={{ color: (r.turnover != null && r.turnover > 0.7) ? "var(--bad)" : undefined }}>{r.turnover == null ? "—" : (r.turnover * 100).toFixed(0) + "%"}</td>
                     <td style={{ fontSize: 10.5, whiteSpace: "nowrap" }}>
                       {needsNeg(r) ? <span className="badge" style={{ color: "var(--warn)" }} title="Metrics are negative — recommend submitting the negated signal (multiply by -1)">↔ negate</span>
-                        : evalFlags(r).map((f) => <span key={f} className="badge bad" style={{ marginRight: 3 }} title="Eval red-flag">{f === "drawdown > returns" ? "DD>Ret" : "margin<5%"}</span>)}</td>
+                        : evalFlags(r).map((f) => <span key={f} className="badge bad" style={{ marginRight: 3 }} title="Eval red-flag">{f === "drawdown > returns" ? "DD>Ret" : "margin<5bps"}</span>)}</td>
                     <td className="mut" style={{ fontSize: 11 }}>{(r.reasons || []).slice(0, 2).join(", ")}</td>
                     <td style={{ whiteSpace: "nowrap" }}>
                       {r.alpha_id ? <button className="btn ghost sm" title="Equity curve & yearly stats" onClick={() => openChart(r)}>📈</button> : null}
@@ -239,7 +243,7 @@ export function ResultsAnalytics() {
                         Cumulative PnL · {pnl.points.length} days · max drawdown {pnl.max_drawdown.toLocaleString()}
                       </div>
                       <div className="dx-head" style={{ marginTop: 12 }}><b>Eval</b>
-                        <span className="mut">ret {pct(sel.returns)} · margin {pct(sel.margin)} · maxDD {pct(sel.drawdown)}</span></div>
+                        <span className="mut">ret {pct(sel.returns)} · margin {bps(sel.margin)} · maxDD {pct(sel.drawdown)}</span></div>
                       {needsNeg(sel)
                         ? <div style={{ fontSize: 12, color: "var(--warn)" }}>↔ <b>Recommend negating</b> — metrics are negative (Sharpe {num(sel.sharpe)}). Submit the inverted signal (multiply by -1); drawdown/returns/margin flags don't apply until it's negated.</div>
                         : evalFlags(sel).length

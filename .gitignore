@@ -35,3 +35,8 @@ __pycache__/
 .ipynb_checkpoints/
 .venv/
 venv/
+
+# Compiled/signed release artifacts from package.py (built on demand, never committed).
+# The Ed25519 signing key lives in ~/.ace_studio_keys (outside the repo) and is never here.
+/release/
+/ACE-Studio-*.zip
