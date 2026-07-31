@@ -187,12 +187,12 @@ export function DataExplorer() {
             </div> : null}
           <div className="panel-scroll">
             {!R.datasets.length ? <div className="empty">Pick a context and fetch datasets.</div> :
-              <table><thead><tr><th></th><th>dataset</th><th>value</th><th>alphas</th></tr></thead>
+              <table><thead><tr><th></th><th>dataset</th><th>category</th><th>value</th><th>alphas</th></tr></thead>
                 <tbody>{shownDatasets.map((d) => (
                   <tr key={d.id}>
                     <td><input type="checkbox" checked={R.selDatasets.includes(d.id)} onChange={() => toggleDs(d.id)} /></td>
-                    <td><code>{d.id}</code>{catOf(d) ? <span className="cat-tag" title="category">{catOf(d)}</span> : null}
-                      <div className="mut sub">{(d.name || d.description || "").slice(0, 46)}</div></td>
+                    <td><code>{d.id}</code><div className="mut sub">{(d.name || d.description || "").slice(0, 46)}</div></td>
+                    <td>{catOf(d) ? <span className="cat-tag" title="category">{catOf(d)}</span> : <span className="mut">—</span>}</td>
                     <td>{d.valueScore ?? "—"}</td><td>{d.alphaCount ?? "—"}</td>
                   </tr>))}</tbody></table>}
           </div>

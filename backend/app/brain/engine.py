@@ -189,21 +189,22 @@ def get_datasets(region="USA", universe="TOP3000", delay=1, instrument_type="EQU
         raise
     if df is None or df.empty:
         return []
-    # Ensure category_id/category_name exist regardless of how BRAIN shaped the field. The generic
-    # dict-expander only makes category_id when the FIRST row's category is a dict; a null first row
-    # drops the whole column. Rebuild it explicitly from whatever category-ish column is present.
+    # Ensure category_id/category_name are populated regardless of how BRAIN shaped the field. The
+    # generic dict-expander only makes category_id when the FIRST row's category is a dict (a null
+    # first row drops the whole column, and it can leave NaN on other rows), so when the raw
+    # `category` object column is present we ALWAYS re-derive from it.
     def _cat(c, key):
         if isinstance(c, dict):
             return str(c.get(key) or "")
-        return str(c or "") if key == "id" else ""
-    if "category_id" not in df.columns:
-        src = next((c for c in ("category", "categoryId", "category.id") if c in df.columns), None)
-        if src:
-            df["category_id"] = df[src].apply(lambda c: _cat(c, "id"))
-    if "category_name" not in df.columns:
-        src = next((c for c in ("category", "categoryName", "category.name") if c in df.columns), None)
-        if src:
-            df["category_name"] = df[src].apply(lambda c: _cat(c, "name"))
+        return str(c) if (key == "id" and c is not None and str(c) != "nan") else ""
+    if "category" in df.columns:
+        df["category_id"] = df["category"].apply(lambda c: _cat(c, "id"))
+        df["category_name"] = df["category"].apply(lambda c: _cat(c, "name"))
+    else:
+        if "category_id" not in df.columns:
+            src = next((c for c in ("categoryId", "category.id", "categoryName", "category.name") if c in df.columns), None)
+            if src:
+                df["category_id"] = df[src].astype(str)
     if "coverage" in df.columns and coverage_min > 0:
         df = df[pd.to_numeric(df["coverage"], errors="coerce").fillna(0) >= coverage_min]
     if "valueScore" in df.columns and value_min > 0:
