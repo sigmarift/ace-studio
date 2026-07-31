@@ -30,6 +30,9 @@ export function DataExplorer() {
 
   // dataset panel state
   const [dsFilter, setDsFilter] = useState("");
+  const [dsCat, setDsCat] = useState("");        // category filter ("" = all)
+  const [covMin, setCovMin] = useState(0);       // min coverage
+  const [valMin, setValMin] = useState(0);       // min valueScore
   // field panel state
   const [fQuery, setFQuery] = useState("");
   const [fType, setFType] = useState<"ALL" | "VECTOR" | "MATRIX">("ALL");
@@ -100,11 +103,16 @@ export function DataExplorer() {
     toast(`Fetched ${d.count} fields (${d.vector}V / ${d.matrix}M).`);
   }
 
-  // ── dataset list ──────────────────────────────────────────────────────────────────
+  // ── dataset list (text filter + category + coverage/value floors) ───────────────────
+  const dsCategories = useMemo(() => [...new Set(R.datasets.map((d) => catOf(d)).filter(Boolean))].sort(), [R.datasets]);
   const shownDatasets = R.datasets.filter((x) => {
     const q = dsFilter.toLowerCase();
-    return !q || String(x.id).toLowerCase().includes(q) || String(x.name || "").toLowerCase().includes(q)
-      || String(x.category_id || "").toLowerCase().includes(q);
+    const textOk = !q || String(x.id).toLowerCase().includes(q) || String(x.name || "").toLowerCase().includes(q)
+      || String(catOf(x)).toLowerCase().includes(q);
+    const catOk = !dsCat || catOf(x) === dsCat;
+    const covOk = !covMin || (Number(x.coverage) || 0) >= covMin;
+    const valOk = !valMin || (Number(x.valueScore) || 0) >= valMin;
+    return textOk && catOk && covOk && valOk;
   });
   const toggleDs = (id: string) => {
     const s = new Set(R.selDatasets);
@@ -212,13 +220,24 @@ export function DataExplorer() {
               {busyF ? <span className="spin" /> : null} Fetch fields →
             </button>
           </div>
-          {R.datasets.length ?
+          {R.datasets.length ? <>
+            <div className="dx-filters wrap">
+              <select value={dsCat} onChange={(e) => setDsCat(e.target.value)} style={{ maxWidth: 150 }} title="Filter by category">
+                <option value="">all categories ({dsCategories.length})</option>
+                {dsCategories.map((c) => <option key={c} value={c}>{c}</option>)}
+              </select>
+              <label className="fld" style={{ width: 96 }}><span>Coverage ≥</span>
+                <NumberInput min={0} fallback={0} step="0.05" value={covMin} onChange={setCovMin} /></label>
+              <label className="fld" style={{ width: 96 }}><span>Value ≥</span>
+                <NumberInput min={0} fallback={0} step="0.5" value={valMin} onChange={setValMin} /></label>
+              <span className="mut" style={{ fontSize: 11, alignSelf: "center" }}>{shownDatasets.length} shown</span>
+            </div>
             <div className="dx-filters">
               <button className="btn ghost sm" onClick={selectAllDs}>Select all shown</button>
               <button className="btn ghost sm" onClick={() => R.setSelDatasets([])}>Clear</button>
               <button className="btn ghost sm" onClick={randomDs}>Random</button>
               <NumberInput min={1} fallback={20} value={dsN} onChange={setDsN} style={{ width: 64 }} />
-            </div> : null}
+            </div></> : null}
           <div className="panel-scroll">
             {!R.datasets.length ? <div className="empty">Pick a context and fetch datasets.</div> :
               <table><thead><tr><th></th><th>dataset</th><th>category</th><th>value</th><th>alphas</th></tr></thead>
