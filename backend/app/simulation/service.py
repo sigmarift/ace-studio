@@ -245,6 +245,39 @@ def run_simulation(*, expressions, region, delay, universes, neutralizations, de
             "results": rows}
 
 
+def run_cross_region_sweep(*, expressions, regions, delay, instrument, neutralizations, decay,
+                           truncation, concurrency, limit_of_multi, tag, winner_tag,
+                           progress, should_cancel) -> dict:
+    """Run the same expressions across several regions to diversify fast. Each region uses a VALID
+    universe/delay for it and that delay's gate thresholds. Regions where the fields don't exist
+    fail softly and are reported."""
+    out = []
+    total = len(regions)
+    for i, region in enumerate(regions):
+        if should_cancel():
+            break
+        progress(total=total, done=i, message=f"sweeping {region} ({i + 1}/{total})…")
+        _, d, universe = engine.valid_combo(instrument, region, delay, "TOP3000")
+        t = gate_thresholds(d)
+        try:
+            res = run_simulation(
+                expressions=expressions, region=region, delay=d, universes=[universe],
+                neutralizations=neutralizations or ["INDUSTRY"], decay=decay, truncation=truncation,
+                test_period="P0Y", pasteurization="ON", unit_handling="VERIFY", nan_handling="OFF",
+                max_trade="OFF", visualization=False, concurrency=concurrency, limit_of_multi=limit_of_multi,
+                max_turnover=0.70, min_sharpe=t["sharpe"], min_fitness=t["fitness"], max_corr=0.70,
+                tag=tag, winner_tag=winner_tag, winner_color="GREEN", tag_winners_above=1.0,
+                check_submission=False, get_pnl=False, get_stats=False,
+                progress=lambda **k: None, should_cancel=should_cancel)
+            out.append({"region": region, "delay": d, "universe": universe,
+                        "passed": res.get("passed", 0), "simulated": res.get("simulated", 0),
+                        "results": (res.get("results") or [])[:15]})
+        except Exception as e:  # noqa: BLE001
+            out.append({"region": region, "error": str(e).splitlines()[0][:140]})
+    progress(total=total, done=total, message="sweep complete")
+    return {"regions": out}
+
+
 # ── stored results + success rate ────────────────────────────────────────────────────
 
 def list_results(limit: int = 200) -> dict:

@@ -131,6 +131,31 @@ export function Simulation() {
 
   async function stop() { if (jobRef.current) await api.post(`/simulate/jobs/${jobRef.current}/cancel`); }
 
+  // ── cross-region sweep ──────────────────────────────────────────────────────────────
+  const allRegions = R.regions(R.ctx.instrument);
+  const [sweepRegions, setSweepRegions] = usePersistentState<string[]>("sim:sweepregions", []);
+  const [sweepBusy, setSweepBusy] = useState(false);
+  const [sweepProg, setSweepProg] = useState("");
+  const [sweepRes, setSweepRes] = usePersistentState<any[] | null>("sim:sweepres", null);
+
+  async function runSweep() {
+    if (!exprs.length) return toast("Add expressions to sweep.", "warn");
+    if (!sweepRegions.length) return toast("Pick target regions to sweep.", "warn");
+    setSweepBusy(true); setSweepRes(null); setSweepProg("starting…");
+    const start = await api.post<any>("/simulate/sweep", {
+      expressions: exprs, regions: sweepRegions, delay: R.ctx.delay, instrument: R.ctx.instrument,
+      neutralizations: neuts, decay, truncation: trunc, concurrency: conc, limit_of_multi: multi, tag, winner_tag: winnerTag,
+    });
+    if (start.error || !start.job_id) { setSweepBusy(false); return toastErr(start.error || "Could not start."); }
+    let s: any = {};
+    for (; ;) { s = await api.get(`/simulate/jobs/${start.job_id}`); if (s.message) setSweepProg(`${s.message}${s.total ? ` · ${s.done}/${s.total}` : ""}`); if (s.status !== "running") break; await new Promise((r) => setTimeout(r, 1600)); }
+    setSweepBusy(false); setSweepProg("");
+    if (s.status !== "done") return toastErr(s.error || s.status);
+    setSweepRes(s.result?.regions || []);
+    const passed = (s.result?.regions || []).reduce((a: number, r: any) => a + (r.passed || 0), 0);
+    toast(`Swept ${sweepRegions.length} region(s) · ${passed} passed the gate.`, passed ? "ok" : "warn");
+  }
+
   const Pill = ({ on, label, onClick, title }: { on: boolean; label: string; onClick: () => void; title?: string }) =>
     <span className={"pill" + (on ? " on" : "")} onClick={onClick} title={title}>{label}</span>;
 
@@ -215,6 +240,22 @@ export function Simulation() {
                     <td className="mut" style={{ fontSize: 11 }}>{r.universe}<br />{r.neutralization}</td>
                     <td className="mut" style={{ fontSize: 11 }}>{(r.reasons || []).join(", ")}</td>
                   </tr>))}</tbody></table>}
+
+          <div className="section" style={{ fontSize: 11, color: "var(--mut)", textTransform: "uppercase", letterSpacing: ".5px", marginTop: 14 }}>Cross-Region Sweep</div>
+          <div className="mut" style={{ fontSize: 12, marginBottom: 6 }}>Run the same {exprs.length} expression(s) across other regions (each uses a valid universe + that delay's gate) to diversify fast.</div>
+          <div className="dx-filters wrap">
+            {allRegions.filter((rg) => rg !== R.ctx.region).map((rg) =>
+              <span key={rg} className={"pill" + (sweepRegions.includes(rg) ? " on" : "")} onClick={() => setSweepRegions((x) => x.includes(rg) ? x.filter((y) => y !== rg) : [...x, rg])}>{rg}</span>)}
+          </div>
+          <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
+            <button className="btn ghost sm" onClick={runSweep} disabled={sweepBusy || busy}>{sweepBusy ? <><span className="spin" /> Sweeping…</> : "▶ Run Cross-Region Sweep"}</button>
+          </div>
+          {sweepProg ? <div className="mut" style={{ fontSize: 12, marginTop: 6 }}><span className="spin" /> {sweepProg}</div> : null}
+          {sweepRes ? <table style={{ marginTop: 8 }}><thead><tr><th>Region</th><th>Universe</th><th>Passed</th><th>Simulated</th></tr></thead>
+            <tbody>{sweepRes.map((rg: any, i: number) => (
+              <tr key={i}><td><b>{rg.region}</b></td><td className="mut">{rg.universe || "—"}</td>
+                <td style={{ color: rg.passed ? "var(--ok)" : undefined }}>{rg.error ? "—" : rg.passed}</td>
+                <td className="mut">{rg.error ? <span style={{ color: "var(--bad)", fontSize: 11 }}>{rg.error}</span> : rg.simulated}</td></tr>))}</tbody></table> : null}
         </div>
       </div>
     </div>

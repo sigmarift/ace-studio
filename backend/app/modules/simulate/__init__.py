@@ -78,6 +78,39 @@ def run(req: SimReq):
     return {"job_id": jobs.submit("simulate", task)}
 
 
+class SweepReq(BaseModel):
+    expressions: list[str]
+    regions: list[str]
+    delay: int = 1
+    instrument: str = "EQUITY"
+    neutralizations: list[str] = ["INDUSTRY"]
+    decay: int = 4
+    truncation: float = 0.08
+    concurrency: int = 3
+    limit_of_multi: int = 10
+    tag: str = ""
+    winner_tag: str = ""
+
+
+@router.post("/sweep")
+def sweep(req: SweepReq):
+    """Cross-region auto-sweep: run the same expressions across several regions (per-region valid
+    universe + gate)."""
+    if not req.expressions:
+        raise HTTPException(400, "No expressions to sweep.")
+    if not req.regions:
+        raise HTTPException(400, "Pick at least one region.")
+
+    def task(progress, should_cancel):
+        return service.run_cross_region_sweep(
+            expressions=req.expressions, regions=req.regions, delay=req.delay, instrument=req.instrument,
+            neutralizations=req.neutralizations, decay=req.decay, truncation=req.truncation,
+            concurrency=req.concurrency, limit_of_multi=req.limit_of_multi, tag=req.tag,
+            winner_tag=req.winner_tag, progress=progress, should_cancel=should_cancel)
+
+    return {"job_id": jobs.submit("cross-region-sweep", task)}
+
+
 @router.get("/jobs/{jid}")
 def job(jid: str):
     j = jobs.get(jid)
