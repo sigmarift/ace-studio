@@ -93,17 +93,10 @@ export function AmbientPlayer() {
           {err ? <div className="amb-err">{err}</div> : null}
           <div className="amb-controls">
             <button className="btn ghost sm" onClick={toggle}>{playing ? "⏸ Pause" : "▶ Play"}</button>
-            <button className="btn ghost sm" onClick={next} disabled={!stations.length}>⏭ Next</button>
+            <button className="btn ghost sm" onClick={next} disabled={!stations.length} title="Skip to another track">⏭ Next</button>
             <span className="amb-vol">🔊<input type="range" min={0} max={1} step={0.05} value={vol} onChange={(e) => setVol(+e.target.value)} /></span>
           </div>
-          {stations.length ? (
-            <div className="amb-list">
-              {stations.map((s, i) => (
-                <div key={i} className={"amb-item" + (i === idx && playing ? " on" : "")} onClick={() => play(stations, i)} title={`${s.name}${s.artist ? " — " + s.artist : ""}`}>
-                  {i === idx && playing ? "▸ " : ""}{s.name}{s.artist ? <span className="amb-item-artist"> · {s.artist}</span> : null}
-                </div>))}
-            </div>) : null}
-          <div className="amb-hint">Royalty-free music via Jamendo</div>
+          <div className="amb-hint">Pick a genre to change · Next to skip · royalty-free via Jamendo</div>
         </div>
       ) : null}
     </div>

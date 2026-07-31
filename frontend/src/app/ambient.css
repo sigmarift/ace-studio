@@ -43,27 +43,9 @@
 }
 .amb-now-txt b { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .amb-artist { font-size: 11px; color: var(--mut); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.amb-item-artist { color: var(--mut); }
 .amb-controls { display: flex; align-items: center; gap: 6px; }
 .amb-vol { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; font-size: 12px; }
 .amb-vol input[type="range"] { width: 76px; accent-color: var(--acc); cursor: pointer; }
-
-.amb-list {
-  max-height: 168px; overflow-y: auto; display: flex; flex-direction: column; gap: 1px;
-  border-top: 1px solid var(--line); padding-top: 6px;
-}
-.amb-item {
-  padding: 6px 8px; border-radius: 6px; cursor: pointer; font-size: 13px; font-weight: 500;
-  color: var(--fg); line-height: 1.35;
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-}
-.amb-item:hover { background: var(--surface-2); }
-/* Playing row: keep the readable --fg text (never orange-on-orange); show the accent as a left
-   bar + bold + subtle wash so it stays high-contrast in both light and dark themes. */
-.amb-item.on {
-  color: var(--fg); font-weight: 700; background: var(--acc-weak);
-  border-left: 3px solid var(--acc); padding-left: 5px;
-}
 
 .amb-err { font-size: 11px; color: var(--bad); background: var(--bad-weak); border-radius: 6px; padding: 5px 8px; }
 .amb-hint { font-size: 10px; color: var(--mut); text-align: center; }
