@@ -270,7 +270,8 @@ def nice_name(raw, category, region, source="research") -> str:
             "expressions from the notes below.\n"
             f"Region {region}. Category: {category or 'mixed'}.\n=== NOTES ===\n{(raw or '')[:1500]}\n")
     try:
-        res = L.MultiLLM(chain).generate_list(meta, n=1)
+        from app.core import llm_cache
+        res = llm_cache.cached_generate_list(chain, meta, n=1)
         items = [str(x).strip().strip('"') for x in res.expressions if str(x).strip()]
         return items[0][:80] if items else _fallback_name(category, region, source)
     except Exception:

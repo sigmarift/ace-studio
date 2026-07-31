@@ -150,7 +150,8 @@ def judge_relationships(base_id: str, region: str, delay: int, candidates: list,
         f"Return ONLY a JSON array of {len(candidates)} strings, each: index ||| yes|no ||| short reason\n")
     if progress:
         progress(message=f"verifying {len(candidates)} relationships with AI…")
-    res = L.MultiLLM(chain).generate_list(meta, n=len(candidates))
+    from app.core import llm_cache
+    res = llm_cache.cached_generate_list(chain, meta, n=len(candidates))
     verdicts = {}
     for s in res.expressions:
         parts = [p.strip() for p in str(s).split("|||")]
@@ -213,7 +214,8 @@ def analyze_cross_region(min_regions: int = 2, progress=None) -> dict:
         f"\nReturn ONLY a JSON array of {len(take)} strings, each: index {DELIM} high|medium|low {DELIM} one-line reason\n")
     if progress:
         progress(message=f"rating {len(take)} cross-region concepts…")
-    res = L.MultiLLM(chain).generate_list(meta, n=len(take))
+    from app.core import llm_cache
+    res = llm_cache.cached_generate_list(chain, meta, n=len(take))
     ranked = {}
     for s in res.expressions:
         parts = [p.strip() for p in str(s).split(DELIM)]
