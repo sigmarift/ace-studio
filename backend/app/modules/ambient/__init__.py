@@ -1,11 +1,15 @@
 """Ambient module — free background music to make research fun.
 
-Stations come from the free, NO-KEY radio-browser.info directory (by tag: ambient / lofi /
-classical / jazz / nature) so there's genuine variety, with a curated fallback of always-on
-streams (SomaFM) so the player still works if the directory is unreachable. The browser plays
-the returned stream URL directly in an <audio> element — nothing is proxied or stored.
+Primary source: the Jamendo API (free, royalty-free tracks) — a real playlist of songs with
+titles, artists and cover art. Only the PUBLIC client_id is used (safe to ship; it's meant for
+client apps and is rate-limited). The Jamendo secret is NOT used or stored — track reads don't
+need it, and embedding a secret in shared builds would leak it. Set ACE_JAMENDO_CLIENT_ID to
+override the id. Falls back to always-on SomaFM streams if Jamendo is unreachable, so the player
+is never empty. The browser plays the returned URL directly in an <audio> element.
 """
 from __future__ import annotations
+
+import os
 
 import requests
 from fastapi import APIRouter
@@ -13,71 +17,58 @@ from fastapi import APIRouter
 PREFIX = "/api/ambient"
 router = APIRouter()
 
-# radio-browser has no single host; these mirrors rotate. We try them in order.
-_SERVERS = [
-    "https://de1.api.radio-browser.info",
-    "https://nl1.api.radio-browser.info",
-    "https://at1.api.radio-browser.info",
-]
+JAMENDO_CLIENT_ID = os.environ.get("ACE_JAMENDO_CLIENT_ID", "b7832282")
 
-# Reliable, genuinely-free streams as a floor so the player is never empty (SomaFM asks only for
-# attribution). Live radio-browser results are added on top for variety.
-_CURATED = {
-    "ambient": [
-        {"name": "SomaFM · Drone Zone", "url": "https://ice1.somafm.com/dronezone-128-mp3"},
-        {"name": "SomaFM · Space Station", "url": "https://ice1.somafm.com/spacestation-128-mp3"},
-        {"name": "SomaFM · Deep Space One", "url": "https://ice1.somafm.com/deepspaceone-128-mp3"},
-    ],
-    "lofi": [
-        {"name": "SomaFM · Groove Salad", "url": "https://ice1.somafm.com/groovesalad-128-mp3"},
-        {"name": "SomaFM · Groove Salad Classic", "url": "https://ice1.somafm.com/gsclassic-128-mp3"},
-    ],
-    "classical": [
-        {"name": "SomaFM · Groove Salad", "url": "https://ice1.somafm.com/groovesalad-128-mp3"},
-    ],
-    "jazz": [
-        {"name": "SomaFM · Sonic Universe", "url": "https://ice1.somafm.com/sonicuniverse-128-mp3"},
-    ],
-    "nature": [
-        {"name": "SomaFM · Drone Zone", "url": "https://ice1.somafm.com/dronezone-128-mp3"},
-    ],
+# Genre -> Jamendo tag (fuzzytags is forgiving on spelling/synonyms).
+_TAGS = {
+    "ambient": "ambient",
+    "lofi": "lofi",
+    "classical": "classical",
+    "jazz": "jazz",
+    "nature": "relaxation",
 }
 
+# Reliable royalty-free streams as a floor so the player always has something (SomaFM asks only
+# for attribution). Used only if Jamendo returns nothing.
+_CURATED = [
+    {"name": "Drone Zone", "artist": "SomaFM", "url": "https://ice1.somafm.com/dronezone-128-mp3", "image": ""},
+    {"name": "Groove Salad", "artist": "SomaFM", "url": "https://ice1.somafm.com/groovesalad-128-mp3", "image": ""},
+    {"name": "Space Station", "artist": "SomaFM", "url": "https://ice1.somafm.com/spacestation-128-mp3", "image": ""},
+]
 
-def _radio_browser(tag: str, limit: int) -> list:
-    for base in _SERVERS:
-        try:
-            r = requests.get(
-                f"{base}/json/stations/bytag/{tag}",
-                params={"limit": limit, "hidebroken": "true", "order": "clickcount", "reverse": "true"},
-                headers={"User-Agent": "ACE-Studio/1.0"}, timeout=6)
-            if r.status_code != 200:
-                continue
-            out = []
-            for s in r.json():
-                url = (s.get("url_resolved") or s.get("url") or "").strip()
-                name = (s.get("name") or "").strip()
-                if url and name:
-                    out.append({"name": name[:60], "url": url,
-                                "codec": s.get("codec", ""), "bitrate": s.get("bitrate", 0)})
-            if out:
-                return out
-        except Exception:
-            continue
-    return []
+
+def _jamendo(tag: str, limit: int) -> list:
+    try:
+        r = requests.get(
+            "https://api.jamendo.com/v3.0/tracks/",
+            params={
+                "client_id": JAMENDO_CLIENT_ID, "format": "json", "limit": limit,
+                "fuzzytags": _TAGS.get(tag, tag), "audioformat": "mp32",
+                "include": "musicinfo", "order": "popularity_total", "boost": "popularity_month",
+            },
+            headers={"User-Agent": "ACE-Studio/1.0"}, timeout=8)
+        if r.status_code != 200:
+            return []
+        out = []
+        for t in r.json().get("results", []):
+            url = (t.get("audio") or "").strip()
+            name = (t.get("name") or "").strip()
+            if url and name:
+                out.append({
+                    "name": name[:60], "artist": (t.get("artist_name") or "").strip()[:40],
+                    "url": url, "image": t.get("image") or t.get("album_image") or "",
+                    "duration": t.get("duration") or 0,
+                })
+        return out
+    except Exception:
+        return []
 
 
 @router.get("/stations")
-def stations(tag: str = "ambient", limit: int = 15):
-    """Stations for a genre tag. Live radio-browser results first (variety), curated always-on
-    streams appended so the list is never empty."""
+def stations(tag: str = "ambient", limit: int = 20):
+    """A playlist of tracks for a genre tag from Jamendo; curated streams as a fallback."""
     tag = (tag or "ambient").lower().strip()
-    live = _radio_browser(tag, limit)
-    floor = _CURATED.get(tag) or _CURATED["ambient"]
-    seen, merged = set(), []
-    for s in live + floor:
-        if s["url"] in seen:
-            continue
-        seen.add(s["url"])
-        merged.append(s)
-    return {"tag": tag, "stations": merged[:limit], "source": "radio-browser" if live else "curated"}
+    tracks = _jamendo(tag, limit)
+    if tracks:
+        return {"tag": tag, "stations": tracks, "source": "jamendo"}
+    return {"tag": tag, "stations": _CURATED, "source": "curated"}

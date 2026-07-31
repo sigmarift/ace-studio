@@ -27,9 +27,15 @@
 }
 .amb-genres { display: flex; flex-wrap: wrap; gap: 4px; }
 .amb-now {
-  font-size: 12px; color: var(--fg); padding: 2px 0; min-height: 16px;
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  display: flex; align-items: center; gap: 8px; padding: 2px 0; min-height: 34px;
 }
+.amb-art { width: 34px; height: 34px; border-radius: 6px; object-fit: cover; flex: 0 0 auto; }
+.amb-now-txt {
+  display: flex; flex-direction: column; min-width: 0; font-size: 12px; color: var(--fg);
+}
+.amb-now-txt b { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.amb-artist { font-size: 11px; color: var(--mut); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.amb-item-artist { color: var(--mut); }
 .amb-controls { display: flex; align-items: center; gap: 6px; }
 .amb-vol { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; font-size: 12px; }
 .amb-vol input[type="range"] { width: 76px; accent-color: var(--acc); cursor: pointer; }

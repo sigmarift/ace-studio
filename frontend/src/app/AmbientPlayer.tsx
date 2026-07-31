@@ -4,7 +4,7 @@ import { usePersistentState } from "../lib/persist";
 import "./ambient.css";
 
 const GENRES = ["ambient", "lofi", "classical", "jazz", "nature"];
-interface Station { name: string; url: string; }
+interface Station { name: string; url: string; artist?: string; image?: string; duration?: number; }
 
 // Header ambient-music player. An animated equalizer button opens a popover where the user picks
 // a genre and station; audio streams from the free radio-browser.info directory (backend proxy).
@@ -69,8 +69,13 @@ export function AmbientPlayer() {
           <div className="amb-genres">
             {GENRES.map((g) => <span key={g} className={"pill" + (genre === g ? " on" : "")} onClick={() => loadGenre(g, true)}>{g}</span>)}
           </div>
-          <div className="amb-now" title={stations[idx]?.name}>
-            {loading ? <><span className="spin" /> finding stations…</> : (playing ? "♪ " : "") + (stations[idx]?.name || "Pick a genre to play")}
+          <div className="amb-now" title={stations[idx] ? `${stations[idx].name}${stations[idx].artist ? " — " + stations[idx].artist : ""}` : ""}>
+            {loading ? <span className="amb-now-txt"><span className="spin" /> finding tracks…</span> : stations[idx] ? <>
+              {stations[idx].image ? <img className="amb-art" src={stations[idx].image} alt="" /> : null}
+              <span className="amb-now-txt">
+                <b>{playing ? "♪ " : ""}{stations[idx].name}</b>
+                {stations[idx].artist ? <span className="amb-artist">{stations[idx].artist}</span> : null}
+              </span></> : <span className="amb-now-txt">Pick a genre to play</span>}
           </div>
           <div className="amb-controls">
             <button className="btn ghost sm" onClick={toggle}>{playing ? "⏸ Pause" : "▶ Play"}</button>
@@ -80,8 +85,8 @@ export function AmbientPlayer() {
           {stations.length ? (
             <div className="amb-list">
               {stations.map((s, i) => (
-                <div key={i} className={"amb-item" + (i === idx && playing ? " on" : "")} onClick={() => play(stations, i)} title={s.name}>
-                  {i === idx && playing ? "▸ " : ""}{s.name}
+                <div key={i} className={"amb-item" + (i === idx && playing ? " on" : "")} onClick={() => play(stations, i)} title={`${s.name}${s.artist ? " — " + s.artist : ""}`}>
+                  {i === idx && playing ? "▸ " : ""}{s.name}{s.artist ? <span className="amb-item-artist"> · {s.artist}</span> : null}
                 </div>))}
             </div>) : null}
           <div className="amb-hint">Free stations via radio-browser.info</div>
