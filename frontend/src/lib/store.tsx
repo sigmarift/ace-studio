@@ -7,7 +7,7 @@ import { api } from "./api";
 export interface Ctx { instrument: string; region: string; delay: number; universe: string; }
 export interface Dataset {
   id: string; name?: string; description?: string; coverage?: number;
-  valueScore?: number; alphaCount?: number; category_id?: string;
+  valueScore?: number; alphaCount?: number; category_id?: string; category_name?: string;
 }
 export interface Field {
   id: string; description?: string; type?: string; alphaCount?: number;
