@@ -1,6 +1,7 @@
 import { useLocation } from "react-router-dom";
 import { useResearch } from "../../lib/store";
 import { useTheme } from "../../lib/useTheme";
+import { AmbientPlayer } from "../AmbientPlayer";
 import type { NavGroup } from "../types";
 
 export function Header({ nav, onSearch }: { nav: NavGroup[]; onSearch: () => void }) {
@@ -15,6 +16,7 @@ export function Header({ nav, onSearch }: { nav: NavGroup[]; onSearch: () => voi
       <div className="spacer" />
       {/* Live research context (edit it on the Data Explorer). */}
       <span className="ctx-chip">{ctx.region} · {ctx.universe} · <b>D{ctx.delay}</b> · {ctx.instrument}</span>
+      <AmbientPlayer />
       <button className="icon-btn" onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
         title={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"} aria-label="Toggle theme">
         {theme === "dark" ?
