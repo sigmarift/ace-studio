@@ -63,6 +63,16 @@ export function SuperAlpha() {
     gateDelay.current = sDelay;
     api.get<any>(`/simulate/gate?delay=${sDelay}`).then((g) => setGate({ sharpe: g.sharpe, fitness: g.fitness }));
   }, [sDelay]);
+  // Keep the chosen universes valid for the local region/delay/instrument (drop invalid ones;
+  // if none remain, snap to a real universe) so a mismatch never breaks fetch/suggest/simulate.
+  useEffect(() => {
+    setUnis((prev) => {
+      const keep = prev.filter((u) => universes.includes(u));
+      return keep.length ? keep : (universes[0] ? [universes[0]] : prev);
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sRegion, sInst, sDelay, R.options.length]);
+
   // Reconnect a running SuperAlpha simulation on return / reload.
   useEffect(() => { if (jobId) { setBusy(true); pollRun(jobId); } /* eslint-disable-next-line */ }, []);
 

@@ -28,6 +28,20 @@ export function DataExplorer() {
   const delays = R.delays(R.ctx.instrument, R.ctx.region);
   const universes = R.universes(R.ctx.instrument, R.ctx.region, R.ctx.delay);
 
+  // Change context but always keep delay/universe VALID for the chosen instrument+region, so a
+  // fetch never sends a mismatched combination (e.g. JPN with TOP3000).
+  function setCtxValid(patch: { instrument?: string; region?: string; delay?: number }) {
+    const inst = patch.instrument ?? R.ctx.instrument;
+    const region = patch.region ?? R.ctx.region;
+    const ds = R.delays(inst, region);
+    let delay = patch.delay ?? R.ctx.delay;
+    if (ds.length && !ds.includes(delay)) delay = ds[0];
+    const us = R.universes(inst, region, delay);
+    let universe = R.ctx.universe;
+    if (us.length && !us.includes(universe)) universe = us[0];
+    R.setCtx({ instrument: inst, region, delay, universe });
+  }
+
   async function fetchDatasets() {
     setBusyDs(true);
     const q = new URLSearchParams({
@@ -115,15 +129,15 @@ export function DataExplorer() {
       <div className="panel dx-ctx">
         <div className="dx-ctx-row">
           <label className="fld"><span>Instrument</span>
-            <select value={R.ctx.instrument} onChange={(e) => R.setCtx({ instrument: e.target.value })}>
+            <select value={R.ctx.instrument} onChange={(e) => setCtxValid({ instrument: e.target.value })}>
               {insts.map((i) => <option key={i}>{i}</option>)}
             </select></label>
           <label className="fld"><span>Region</span>
-            <select value={R.ctx.region} onChange={(e) => R.setCtx({ region: e.target.value })}>
+            <select value={R.ctx.region} onChange={(e) => setCtxValid({ region: e.target.value })}>
               {regions.map((r) => <option key={r}>{r}</option>)}
             </select></label>
           <label className="fld"><span>Delay</span>
-            <select value={String(R.ctx.delay)} onChange={(e) => R.setCtx({ delay: intOr(e.target.value, 1) })}>
+            <select value={String(R.ctx.delay)} onChange={(e) => setCtxValid({ delay: intOr(e.target.value, 1) })}>
               {delays.map((d) => <option key={d} value={String(d)}>{d}</option>)}
             </select></label>
           <label className="fld"><span>Universe</span>

@@ -136,6 +136,30 @@ def get_options(refresh: bool = False) -> dict:
     return data
 
 
+def valid_combo(instrument_type: str, region: str, delay, universe: str):
+    """Correct (delay, universe) to a combination that actually exists for this instrument+region,
+    using the fetched options. So a fetch works even when the selected universe/delay isn't valid
+    for the region (e.g. JPN doesn't have TOP3000) — we snap to a real one instead of erroring."""
+    try:
+        delay = int(delay)
+    except (TypeError, ValueError):
+        delay = 1
+    try:
+        recs = [r for r in get_options().get("records", [])
+                if r["instrument"] == instrument_type and r["region"] == region]
+    except Exception:
+        return region, delay, universe
+    if not recs:
+        return region, delay, universe            # unknown region — let the call try as-is
+    delays = sorted({r["delay"] for r in recs})
+    if delay not in delays:
+        delay = delays[0]
+    universes = [u for r in recs if r["delay"] == delay for u in r["universes"]]
+    if universe not in universes and universes:
+        universe = universes[0]
+    return region, delay, universe
+
+
 # ── operators (cached) ───────────────────────────────────────────────────────────────
 
 def operators_df():
@@ -152,8 +176,17 @@ def get_datasets(region="USA", universe="TOP3000", delay=1, instrument_type="EQU
     import re
     import pandas as pd
     s = require_session()
-    df = brain_call("datasets", ace.get_datasets, s, instrument_type=instrument_type,
-                    region=region, delay=delay, universe=universe, theme=theme)
+    # Snap to a valid delay/universe for this region so the fetch doesn't fail on a mismatch.
+    region, delay, universe = valid_combo(instrument_type, region, delay, universe)
+    try:
+        df = brain_call("datasets", ace.get_datasets, s, instrument_type=instrument_type,
+                        region=region, delay=delay, universe=universe, theme=theme)
+    except RuntimeError as e:
+        # BRAIN returns nothing for a region/combo with no datasets -> pandas 'No objects to
+        # concatenate'. That's an empty result, not a server error.
+        if "No objects to concatenate" in str(e) or "concatenate" in str(e):
+            return []
+        raise
     if df is None or df.empty:
         return []
     if "coverage" in df.columns and coverage_min > 0:
@@ -196,14 +229,21 @@ def fetch_fields(dataset_ids, region="USA", universe="TOP3000", delay=1,
     import pandas as pd
     if not dataset_ids:
         return pd.DataFrame(), 0
+    # Snap to a valid delay/universe for the region so a mismatch doesn't fail the fetch.
+    region, delay, universe = valid_combo(instrument_type, region, delay, universe)
     key = _fields_key(dataset_ids, region, universe, delay, instrument_type, data_type, search)
     if key in _cache["fields"]:
         df = _cache["fields"][key]
         return df, int(df.attrs.get("raw_count", len(df)))
     s = require_session()
-    df = brain_call("datafields", wqb_data.fetch_datafields, dataset_ids, s=s,
-                    instrument_type=instrument_type, region=region, delay=delay,
-                    universe=universe, data_type=data_type, search=search)
+    try:
+        df = brain_call("datafields", wqb_data.fetch_datafields, dataset_ids, s=s,
+                        instrument_type=instrument_type, region=region, delay=delay,
+                        universe=universe, data_type=data_type, search=search)
+    except RuntimeError as e:
+        if "concatenate" in str(e):
+            return pd.DataFrame(), 0
+        raise
     raw_n = 0 if (df is None or getattr(df, "empty", True)) else len(df)
     df = _dedup_fields(df)
     try:
