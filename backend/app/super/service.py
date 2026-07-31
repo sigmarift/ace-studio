@@ -202,9 +202,7 @@ def suggest(kind, region, delay, instrument, universe, n, own, progress) -> dict
             pass
         op_summary = wqb_llm._build_operator_summary(_scoped_ops("SELECTION"))
         own_rule = ("EVERY selection MUST begin with the bare token `own &&` so ONLY the user's own alphas "
-                    "are selected. When filtering to `own`, keep the rest SIMPLE — one or two plain conditions "
-                    "(e.g. `own && turnover < 0.3`); do NOT stack complicated multi-clause filters.\n"
-                    if own else "")
+                    "are selected.\n" if own else "")
         meta = ("You are writing SELECTION expressions for a WorldQuant BRAIN SuperAlpha — a boolean filter over "
                 "ALPHA ATTRIBUTES (not datafields) choosing which of the user's alphas combine.\n"
                 f"Region {region}, delay {delay}, {instrument}. Categories: {', '.join(cats) or 'unknown'}.\n"
@@ -212,8 +210,13 @@ def suggest(kind, region, delay, instrument, universe, n, own, progress) -> dict
                 f"These do NOT exist and are rejected: {', '.join(V.SELECTION_NON_VARIABLES)} — there is NO way "
                 "to filter on live performance (sharpe/fitness/returns) except the author_* aggregates above.\n"
                 f"Propose {n} DIVERSE selections. " + own_rule +
-                f"Each needs >= {SUPER_MIN_COMPONENTS} components, so keep them broad. String "
-                'values in double quotes (in(datacategories, "news")), numbers bare (turnover < 0.3).\n'
+                "CRITICAL — KEEP SELECTIONS SIMPLE AND BROAD: each selection must have AT MOST TWO conditions "
+                "joined by `&&` (ideally ONE). A SuperAlpha needs at least "
+                f"{SUPER_MIN_COMPONENTS} of the user's alphas to be selected, so a long stack of ANDed filters "
+                "is WRONG — it selects too few (often ZERO) alphas and is useless. Use LOOSE, inclusive "
+                "thresholds (e.g. `turnover < 0.7`, `long_count > 100`), never tight ones. Get diversity by "
+                "varying WHICH single attribute each selection uses, not by stacking many on one.\n"
+                'String values in double quotes (in(datacategories, "news")), numbers bare (turnover < 0.5).\n'
                 f"=== SELECTION OPERATORS ===\n{op_summary}\n{_op_examples('SELECTION')}Return ONLY a JSON array of selection strings.")
     else:
         op_summary = wqb_llm._build_operator_summary(_scoped_ops("COMBO"))
@@ -238,6 +241,16 @@ def suggest(kind, region, delay, instrument, universe, n, own, progress) -> dict
     exprs = [e.strip() for e in res.expressions if e.strip()]
     if kind == "selection" and own:
         exprs = [e if _HAS_OWN.search(e) else f"own && {e}" for e in exprs]
+    if kind == "selection":
+        # Hard cap on complexity: keep at most `own` + 2 conditions. Long ANDed filters select too
+        # few (often zero) alphas, so we TRIM extra clauses rather than let the model over-stack —
+        # this guarantees broad selections that actually pick components, and is always valid since
+        # each `&&` clause is an independent boolean condition.
+        def _trim(e: str) -> str:
+            parts = [p.strip() for p in e.split("&&") if p.strip()]
+            keep = 3 if (parts and parts[0].lower() == "own") else 2   # own + 2, or 2 conditions
+            return " && ".join(parts[:keep])
+        exprs = list(dict.fromkeys(_trim(e) for e in exprs if e.strip()))
     if kind == "combo":
         import re as _re
         def _combo_ok(e: str) -> bool:

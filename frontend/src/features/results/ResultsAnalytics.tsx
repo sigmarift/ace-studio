@@ -23,12 +23,18 @@ interface Row {
 // production-correlation test has actually been RUN and is below 0.70. If prod-corr was never
 // run we can only say the metrics passed — never that it cleared every gate.
 type Verdict = "pass" | "metrics" | "fail";
-function verdict(r: Row): Verdict {
-  if (!r.passed) return "fail";                                   // metric gate failed
-  if (r.prod_corr == null) return "metrics";                     // prod-corr not checked yet
-  if (Math.abs(r.prod_corr) >= 0.7) return "fail";               // prod-corr too high
-  return "pass";                                                  // metrics + prod-corr < 0.70
+// The verdict AND a human reason, so a row is always explicitly PASSED/FAILED with a why. After
+// the prod-corr check runs, the reason names the deciding factor (prod-corr over/under 0.70).
+function verdictInfo(r: Row): { state: Verdict; label: string; reason: string } {
+  if (!r.passed)
+    return { state: "fail", label: "Failed", reason: (r.reasons || []).join(", ") || "failed the metric gate" };
+  if (r.prod_corr == null)
+    return { state: "metrics", label: "Metrics only", reason: "prod-corr not checked — click Verify prod-corr" };
+  if (Math.abs(r.prod_corr) >= 0.7)
+    return { state: "fail", label: "Failed", reason: `prod-corr ${(+r.prod_corr).toFixed(3)} ≥ 0.70` };
+  return { state: "pass", label: "Passed all gates", reason: `metrics ✓ + prod-corr ${(+r.prod_corr).toFixed(3)} < 0.70` };
 }
+const verdict = (r: Row): Verdict => verdictInfo(r).state;
 // An alpha "needs negation" when its raw metrics are negative — the signal works inverted, so
 // you'd submit -1 * it. Drawdown/margin/returns of the RAW alpha are meaningless in that case.
 const needsNeg = (r: Row) => r.sharpe != null && r.sharpe < 0;
@@ -68,17 +74,6 @@ export function ResultsAnalytics() {
     setPnl(d.pnl || { points: [], max_drawdown: 0 }); setYearly(d.yearly || []);
   }
 
-  // Submission-readiness (informational only — no submit action here). Prod-corr is the real
-  // gate: if it hasn't been run, it's an explicit gap — never treated as "ready".
-  function readiness(r: Row) {
-    const gaps: string[] = [];
-    if (!r.passed) gaps.push("not through the metric gate");
-    if (r.prod_corr == null) gaps.push("prod-corr not checked");
-    const c = (v: any, lbl: string) => { if (v != null && Math.abs(v) >= 0.7) gaps.push(`${lbl} ≥ 0.70`); };
-    c(r.self_corr, "self-corr"); c(r.prod_corr, "prod-corr"); c(r.powerpool_corr, "powerpool-corr");
-    return gaps;
-  }
-
   const [prodBusy, setProdBusy] = useState(false);
   // Run BRAIN's production-correlation test (the true submission gate) for the given alphas,
   // then reload so verdicts become authoritative.
@@ -94,7 +89,11 @@ export function ResultsAnalytics() {
     if (s.status !== "done") return toastErr(s.error || s.status);
     await load();
     if (sel) { const fresh = (await api.get<any>("/analytics/results?limit=400")).results?.find((x: Row) => x.alpha_id === sel.alpha_id); if (fresh) setSel(fresh); }
-    toast(`Prod-corr checked · ${s.result?.n_submittable ?? 0}/${ids.length} submittable (<0.70).`, "ok");
+    const res: any[] = s.result?.results || [];
+    const passed = res.filter((x) => x.submittable).length;
+    const failed = res.filter((x) => x.value != null && Math.abs(x.value) >= 0.7).length;
+    const pending = res.filter((x) => x.value == null).length;   // BRAIN hasn't computed prod-corr yet
+    toast(`Prod-corr checked · ${passed} passed · ${failed} failed${pending ? ` · ${pending} pending on BRAIN` : ""}.`, passed ? "ok" : "warn");
   }
 
   // Turn a near-miss expression back into a template ({field}/{field2}) and open it in Template
@@ -193,13 +192,13 @@ export function ResultsAnalytics() {
           </div>
           <div className="panel-scroll">
             {!view.length ? <div className="empty">No results yet — Generate → Simulate.</div> :
-              <table><thead><tr><th></th><th>alpha</th><th>Sharpe</th><th>Fit</th><th>Turn</th><th>flags</th><th>why not</th><th>retry</th></tr></thead>
+              <table><thead><tr><th></th><th>alpha</th><th>Sharpe</th><th>Fit</th><th>Turn</th><th>flags</th><th>verdict · why</th><th>retry</th></tr></thead>
                 <tbody>{view.map((r, i) => {
-                  const vd = verdict(r);
+                  const vi = verdictInfo(r); const vd = vi.state;
+                  const vc = vd === "pass" ? "var(--ok)" : vd === "metrics" ? "var(--warn)" : "var(--bad)";
                   return (
                   <tr key={i}>
-                    <td title={vd === "pass" ? "Passed all gates (metrics + prod-corr < 0.70)"
-                      : vd === "metrics" ? "Metrics passed — prod-corr NOT checked yet" : "Failed"}>
+                    <td title={vi.label + " — " + vi.reason}>
                       {vd === "pass" ? <span style={{ color: "var(--ok)" }}>✓</span>
                         : vd === "metrics" ? <span style={{ color: "var(--warn)" }}>◐</span>
                           : <span style={{ color: "var(--bad)" }}>✗</span>}</td>
@@ -210,7 +209,8 @@ export function ResultsAnalytics() {
                     <td style={{ fontSize: 10.5, whiteSpace: "nowrap" }}>
                       {needsNeg(r) ? <span className="badge" style={{ color: "var(--warn)" }} title="Metrics are negative — recommend submitting the negated signal (multiply by -1)">↔ negate</span>
                         : evalFlags(r).map((f) => <span key={f} className="badge bad" style={{ marginRight: 3 }} title="Eval red-flag">{f === "drawdown > returns" ? "DD>Ret" : "margin<5bps"}</span>)}</td>
-                    <td className="mut" style={{ fontSize: 11 }}>{(r.reasons || []).slice(0, 2).join(", ")}</td>
+                    <td style={{ fontSize: 11 }}><span style={{ color: vc, fontWeight: 600 }}>{vi.label}</span>
+                      <div className="mut" style={{ fontSize: 10.5 }}>{vi.reason}</div></td>
                     <td style={{ whiteSpace: "nowrap" }}>
                       {r.alpha_id ? <button className="btn ghost sm" title="Equity curve & yearly stats" onClick={() => openChart(r)}>📈</button> : null}
                       {nearMiss(r) ?
@@ -258,9 +258,15 @@ export function ResultsAnalytics() {
                           : <b style={{ color: Math.abs(sel.prod_corr) < 0.7 ? "var(--ok)" : "var(--bad)" }}>{num(sel.prod_corr)}</b>}
                         {sel.prod_corr != null ? (Math.abs(sel.prod_corr) < 0.7 ? " — under 0.70 ✓" : " — ≥ 0.70 ✗") : ""}
                       </div>
-                      {readiness(sel).length
-                        ? <div className="mut" style={{ fontSize: 12, marginTop: 3 }}>Not ready: {readiness(sel).join(", ")}.</div>
-                        : <div style={{ fontSize: 12, color: "var(--ok)", marginTop: 3 }}>✓ Passed all gates (metrics + prod-corr &lt; 0.70). BRAIN takes one submission at a time — submit it there yourself.</div>}
+                      {(() => {
+                        const vi = verdictInfo(sel);
+                        const c = vi.state === "pass" ? "var(--ok)" : vi.state === "metrics" ? "var(--warn)" : "var(--bad)";
+                        const mark = vi.state === "pass" ? "✓" : vi.state === "metrics" ? "◐" : "✗";
+                        return <div style={{ fontSize: 12, marginTop: 4, color: c, fontWeight: 600 }}>
+                          {mark} {vi.label}<span style={{ fontWeight: 400 }}> — {vi.reason}</span>
+                          {vi.state === "pass" ? <div className="mut" style={{ fontWeight: 400, fontSize: 11 }}>BRAIN takes one submission at a time — submit it there yourself.</div> : null}
+                        </div>;
+                      })()}
                       {yearly.length ? <>
                         <div className="dx-head" style={{ marginTop: 12 }}><b>Yearly stats</b></div>
                         <table style={{ fontSize: 11 }}><thead><tr>{Object.keys(yearly[0]).filter((k) => k !== "alpha_id").slice(0, 5).map((k) => <th key={k}>{k}</th>)}</tr></thead>
