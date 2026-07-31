@@ -66,6 +66,16 @@ class JobManager:
             d["log"] = list(j.get("log", []))
             return d
 
+    def list_recent(self, limit: int = 40) -> list:
+        """Compact list of jobs (running first, then most recent) for the global job tray."""
+        with self._lock:
+            items = [{"id": j["id"], "kind": j["kind"], "status": j["status"],
+                      "message": j.get("message", ""), "total": j.get("total", 0),
+                      "done": j.get("done", 0), "created": j.get("created", 0)}
+                     for j in self._jobs.values()]
+        items.sort(key=lambda j: (j["status"] != "running", -j["created"]))
+        return items[:limit]
+
     def cancel(self, jid: str) -> bool:
         with self._lock:
             ev = self._cancels.get(jid)

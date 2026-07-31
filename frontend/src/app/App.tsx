@@ -26,6 +26,7 @@ import { ResearchProvider } from "../lib/store";
 import { ToastProvider } from "../lib/toast";
 import { SessionProvider, useSession } from "../lib/session";
 import { LoginGate } from "./LoginGate";
+import { JobTray } from "./JobTray";
 import { CommandPalette } from "./CommandPalette";
 import { api } from "../lib/api";
 import type { NavGroup } from "./types";
@@ -87,6 +88,7 @@ export function App() {
           </div>
         </div>
         <CommandPalette nav={nav} open={cmdOpen} setOpen={setCmdOpen} />
+        <JobTray />
         </SessionProvider>
       </ResearchProvider>
     </ToastProvider>

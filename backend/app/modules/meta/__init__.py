@@ -57,3 +57,10 @@ def nav():
 def info():
     s = get_settings()
     return {"app": s.app_name, "version": s.version}
+
+
+@router.get("/jobs")
+def jobs_list(limit: int = 40):
+    """All recent background jobs (running first) for the global job tray."""
+    from app.core.jobs import jobs
+    return {"jobs": jobs.list_recent(limit)}
