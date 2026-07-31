@@ -79,7 +79,7 @@ async def paper(file: UploadFile = File(...), pages: str = Form("")):
         raise HTTPException(400, f"Could not read that PDF ({e}).")
     if not text:
         raise HTTPException(400, "No selectable text found in that PDF (is it a scan?).")
-    return {"name": file.filename, "chars": len(text), "text": text[:20000]}
+    return {"name": file.filename, "chars": len(text), "text": text[:80000]}
 
 
 @router.get("/sessions")
@@ -102,14 +102,12 @@ class PushReq(BaseModel):
 @router.post("/push")
 def push(req: PushReq):
     def task(progress, should_cancel):
-        name, body = req.name, req.body
-        if req.compose:
-            progress(message="composing a structured prompt…")
-            c = service.compose_prompt(raw=req.body, category=req.category, region=req.region,
-                                       dataset_names=req.dataset_names, source=req.source)
-            name, body = c["name"], c["body"]
+        progress(message="naming and saving the prompt…")
+        # Save the RAW notes as-is (no restructuring) with a nice name. The user can auto-rewrite
+        # into a full master prompt on demand in Generation.
+        name = (req.name or "").strip() or service.nice_name(req.body, req.category, req.region, req.source)
         saved = service.save_prompt(name=name, scope=req.scope, category=req.category,
-                                    region=req.region, body=body, dataset_names=req.dataset_names,
+                                    region=req.region, body=req.body, dataset_names=req.dataset_names,
                                     research_id=req.research_id)
         return {"ok": True, "prompt_id": saved["id"], "name": saved["name"], "duplicate": saved["duplicate"]}
     return {"job_id": jobs.submit("push-prompt", task)}

@@ -119,7 +119,8 @@ export function ResearchLab() {
     setPushBusy(false);
     if (s.status !== "done") return toastErr(s.error || s.status);
     const r = s.result || {};
-    toast(r.duplicate ? `Already in the library as “${r.name}” (#${r.prompt_id}).` : `Saved as “${r.name}” (#${r.prompt_id}) — a structured prompt.`, "ok");
+    toast(r.duplicate ? `Already in the library as “${r.name}” (#${r.prompt_id}).`
+      : `Saved as “${r.name}” (#${r.prompt_id}). Open it in Generation to auto-rewrite into a master prompt.`, "ok");
   }
 
   return (
@@ -185,7 +186,7 @@ export function ResearchLab() {
         <div className="dx-head"><b>Hypotheses</b>
           {meta.provider ? <span className="mut">via {meta.provider}</span> : null}
           {hyps.length ? <button className="btn ghost sm" style={{ marginLeft: "auto" }} onClick={pushToGenerate} disabled={pushBusy}>
-            {pushBusy ? <><span className="spin" /> Composing…</> : "Push To Generation →"}</button> : null}
+            {pushBusy ? <><span className="spin" /> Saving…</> : "Push To Generation →"}</button> : null}
         </div>
         <div className="tpl-body">
           {!hyps.length ? <div className="empty">Set up your research on the left and hit Run. Results are grounded in your selected fields and region, validated for field type and vector wrapping, and can be pushed to generation.</div> :

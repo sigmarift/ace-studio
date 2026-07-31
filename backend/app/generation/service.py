@@ -332,18 +332,69 @@ def build_prompt(*, mode, prompt, region, delay, instrument, universe, dataset_n
             f"=== DATAFIELDS (type|category tagged) ===\n{_field_summary(fields, categories)}\n\n{guide}{rules}{div}")
 
 
+def rewrite_master_prompt(*, raw, region, delay, instrument, universe, dataset_names, fields,
+                          categories, max_operators, n) -> str:
+    """A long, self-contained MASTER prompt the user can review/edit: role → market context →
+    the full hypotheses/strategy VERBATIM → operators (with examples) → datafields → constraints.
+    Nothing is summarised away — the raw notes are embedded as-is."""
+    try:
+        op_ref = operator_summary()
+    except Exception:
+        op_ref = ""
+    try:
+        from app.operators import service as opsvc
+        op_examples = opsvc.reference_block("REGULAR")
+    except Exception:
+        op_examples = ""
+    ds_line = ", ".join(dataset_names or []) or "the selected datasets"
+    d0 = ("\nThis is DELAY 0 — favour ideas with a strong risk-adjusted return (Sharpe).\n" if str(delay) == "0" else "")
+    return (
+        "## Role\n"
+        "You are a senior quantitative researcher and WorldQuant BRAIN alpha engineer with a risk-aware "
+        "portfolio manager's judgement.\n\n"
+        "## Market Context\n"
+        f"Region {region}, universe {universe}, delay {delay}, {instrument}. Datasets in play: {ds_line}." + d0 + "\n\n"
+        "## Objective\n"
+        f"Generate {n} distinct, high-quality FastExpr alpha expressions that TEST every hypothesis/idea below and "
+        "add genuine, low-correlation value. Spread the batch across ALL the datasets and mechanisms.\n\n"
+        "## Hypotheses / Strategy (test each one; example expressions are illustrations, not field restrictions)\n"
+        + (raw or "").strip() + "\n\n"
+        "## Operators (use ONLY these; examples show the correct keyword/semantic usage)\n"
+        + op_ref + "\n" + op_examples + "\n"
+        "## Datafields (type|category tagged — use ONLY these)\n"
+        + _field_summary(fields, categories) + "\n\n"
+        "## Constraints\n"
+        "- Use ONLY the datafields listed above; never invent a field.\n"
+        "- A [VECTOR] field MUST be wrapped in a vec_* operator before any other operator uses it; a [MATRIX] "
+        "field is used directly and never wrapped.\n"
+        "- Pass any NAMED parameter as a keyword (e.g. keep(x, f, period=5)); groups are identifiers, never numbers.\n"
+        "- Every expression a DIFFERENT mechanism/operator; cover all datasets; never use bucket() alone or densify() "
+        "on a raw field.\n"
+        f"- Use at most {_clamp_ops(max_operators)} operators per expression.\n\n"
+        "Return ONLY a JSON array of expression strings."
+    )
+
+
 # ── run ──────────────────────────────────────────────────────────────────────────────
 
 def run_generation(*, mode, prompt, region, delay, instrument, universe, dataset_names,
-                   fields, categories, max_operators, n, repair_rounds, region_note, progress) -> dict:
+                   fields, categories, max_operators, n, repair_rounds, region_note, progress,
+                   raw_prompt=False) -> dict:
     chain = L.default_chain(keymgr.get_preferred())
     if not chain:
         raise RuntimeError("No LLM providers set up. Add an API key in Settings.")
     progress(message=f"generating with {', '.join(p.name for p in chain)}…")
     val = _validator(fields, max_operators, multi_field=(mode == "multi"))
-    full = build_prompt(mode=mode, prompt=prompt, region=region, delay=delay, instrument=instrument,
-                        universe=universe, dataset_names=dataset_names, fields=fields,
-                        categories=categories, max_operators=max_operators, n=n, region_note=region_note)
+    if raw_prompt and prompt.strip():
+        # A user-authored / auto-rewritten master prompt: send it as-is, only guaranteeing the
+        # output contract. Validation against the provided fields still applies.
+        full = prompt.strip()
+        if "json array" not in full.lower():
+            full += f"\n\nReturn ONLY a JSON array of exactly {n} expression strings."
+    else:
+        full = build_prompt(mode=mode, prompt=prompt, region=region, delay=delay, instrument=instrument,
+                            universe=universe, dataset_names=dataset_names, fields=fields,
+                            categories=categories, max_operators=max_operators, n=n, region_note=region_note)
     multi = L.MultiLLM(chain)
     out = L.generate_valid(multi, val, full, repair_rounds=repair_rounds)
 

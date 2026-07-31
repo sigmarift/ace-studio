@@ -21,7 +21,9 @@ export function Generation() {
   const [rejected, setRejected] = usePersistentState<{ expr: string; issues: string[] }[]>("gen:rejected", []);
   const [meta, setMeta] = usePersistentState<{ provider?: string; used?: string[] }>("gen:meta", {});
   const [jobId, setJobId] = usePersistentState<string>("gen:job", "");
+  const [master, setMaster] = usePersistentState("gen:master", false);
   const [busy, setBusy] = useState(false);
+  const [rewriteBusy, setRewriteBusy] = useState(false);
   const [libPrompts, setLibPrompts] = useState<{ id: number; name: string; body: string; datasets?: string[] }[]>([]);
   const [reqDatasets, setReqDatasets] = usePersistentState<string[]>("gen:reqds", []);
 
@@ -51,14 +53,30 @@ export function Generation() {
   const fetchedIds = R.datasets.map((d) => d.id.toLowerCase());
   const missingDs = reqDatasets.filter((d) => !fetchedIds.includes(d.toLowerCase()));
 
+  const fieldPayload = () => selFields.map((f) => ({ id: f.id, type: f.type, description: f.description, dataset_id: f.dataset_id }));
+
+  async function autoRewrite() {
+    if (!selFields.length) return toast("Select datafields in the Data Explorer first.", "warn");
+    setRewriteBusy(true);
+    const start = await api.post<any>("/generate/rewrite", {
+      prompt, region: R.ctx.region, delay: R.ctx.delay, instrument: R.ctx.instrument, universe: R.ctx.universe,
+      dataset_names: dsNames, fields: fieldPayload(), categories: fieldCategory, max_operators: maxOps, n,
+    });
+    if (start.error || !start.job_id) { setRewriteBusy(false); return toastErr(start.error || "Could not start."); }
+    let s: any = {}; for (; ;) { s = await api.get(`/generate/jobs/${start.job_id}`); if (s.status !== "running") break; await new Promise((r) => setTimeout(r, 1400)); }
+    setRewriteBusy(false);
+    if (s.status !== "done") return toastErr(s.error || s.status);
+    if (s.result?.prompt) { setPrompt(s.result.prompt); setMaster(true); toast("Rewrote into a master prompt — review it, then Generate.", "ok"); }
+  }
+
   async function run() {
     if (!selFields.length) return toast("Select datafields in the Data Explorer first.", "warn");
+    if (master && missingDs.length) return toast(`Fetch the required dataset(s) first: ${missingDs.join(", ")}.`, "warn");
     setBusy(true); setValid([]); setRejected([]);
     const start = await api.post<{ job_id: string; error?: string }>("/generate/run", {
       mode, prompt, region: R.ctx.region, delay: R.ctx.delay, instrument: R.ctx.instrument,
-      universe: R.ctx.universe, dataset_names: dsNames,
-      fields: selFields.map((f) => ({ id: f.id, type: f.type, description: f.description, dataset_id: f.dataset_id })),
-      categories: fieldCategory, max_operators: maxOps, n,
+      universe: R.ctx.universe, dataset_names: dsNames, fields: fieldPayload(),
+      categories: fieldCategory, max_operators: maxOps, n, raw_prompt: master,
     });
     if (start.error || !start.job_id) { setBusy(false); return toastErr(start.error || "Could not start."); }
     setJobId(start.job_id); poll(start.job_id);
@@ -93,6 +111,13 @@ export function Generation() {
         {missingDs.length ? <div className="mut" style={{ fontSize: 12, color: "var(--warn)", marginTop: 8 }}>
           ⚠ This strategy needs data you haven't fetched: <b>{missingDs.join(", ")}</b>. Fetch it in the Data Explorer and select its fields before generating.
         </div> : null}
+
+        <div className="dx-filters" style={{ marginTop: 8 }}>
+          <button className="btn ghost sm" onClick={autoRewrite} disabled={rewriteBusy || busy}>
+            {rewriteBusy ? <><span className="spin" /> Rewriting…</> : "✦ Auto-Rewrite (Master Prompt)"}</button>
+          <span className={"pill" + (master ? " on" : "")} onClick={() => setMaster((v) => !v)}
+            title="When on, your instruction is sent to the model AS-IS (a full master prompt with its own operators/datafields). Turn off to let generation wrap a short instruction.">Master prompt</span>
+        </div>
 
         <div style={{ display: "flex", gap: 8, alignItems: "end", marginTop: 10 }}>
           <label className="fld" style={{ width: 84 }}><span>Max Ops</span>

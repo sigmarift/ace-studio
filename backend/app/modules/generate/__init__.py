@@ -27,6 +27,7 @@ class GenReq(BaseModel):
     n: int = 12
     repair_rounds: int = 2
     region_note: str = ""
+    raw_prompt: bool = False              # send `prompt` to the LLM as-is (a master prompt)
 
 
 @router.post("/run")
@@ -39,9 +40,24 @@ def run(req: GenReq):
             mode=req.mode, prompt=req.prompt, region=req.region, delay=req.delay,
             instrument=req.instrument, universe=req.universe, dataset_names=req.dataset_names,
             fields=req.fields, categories=req.categories, max_operators=req.max_operators,
-            n=req.n, repair_rounds=req.repair_rounds, region_note=req.region_note, progress=progress)
+            n=req.n, repair_rounds=req.repair_rounds, region_note=req.region_note,
+            raw_prompt=req.raw_prompt, progress=progress)
 
     return {"job_id": jobs.submit("generate", task)}
+
+
+@router.post("/rewrite")
+def rewrite(req: GenReq):
+    """Auto-rewrite the current instruction into a long, self-contained MASTER prompt that
+    re-provides the datasets, operators (with examples), datafields and all hypotheses/strategy."""
+    def task(progress, should_cancel):
+        progress(message="composing a master prompt…")
+        master = service.rewrite_master_prompt(
+            raw=req.prompt, region=req.region, delay=req.delay, instrument=req.instrument,
+            universe=req.universe, dataset_names=req.dataset_names, fields=req.fields,
+            categories=req.categories, max_operators=req.max_operators, n=req.n)
+        return {"prompt": master}
+    return {"job_id": jobs.submit("rewrite", task)}
 
 
 @router.get("/jobs/{jid}")

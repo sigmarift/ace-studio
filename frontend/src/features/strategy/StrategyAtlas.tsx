@@ -95,7 +95,7 @@ export function StrategyAtlas() {
                   <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
                     <b style={{ color: "var(--acc)" }}>{st.name}</b>
                     <button className="btn ghost sm" style={{ marginLeft: "auto" }} onClick={() => pushToResearch(st)} disabled={!!pushBusy}>
-                      {pushBusy === st.name ? <><span className="spin" /> Composing…</> : "Push to build →"}</button>
+                      {pushBusy === st.name ? <><span className="spin" /> Saving…</> : "Push to build →"}</button>
                   </div>
                   <div className="mut" style={{ fontSize: 12, marginTop: 4 }}>{st.thesis}</div>
                   {st.build ? <div style={{ fontSize: 12, marginTop: 4 }}><span className="mut">Build: </span>{st.build}</div> : null}

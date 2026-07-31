@@ -78,7 +78,7 @@ def _prompt(category, region, delay, instrument, dataset_names, fields, categori
         paper_block = ("\n=== RESEARCH PAPER EXCERPT ===\n" + which +
                        "Extract the underlying economic mechanism and adapt it to the datafields below. "
                        "Do NOT invent or reference any field the paper mentions but that is not in the list.\n"
-                       + paper_text[:6000] + "\n")
+                       + paper_text[:40000] + "\n")   # use the whole paper / specified pages
     goal_line = f"User goal: {goal}\n" if goal else ""
     mode_rule = _MODE_RULES.get(mode, _MODE_RULES["single"])
     from app.generation import service as gen
@@ -256,6 +256,24 @@ def _fallback_compose(raw: str, category: str, region: str, dataset_names, sourc
         "expression as an illustration, not a field restriction."
     )
     return {"name": _fallback_name(category, region, source), "body": body}
+
+
+def nice_name(raw, category, region, source="research") -> str:
+    """Just a concise, descriptive name for a saved prompt (no body rewrite). LLM name-only with a
+    deterministic fallback."""
+    chain = L.default_chain(keymgr.get_preferred())
+    if not chain:
+        return _fallback_name(category, region, source)
+    meta = ("Return ONLY a JSON array containing exactly ONE string: a concise, descriptive 4-8 word name "
+            "(human readable, NOT just the category) for a prompt that generates WorldQuant BRAIN alpha "
+            "expressions from the notes below.\n"
+            f"Region {region}. Category: {category or 'mixed'}.\n=== NOTES ===\n{(raw or '')[:1500]}\n")
+    try:
+        res = L.MultiLLM(chain).generate_list(meta, n=1)
+        items = [str(x).strip().strip('"') for x in res.expressions if str(x).strip()]
+        return items[0][:80] if items else _fallback_name(category, region, source)
+    except Exception:
+        return _fallback_name(category, region, source)
 
 
 def compose_prompt(*, raw, category, region, dataset_names, source="research") -> dict:

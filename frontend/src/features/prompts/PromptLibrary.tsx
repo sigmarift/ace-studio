@@ -5,20 +5,9 @@ import { useToast } from "../../lib/toast";
 
 interface Prompt { id: number; name: string; scope: string; category: string; region: string; body: string; created_at: number; datasets: string[]; }
 
-// Parse a composed prompt body into its "## Section" blocks for structured display.
-function sections(body: string): { title: string; content: string }[] {
-  if (!body) return [];
-  const parts = body.split(/\n(?=##\s)/);
-  const out = parts.map((p) => {
-    const m = p.match(/^##\s*(.+?)(?:\r?\n([\s\S]*))?$/);   // content is optional
-    return m ? { title: m[1].trim(), content: (m[2] || "").trim() } : { title: "", content: p.trim() };
-  }).filter((s) => s.title || s.content);
-  return out;
-}
-
-// The Prompt Library holds structured, reusable prompts composed from the Research Lab and
-// Strategy Atlas (role → context → objective → instructions → constraints). Each has a nice
-// AI-generated name and an id, and can be opened directly in Generation.
+// The Prompt Library holds reusable prompts saved from the Research Lab and Strategy Atlas —
+// the raw hypotheses/strategy with a nice name and an id. Open one in Generation, where you can
+// auto-rewrite it into a full master prompt on demand.
 export function PromptLibrary() {
   const { toast, toastErr } = useToast();
   const nav = useNavigate();
@@ -34,7 +23,6 @@ export function PromptLibrary() {
 
   const view = useMemo(() => prompts.filter((p) =>
     !q || p.name.toLowerCase().includes(q.toLowerCase()) || (p.category || "").toLowerCase().includes(q.toLowerCase())), [prompts, q]);
-  const secs = useMemo(() => sel ? sections(sel.body) : [], [sel]);
 
   async function del(p: Prompt) {
     if (!confirm(`Delete prompt “${p.name}”?`)) return;
@@ -76,15 +64,7 @@ export function PromptLibrary() {
         </div>
         <div className="panel-scroll">
           {!sel ? <div className="empty">Select a prompt to view it.</div> :
-            secs.length ?
-              <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-                {secs.map((s, i) => (
-                  <div key={i} className="panel" style={{ padding: "10px 12px", boxShadow: "none" }}>
-                    {s.title ? <div className="mut" style={{ fontSize: 11, textTransform: "uppercase", letterSpacing: ".6px", color: "var(--acc)", marginBottom: 4 }}>{s.title}</div> : null}
-                    <div style={{ whiteSpace: "pre-wrap", fontSize: 12.5, lineHeight: 1.6 }}>{s.content}</div>
-                  </div>))}
-              </div> :
-              <pre style={{ whiteSpace: "pre-wrap", fontSize: 12.5, margin: 0, lineHeight: 1.6 }}>{sel.body}</pre>}
+            <pre style={{ whiteSpace: "pre-wrap", fontSize: 12.5, margin: 0, lineHeight: 1.6 }}>{sel.body}</pre>}
         </div>
       </div>
     </div>
