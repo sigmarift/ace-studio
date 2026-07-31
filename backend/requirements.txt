@@ -2,6 +2,9 @@ fastapi>=0.110
 uvicorn[standard]>=0.29
 pydantic>=2.6
 pydantic-settings>=2.2
+# pydantic-settings eagerly imports python-dotenv (its DotEnvSettingsSource) at package import;
+# without it the whole app fails with ModuleNotFoundError: No module named 'dotenv'.
+python-dotenv>=1.0
 sqlalchemy>=2.0
 alembic>=1.13
 requests>=2.31
