@@ -579,6 +579,20 @@ def operators_list() -> list:
             for n, s in sorted(reg._sigs.items())]
 
 
+def sandbox_validate(expr: str) -> dict:
+    """Operator-sandbox check: validates syntax, operator existence/arity, keyword args and the
+    semantic rules — but NOT field membership (any field name is allowed), so a user can test an
+    operator's usage without first selecting matching datafields."""
+    val = V.Validator(_registry("REGULAR"), known_fields=None, field_types={},
+                      check_unknown_kwargs=True, require_single_field=False,
+                      op_count_ignore_prefixes=("vec_",))
+    r = val.validate(expr)
+    extra = operator_issues(expr, _param_specs())
+    ok = r.ok and not extra
+    return {"ok": ok, "issues": [{"code": i.code, "message": i.message} for i in r.issues]
+            + [{"code": c, "message": m} for c, m in extra]}
+
+
 _TEMPLATIZE_SKIP = _GROUP_IDENTS | {"true", "false", "nan", "inf", "none"}
 
 

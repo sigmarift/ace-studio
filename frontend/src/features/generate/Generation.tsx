@@ -19,7 +19,8 @@ export function Generation() {
   const [n, setN] = usePersistentState("gen:n", 12);
   const [valid, setValid] = usePersistentState<string[]>("gen:valid", []);
   const [rejected, setRejected] = usePersistentState<{ expr: string; issues: string[] }[]>("gen:rejected", []);
-  const [meta, setMeta] = usePersistentState<{ provider?: string; used?: string[] }>("gen:meta", {});
+  const [meta, setMeta] = usePersistentState<{ provider?: string; used?: string[]; fields?: string[] }>("gen:meta", {});
+  const [seen, setSeen] = usePersistentState<string[]>("gen:seen", []);   // dedup across runs
   const [jobId, setJobId] = usePersistentState<string>("gen:job", "");
   const [busy, setBusy] = useState(false);
   const [rewriteBusy, setRewriteBusy] = useState(false);
@@ -36,9 +37,14 @@ export function Generation() {
     setBusy(false); setJobId("");
     if (s.status !== "done") { if (s.error) toastErr(s.error); return; }
     const r = s.result || {};
-    setValid(r.valid || []); setRejected(r.rejected || []);
-    setMeta({ provider: r.provider, used: r.operators_used });
-    toast(`${(r.valid || []).length} valid via ${r.provider} · ${r.operators_used?.length || 0} distinct operators.`);
+    // Dedup against everything generated before — only keep genuinely new expressions.
+    const all: string[] = r.valid || [];
+    const fresh = all.filter((e) => !seen.includes(e));
+    const dups = all.length - fresh.length;
+    setValid(fresh); setRejected(r.rejected || []);
+    setSeen([...new Set([...seen, ...all])].slice(-2000));
+    setMeta({ provider: r.provider, used: r.operators_used, fields: r.fields_used });
+    toast(`${fresh.length} new via ${r.provider}${dups ? ` · ${dups} duplicate(s) skipped` : ""} · ${r.operators_used?.length || 0} operators.`);
   }
 
   const selFields = R.fields.filter((f) => R.selFields.includes(f.id));
@@ -137,6 +143,14 @@ export function Generation() {
           {valid.length ? <button className="btn ghost sm"
             onClick={() => { navigator.clipboard?.writeText(valid.join("\n")); toast("Copied."); }}>Copy</button> : null}
         </div>
+        {(meta.used?.length || meta.fields?.length) ? (
+          <div className="dx-filters wrap" style={{ marginBottom: 6, fontSize: 11 }}>
+            <span className="badge" style={{ background: "var(--acc-weak)", color: "var(--acc)" }}>{meta.used?.length || 0} operators</span>
+            <span className="badge" style={{ background: "var(--acc-weak)", color: "var(--acc)" }}>{meta.fields?.length || 0} fields</span>
+            <span className="badge" style={{ background: "var(--faint)", color: "var(--mut)" }}>{seen.length} seen total</span>
+            <span className="mut" title={meta.used?.join(", ")}>{(meta.used || []).slice(0, 10).join(", ")}{(meta.used?.length || 0) > 10 ? "…" : ""}</span>
+          </div>
+        ) : null}
         <div className="panel-scroll">
           {!valid.length && !rejected.length ? <div className="empty">Pick fields, choose a mode, and Generate. Single-field extracts signal from one field every way; multi-field combines up to two categories.</div> :
             <>

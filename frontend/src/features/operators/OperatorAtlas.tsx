@@ -22,6 +22,18 @@ export function OperatorAtlas() {
   const [onlyNoted, setOnlyNoted] = usePersistentState("ops:noted", false);
   const [busy, setBusy] = useState(false);
   const [edit, setEdit] = useState<{ name: string; example: string; notes: string } | null>(null);
+  const [sandbox, setSandbox] = usePersistentState("ops:sandbox", "ts_rank(close, 20)");
+  const [check, setCheck] = useState<{ ok: boolean; issues: { code: string; message: string }[] } | null>(null);
+  const [checking, setChecking] = useState(false);
+
+  async function runCheck() {
+    if (!sandbox.trim()) return;
+    setChecking(true);
+    const r = await api.post<any>("/operators/check", { expression: sandbox });
+    setChecking(false);
+    if (r.error) return toastErr(r.error);
+    setCheck({ ok: r.ok, issues: r.issues || [] });
+  }
 
   const load = () => api.get<{ operators: Op[] }>("/operators/list").then((d) => setOps(d.operators || []));
   useEffect(() => {
@@ -85,6 +97,14 @@ export function OperatorAtlas() {
           any example or note to steer the LLM — your edits are kept when you rebuild.
           {ops.length === 0 ? <> Log in and press <b>Rebuild From Account</b> to populate it.</> : null}
         </div>
+        <div className="dx-head" style={{ marginTop: 10 }}><b>Sandbox</b><span className="mut">test an expression's operators / keyword args</span></div>
+        <div className="dx-filters">
+          <input value={sandbox} onChange={(e) => setSandbox(e.target.value)} placeholder="e.g. keep(close, open, period=5)"
+            onKeyDown={(e) => e.key === "Enter" && runCheck()} style={{ flex: 1, fontFamily: "ui-monospace, monospace", fontSize: 12 }} />
+          <button className="btn sm" onClick={runCheck} disabled={checking}>{checking ? <span className="spin" /> : "Validate"}</button>
+        </div>
+        {check ? <div style={{ fontSize: 12, marginTop: 6, color: check.ok ? "var(--ok)" : "var(--bad)" }}>
+          {check.ok ? "✓ valid" : "✗ " + check.issues.map((i) => i.message || i.code).join("; ")}</div> : null}
       </div>
 
       <div className="panel panel-scroll" style={{ padding: 14 }}>

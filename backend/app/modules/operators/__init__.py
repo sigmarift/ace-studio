@@ -29,6 +29,18 @@ def seed():
     return service.seed()
 
 
+class CheckReq(BaseModel):
+    expression: str
+
+
+@router.post("/check")
+def check(req: CheckReq):
+    """Validate a sample expression (operator sandbox) — syntax/arity/keyword/semantics, no field
+    restriction."""
+    from app.generation import service as gen
+    return gen.sandbox_validate(req.expression)
+
+
 class UpdateReq(BaseModel):
     example: str | None = None
     notes: str | None = None
