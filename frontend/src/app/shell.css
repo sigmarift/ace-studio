@@ -4,7 +4,7 @@
 .shell {
   height: 100%;
   display: grid;
-  grid-template-columns: var(--sidebar-w) 1fr;
+  grid-template-columns: auto 1fr;   /* the sidebar's own width drives the column (collapsible) */
 }
 
 /* A flex column (not a fixed 3-row grid): header + optional login banner + content + optional
@@ -44,13 +44,33 @@
 
 /* ── sidebar ─────────────────────────────────────────────────────────────────── */
 .sidebar {
+  width: var(--sidebar-w);
   background: var(--bg-2);
   border-right: 1px solid var(--line);
   display: flex; flex-direction: column;
   min-height: 0; padding: 14px 12px;
+  transition: width var(--tap);
 }
+.sidebar.collapsed { width: 60px; padding: 10px 8px; }
+
+.sidebar-top { display: flex; align-items: center; gap: 8px; }
+.sidebar.collapsed .sidebar-top { justify-content: center; margin-bottom: 6px; }
+.sidebar-toggle {
+  margin-left: auto; display: inline-flex; align-items: center; justify-content: center;
+  width: 26px; height: 26px; border-radius: 7px; cursor: pointer;
+  background: var(--faint); border: 1px solid var(--line); color: var(--mut);
+  transition: color var(--tap), border-color var(--tap);
+}
+.sidebar-toggle:hover { color: var(--fg); border-color: var(--acc); }
+.sidebar.collapsed .sidebar-toggle { margin-left: 0; }
+
+/* icon-only nav when collapsed */
+.sidebar.collapsed .nav-link { justify-content: center; padding: 9px 0; }
+.sidebar.collapsed .sidebar-nav { overflow: visible; }
+.sidebar-foot-mini { display: flex; justify-content: center; padding-top: 8px; }
+
 .sidebar-brand {
-  display: flex; align-items: center; gap: 9px;
+  display: flex; align-items: center; gap: 9px; flex: 1;
   padding: 4px 6px 14px; font-weight: 700; font-size: 16px;
 }
 .sidebar-brand .mark {
