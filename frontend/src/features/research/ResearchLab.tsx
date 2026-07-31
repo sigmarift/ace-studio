@@ -39,6 +39,7 @@ export function ResearchLab() {
   const [jobId, setJobId] = usePersistentState<string>("research:job", "");
 
   const [busy, setBusy] = useState(false);
+  const [pushBusy, setPushBusy] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => { api.get<any>("/research/providers").then(setProviders); }, []);
@@ -97,7 +98,7 @@ export function ResearchLab() {
     poll(start.job_id);
   }
 
-  function pushToGenerate() {
+  async function pushToGenerate() {
     const usable = hyps.filter((h) => h.expression && h.expression_valid !== false);
     if (!usable.length) return toast("No hypothesis has a valid expression to push yet.", "warn");
     const body =
@@ -108,10 +109,17 @@ export function ResearchLab() {
       usable.map((h, i) => `${i + 1}. ${h.idea} — ${h.mechanism} (sign ${h.sign}, ~${h.horizon}d). Illustrative form: ${h.expression}`).join("\n");
     // No "fetch these first" datasets: research is already grounded in the fields you selected,
     // so the Generation warning (which is for Strategy Atlas prompts) must not fire here.
-    api.post("/research/push", {
-      name: `${category || "research"} · ${R.ctx.region}`, scope: "generate", category,
-      region: R.ctx.region, body, dataset_names: [], research_id: meta.session_id || 0,
-    }).then((d) => d.error ? toastErr(d.error) : toast(`Saved ${usable.length} hypotheses as a generation prompt (Prompt Library).`, "ok"));
+    setPushBusy(true);
+    const start = await api.post<any>("/research/push", {
+      scope: "generate", category, region: R.ctx.region, body, dataset_names: [],
+      research_id: meta.session_id || 0, compose: true, source: "research",
+    });
+    if (start.error || !start.job_id) { setPushBusy(false); return toastErr(start.error || "Could not start."); }
+    let s: any = {}; for (; ;) { s = await api.get(`/research/jobs/${start.job_id}`); if (s.status !== "running") break; await new Promise((r) => setTimeout(r, 1400)); }
+    setPushBusy(false);
+    if (s.status !== "done") return toastErr(s.error || s.status);
+    const r = s.result || {};
+    toast(r.duplicate ? `Already in the library as “${r.name}” (#${r.prompt_id}).` : `Saved as “${r.name}” (#${r.prompt_id}) — a structured prompt.`, "ok");
   }
 
   return (
@@ -176,7 +184,8 @@ export function ResearchLab() {
       <div className="panel tpl-panel">
         <div className="dx-head"><b>Hypotheses</b>
           {meta.provider ? <span className="mut">via {meta.provider}</span> : null}
-          {hyps.length ? <button className="btn ghost sm" style={{ marginLeft: "auto" }} onClick={pushToGenerate}>Push To Generation →</button> : null}
+          {hyps.length ? <button className="btn ghost sm" style={{ marginLeft: "auto" }} onClick={pushToGenerate} disabled={pushBusy}>
+            {pushBusy ? <><span className="spin" /> Composing…</> : "Push To Generation →"}</button> : null}
         </div>
         <div className="tpl-body">
           {!hyps.length ? <div className="empty">Set up your research on the left and hit Run. Results are grounded in your selected fields and region, validated for field type and vector wrapping, and can be pushed to generation.</div> :

@@ -22,6 +22,7 @@ export function StrategyAtlas() {
   const [count, setCount] = usePersistentState("strategy:count", 6);
   const [twoCat, setTwoCat] = usePersistentState("strategy:twocat", false);
   const [busy, setBusy] = useState(false);
+  const [pushBusy, setPushBusy] = useState("");   // strategy name currently being pushed
   const [strats, setStrats] = usePersistentState<Strat[]>("strategy:strats", []);
   const [meta, setMeta] = usePersistentState<{ provider?: string; datasets?: number; partner?: string }>("strategy:meta", {});
 
@@ -41,19 +42,25 @@ export function StrategyAtlas() {
       : `${(s.result?.strategies || []).length} strategies across ${s.result?.datasets_explored ?? 0} dataset(s) in ${cat}.`);
   }
 
-  function pushToResearch(st: Strat) {
+  async function pushToResearch(st: Strat) {
     const ds = st.datasets || [];
     const ids = ds.map((d) => d.id);
     const label = ds.map((d) => d.name ? `${d.id} (${d.name})` : d.id).join(", ");
     const body = `Strategy: ${st.name}\nThesis: ${st.thesis}\nBuild: ${st.build}` +
       (ids.length ? `\nRequired datasets: ${label} — build alphas that test this thesis using the fields of these dataset(s).` : "");
-    api.post("/research/push", {
-      name: `${active} · ${st.name}`, scope: "generate", category: active, region: R.ctx.region,
-      body, dataset_names: ids,
-    }).then((d) => d.error ? toastErr(d.error) :
-      toast(ids.length
-        ? `Saved. In the Data Explorer, fetch dataset id(s): ${ids.join(", ")} — then build it in Generation.`
-        : "Saved to Prompt Library — open Generation to build it.", "ok"));
+    setPushBusy(st.name);
+    const start = await api.post<any>("/research/push", {
+      scope: "generate", category: active, region: R.ctx.region, body, dataset_names: ids,
+      compose: true, source: "strategy",
+    });
+    if (start.error || !start.job_id) { setPushBusy(""); return toastErr(start.error || "Could not start."); }
+    let s: any = {}; for (; ;) { s = await api.get(`/research/jobs/${start.job_id}`); if (s.status !== "running") break; await new Promise((r) => setTimeout(r, 1400)); }
+    setPushBusy("");
+    if (s.status !== "done") return toastErr(s.error || s.status);
+    const r = s.result || {};
+    const dup = r.duplicate ? `Already in the library as “${r.name}” (#${r.prompt_id}).`
+      : `Saved as “${r.name}” (#${r.prompt_id}).`;
+    toast(ids.length ? `${dup} Fetch dataset id(s) in the Data Explorer: ${ids.join(", ")}, then build in Generation.` : dup, "ok");
   }
 
   return (
@@ -87,7 +94,8 @@ export function StrategyAtlas() {
                 <div key={i} className="panel" style={{ padding: "11px 13px", boxShadow: "none" }}>
                   <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
                     <b style={{ color: "var(--acc)" }}>{st.name}</b>
-                    <button className="btn ghost sm" style={{ marginLeft: "auto" }} onClick={() => pushToResearch(st)}>Push to build →</button>
+                    <button className="btn ghost sm" style={{ marginLeft: "auto" }} onClick={() => pushToResearch(st)} disabled={!!pushBusy}>
+                      {pushBusy === st.name ? <><span className="spin" /> Composing…</> : "Push to build →"}</button>
                   </div>
                   <div className="mut" style={{ fontSize: 12, marginTop: 4 }}>{st.thesis}</div>
                   {st.build ? <div style={{ fontSize: 12, marginTop: 4 }}><span className="mut">Build: </span>{st.build}</div> : null}

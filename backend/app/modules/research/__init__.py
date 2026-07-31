@@ -88,18 +88,28 @@ def sessions(limit: int = 30):
 
 
 class PushReq(BaseModel):
-    name: str
+    name: str = ""
     scope: str = "generate"      # generate | template
     category: str = ""
     region: str = ""
     body: str
     dataset_names: list[str] = []
     research_id: int = 0
+    compose: bool = True         # AI-rewrite into a structured prompt with a nice name
+    source: str = "research"     # research | strategy
 
 
 @router.post("/push")
 def push(req: PushReq):
-    pid = service.save_prompt(name=req.name, scope=req.scope, category=req.category,
-                              region=req.region, body=req.body, dataset_names=req.dataset_names,
-                              research_id=req.research_id)
-    return {"ok": True, "prompt_id": pid}
+    def task(progress, should_cancel):
+        name, body = req.name, req.body
+        if req.compose:
+            progress(message="composing a structured prompt…")
+            c = service.compose_prompt(raw=req.body, category=req.category, region=req.region,
+                                       dataset_names=req.dataset_names, source=req.source)
+            name, body = c["name"], c["body"]
+        saved = service.save_prompt(name=name, scope=req.scope, category=req.category,
+                                    region=req.region, body=body, dataset_names=req.dataset_names,
+                                    research_id=req.research_id)
+        return {"ok": True, "prompt_id": saved["id"], "name": saved["name"], "duplicate": saved["duplicate"]}
+    return {"job_id": jobs.submit("push-prompt", task)}

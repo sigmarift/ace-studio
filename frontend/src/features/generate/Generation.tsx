@@ -86,7 +86,9 @@ export function Generation() {
         {libPrompts.length > 0 &&
           <div className="dx-filters wrap" style={{ marginTop: 8 }}>
             <span className="mut" style={{ fontSize: 11 }}>From Library:</span>
-            {libPrompts.slice(0, 6).map((p) => <span key={p.id} className="pill" onClick={() => { setPrompt(p.body); setReqDatasets(p.datasets || []); }}>{p.name.slice(0, 22)}</span>)}
+            {libPrompts.slice(0, 8).map((p) => <span key={p.id} className="pill" title={p.name}
+              onClick={() => { setPrompt(p.body); setReqDatasets(p.datasets || []); toast(`Loaded “${p.name}” (#${p.id}).`); }}>
+              {p.name.length > 22 ? p.name.slice(0, 22) + "…" : p.name} <span className="mut">#{p.id}</span></span>)}
           </div>}
         {missingDs.length ? <div className="mut" style={{ fontSize: 12, color: "var(--warn)", marginTop: 8 }}>
           ⚠ This strategy needs data you haven't fetched: <b>{missingDs.join(", ")}</b>. Fetch it in the Data Explorer and select its fields before generating.

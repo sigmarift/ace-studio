@@ -225,15 +225,94 @@ def list_sessions(limit: int = 30) -> list:
         return out
 
 
-def save_prompt(*, name, scope, category, region, body, dataset_names, research_id=0) -> int:
+import re as _re
+
+
+def _normalize(text: str) -> str:
+    return _re.sub(r"\s+", " ", (text or "").strip().lower())
+
+
+def _fallback_name(category: str, region: str, source: str) -> str:
+    base = (category or "Research").replace(",", " /").strip().title()
+    tag = "Strategy" if source == "strategy" else "Research"
+    return f"{base} {tag} · {region}"
+
+
+def _fallback_compose(raw: str, category: str, region: str, dataset_names, source: str) -> dict:
+    ds = ", ".join(dataset_names or []) or "the selected datasets"
+    body = (
+        "## Role\n"
+        "You are a senior quantitative researcher and WorldQuant BRAIN alpha engineer, working with a "
+        "risk-aware portfolio manager's mindset.\n\n"
+        "## Context\n"
+        f"Region {region}. Category: {category or 'mixed'}. Datasets: {ds}.\n\n"
+        "## Objective\n"
+        "Generate high-quality, diverse alpha expressions that TEST the researched ideas below and add "
+        "genuine, low-correlation value.\n\n"
+        "## Instructions\n" + (raw or "").strip() + "\n\n"
+        "## Constraints\n"
+        "Use ONLY the provided datafields; wrap VECTOR fields in a vec_* operator before use; pass named "
+        "parameters as keywords; every expression must express a DIFFERENT mechanism; treat any example "
+        "expression as an illustration, not a field restriction."
+    )
+    return {"name": _fallback_name(category, region, source), "body": body}
+
+
+def compose_prompt(*, raw, category, region, dataset_names, source="research") -> dict:
+    """Rewrite raw research/strategy notes into a STRUCTURED prompt (Role → Context → Objective →
+    Instructions → Constraints) with a concise, descriptive, LLM-generated name. Falls back to a
+    deterministic structure if no LLM is available."""
+    chain = L.default_chain(keymgr.get_preferred())
+    if not chain:
+        return _fallback_compose(raw, category, region, dataset_names, source)
+    meta = (
+        "Rewrite the research notes below into a STRUCTURED, high-quality prompt that will instruct an LLM to "
+        "generate WorldQuant BRAIN alpha expressions. Make it thorough and complex.\n"
+        "Return ONLY a JSON array of strings:\n"
+        "- The FIRST string MUST be 'NAME||| <a concise, descriptive 4-8 word name — human readable, NOT just the "
+        "category>'.\n"
+        "- Each REMAINING string is ONE section beginning with a '## ' header, in this order: '## Role' (assign one "
+        "or MORE expert roles to the model), '## Context' (region, category, datasets), '## Objective', "
+        "'## Instructions' (numbered, detailed, mechanism-first), '## Constraints' (only provided fields, wrap "
+        "VECTOR fields in vec_*, keyword args, diversify, examples are illustrative).\n"
+        f"Region: {region}. Category: {category or 'mixed'}. Datasets: {', '.join(dataset_names or []) or 'unspecified'}.\n"
+        f"=== RESEARCH NOTES ===\n{raw}\n")
+    try:
+        res = L.MultiLLM(chain).generate_list(meta, n=6)
+        items = [str(x).strip() for x in res.expressions if str(x).strip()]
+        name, sections = "", []
+        for it in items:
+            up = it.upper()
+            if up.startswith("NAME|||") or up.startswith("NAME:") or up.startswith("NAME "):
+                name = _re.split(r"\|\|\||:", it, maxsplit=1)[-1].strip().strip('"')[:80]
+            elif it.startswith("##"):
+                sections.append(it)
+        body = "\n\n".join(sections)
+        if not body or "##" not in body:
+            return _fallback_compose(raw, category, region, dataset_names, source)
+        if not name:
+            name = _fallback_name(category, region, source)
+        return {"name": name, "body": body, "provider": res.provider}
+    except Exception:
+        return _fallback_compose(raw, category, region, dataset_names, source)
+
+
+def save_prompt(*, name, scope, category, region, body, dataset_names, research_id=0) -> dict:
+    """Save a prompt, avoiding duplicates: if an existing prompt in the same scope has the same
+    (normalised) body, return it instead of creating another."""
     from app.db.base import SessionLocal
     from app.db import models as M
+    from sqlalchemy import select
+    norm = _normalize(body)
     with SessionLocal() as db:
+        for e in db.scalars(select(M.Prompt).where(M.Prompt.scope == scope)).all():
+            if _normalize(e.body) == norm:
+                return {"id": e.id, "name": e.name, "duplicate": True}
         row = M.Prompt(name=name, scope=scope, category=category, region=region, body=body,
                        datasets_json=json.dumps(dataset_names or []), source_research_id=research_id)
         db.add(row)
         db.commit()
-        return row.id
+        return {"id": row.id, "name": row.name, "duplicate": False}
 
 
 def extract_pdf_text(data: bytes, pages: str = "") -> str:
