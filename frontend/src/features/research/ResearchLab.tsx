@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { api } from "../../lib/api";
 import { useResearch } from "../../lib/store";
 import { usePersistentState } from "../../lib/persist";
@@ -23,6 +24,7 @@ const MODES: { id: string; label: string; hint: string }[] = [
 // All setup and results persist across navigation and reloads; a running job reconnects.
 export function ResearchLab() {
   const R = useResearch();
+  const nav = useNavigate();
   const { toast, toastErr } = useToast();
   const [providers, setProviders] = useState<{ available: string[]; used: string[] }>({ available: [], used: [] });
 
@@ -119,8 +121,12 @@ export function ResearchLab() {
     setPushBusy(false);
     if (s.status !== "done") return toastErr(s.error || s.status);
     const r = s.result || {};
-    toast(r.duplicate ? `Already in the library as “${r.name}” (#${r.prompt_id}).`
-      : `Saved as “${r.name}” (#${r.prompt_id}). Open it in Generation to auto-rewrite into a master prompt.`, "ok");
+    // Research is already grounded in the selected fields — load it straight into Generation.
+    localStorage.setItem("ace2:gen:prompt", JSON.stringify(body));
+    localStorage.setItem("ace2:gen:reqds", JSON.stringify([]));
+    toast(r.duplicate ? `Already saved as “${r.name}”. Opening Generation…`
+      : `Saved as “${r.name}” (#${r.prompt_id}). Opening Generation…`, "ok");
+    nav("/generate");
   }
 
   return (

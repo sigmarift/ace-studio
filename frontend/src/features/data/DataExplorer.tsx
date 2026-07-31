@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { api } from "../../lib/api";
 import { useResearch, type Dataset, type Field } from "../../lib/store";
 import { NumberInput } from "../../lib/NumberInput";
@@ -14,9 +15,18 @@ const catOf = (d: Dataset) => d.category_id || d.category_name || "";
 
 export function DataExplorer() {
   const R = useResearch();
+  const nav = useNavigate();
   const { toast, toastErr } = useToast();
   const [busyDs, setBusyDs] = useState(false);
   const [busyF, setBusyF] = useState(false);
+
+  // Guided flow: carry a pushed strategy's prompt into Generation once its data is ready.
+  function continueToGeneration() {
+    localStorage.setItem("ace2:gen:prompt", JSON.stringify(R.flow.promptBody || ""));
+    localStorage.setItem("ace2:gen:reqds", JSON.stringify(R.flow.datasets || []));
+    R.clearFlow();
+    nav("/generate");
+  }
 
   // dataset panel state
   const [dsFilter, setDsFilter] = useState("");
@@ -68,6 +78,11 @@ export function DataExplorer() {
     setBusyDs(false);
     if (d.error) return toastErr(d.error);
     R.setDatasets(d.datasets || []);
+    // In a guided flow, auto-tick the strategy's required datasets that are present.
+    if (R.flow.datasets.length) {
+      const present = (d.datasets || []).filter((x) => R.flow.datasets.includes(x.id)).map((x) => x.id);
+      if (present.length) R.setSelDatasets([...new Set([...R.selDatasets, ...present])]);
+    }
     toast(`Loaded ${d.datasets?.length ?? 0} datasets.`);
   }
 
@@ -141,6 +156,18 @@ export function DataExplorer() {
 
   return (
     <div className="dx">
+      {R.flow.goal ? (
+        <div className="panel" style={{ padding: "9px 14px", borderColor: "var(--acc)", background: "var(--acc-weak)" }}>
+          <div className="dx-head" style={{ margin: 0 }}>
+            <b style={{ color: "var(--acc)" }}>Guided · {R.flow.promptName || "Strategy"}</b>
+            <span className="mut" style={{ fontSize: 12 }}>
+              {R.flow.datasets.length ? <>Fetch {R.flow.datasets.map((d) => <code key={d}>{d}</code>).reduce((a, b) => <>{a}, {b}</>)}, tick them, select fields, then continue.</> : "Fetch data, select fields, then continue."}
+            </span>
+            <button className="btn sm" style={{ marginLeft: "auto" }} disabled={!R.selFields.length} onClick={continueToGeneration}>Continue To Generation →</button>
+            <button className="btn ghost sm" onClick={() => R.clearFlow()}>Dismiss</button>
+          </div>
+        </div>
+      ) : null}
       {/* context bar */}
       <div className="panel dx-ctx">
         <div className="dx-ctx-row">
@@ -163,6 +190,13 @@ export function DataExplorer() {
           <button className="btn" style={{ alignSelf: "end" }} onClick={fetchDatasets} disabled={busyDs}>
             {busyDs ? <span className="spin" /> : null} Fetch datasets
           </button>
+          {R.selFields.length && !R.flow.goal ? (
+            <div style={{ display: "flex", gap: 6, alignSelf: "end", marginLeft: "auto" }}>
+              <span className="mut" style={{ fontSize: 11, alignSelf: "center" }}>Next:</span>
+              <button className="btn ghost sm" onClick={() => nav("/research")}>Research Lab →</button>
+              <button className="btn ghost sm" onClick={() => nav("/generate")}>Generation →</button>
+            </div>
+          ) : null}
         </div>
       </div>
 

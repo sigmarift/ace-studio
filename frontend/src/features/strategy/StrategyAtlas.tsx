@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { api } from "../../lib/api";
 import { useResearch } from "../../lib/store";
 import { usePersistentState } from "../../lib/persist";
@@ -16,6 +17,7 @@ const FALLBACK = ["Analyst", "Broker", "Earnings", "Fundamental", "Imbalance", "
 // device so your set differs from everyone else's. Never a hardcoded list.
 export function StrategyAtlas() {
   const R = useResearch();
+  const nav = useNavigate();
   const { toast, toastErr } = useToast();
   const [cats, setCats] = useState<{ category: string; count: number }[]>([]);
   const [active, setActive] = usePersistentState("strategy:active", "");
@@ -58,9 +60,13 @@ export function StrategyAtlas() {
     setPushBusy("");
     if (s.status !== "done") return toastErr(s.error || s.status);
     const r = s.result || {};
-    const dup = r.duplicate ? `Already in the library as “${r.name}” (#${r.prompt_id}).`
-      : `Saved as “${r.name}” (#${r.prompt_id}).`;
-    toast(ids.length ? `${dup} Fetch dataset id(s) in the Data Explorer: ${ids.join(", ")}, then build in Generation.` : dup, "ok");
+    // Start a guided flow: hand the strategy + its datasets to the Data Explorer, which walks the
+    // user through fetching them and then on to Generation.
+    R.setFlow({ goal: "generate", datasets: ids, promptName: r.name, promptBody: body });
+    toast(ids.length
+      ? `“${r.name}” saved. Taking you to the Data Explorer to fetch: ${ids.join(", ")}.`
+      : `“${r.name}” saved. Fetch data, then generate.`, "ok");
+    nav("/data");
   }
 
   return (
