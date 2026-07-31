@@ -90,6 +90,7 @@ class SweepReq(BaseModel):
     limit_of_multi: int = 10
     tag: str = ""
     winner_tag: str = ""
+    home_region: str = ""   # where the alpha was built — ground truth for its datafields
 
 
 @router.post("/sweep")
@@ -106,7 +107,8 @@ def sweep(req: SweepReq):
             expressions=req.expressions, regions=req.regions, delay=req.delay, instrument=req.instrument,
             neutralizations=req.neutralizations, decay=req.decay, truncation=req.truncation,
             concurrency=req.concurrency, limit_of_multi=req.limit_of_multi, tag=req.tag,
-            winner_tag=req.winner_tag, progress=progress, should_cancel=should_cancel)
+            winner_tag=req.winner_tag, home_region=req.home_region,
+            progress=progress, should_cancel=should_cancel)
 
     return {"job_id": jobs.submit("cross-region-sweep", task)}
 

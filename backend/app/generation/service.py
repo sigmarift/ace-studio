@@ -86,6 +86,32 @@ def _fields_in(expr: str, field_ids: set) -> list:
     return list(dict.fromkeys(out))
 
 
+def _leaf_idents(expr: str) -> list:
+    """Every identifier LEAF in the expression (datafields + group fields), regardless of a known
+    field set — operators are Call.name so they're excluded, and kwarg keywords aren't values.
+    Used by the cross-region pre-flight to know which datafields must exist in a region."""
+    try:
+        ast = V.parse(expr)
+    except Exception:
+        return []
+    out, stack = [], [ast]
+    while stack:
+        n = stack.pop()
+        if isinstance(n, V.Ident):
+            out.append(n.name)
+        elif isinstance(n, V.Call):
+            stack.extend(n.args)
+        elif isinstance(n, V.KwArg):
+            stack.append(n.value)
+        elif isinstance(n, V.Unary):
+            stack.append(n.operand)
+        elif isinstance(n, V.BinOp):
+            stack.extend([n.left, n.right])
+        elif isinstance(n, V.Seq):
+            stack.extend(n.statements)
+    return list(dict.fromkeys(out))
+
+
 def _operators_in(expr: str) -> list:
     try:
         ast = V.parse(expr)

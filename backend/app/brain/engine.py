@@ -226,6 +226,30 @@ def get_datasets(region="USA", universe="TOP3000", delay=1, instrument_type="EQU
     return _json_safe(df[cols].to_dict(orient="records"))
 
 
+def datafields_present(region, delay, universe, instrument_type, ids, data_type="ALL") -> set:
+    """Which of `ids` are REAL datafields in this region+universe, confirmed by BRAIN's
+    region-specific /data-fields search (exact id match). Used by the cross-region sweep to
+    verify data exists BEFORE simulating, instead of letting a doomed simulation fail. Snaps to a
+    valid universe/delay for the region first, so the check uses the same combo the sim will."""
+    want = {str(i).strip() for i in ids if str(i).strip()}
+    if not want:
+        return set()
+    s = require_session()
+    region, delay, universe = valid_combo(instrument_type, region, delay, universe)
+    found = set()
+    for fid in want:
+        try:
+            df = brain_call(f"datafield {fid}", ace.get_datafields, s,
+                            instrument_type=instrument_type, region=region, delay=delay,
+                            universe=universe, data_type=data_type, search=fid)
+        except Exception:
+            continue
+        if df is not None and not getattr(df, "empty", True) and "id" in df.columns:
+            if (df["id"].astype(str) == fid).any():
+                found.add(fid)
+    return found
+
+
 # ── datafields (cached, deduped) ─────────────────────────────────────────────────────
 
 def _dedup_fields(df):

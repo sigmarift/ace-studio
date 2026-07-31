@@ -32,7 +32,15 @@ import ace_lib as ace  # noqa: E402
 
 from app.db.base import SessionLocal
 from app.db import models as M
-from app.generation.service import _operators_in, _fields_in  # reuse AST walkers
+from app.generation.service import _operators_in, _fields_in, _leaf_idents  # reuse AST walkers
+
+# Fields that exist in every equity region — never worth a per-region lookup (price/volume + the
+# standard group fields). Anything else in an expression is verified against the region's data.
+_UNIVERSAL = {
+    "open", "close", "high", "low", "volume", "vwap", "returns", "cap", "adv20", "sharesout",
+    "dividend", "split", "assets", "liabilities", "sales", "ebit", "ebitda",
+    "industry", "subindustry", "sector", "market", "country", "exchange", "currency",
+}
 from sqlalchemy import select, desc, func
 
 
@@ -250,17 +258,50 @@ def run_simulation(*, expressions, region, delay, universes, neutralizations, de
 
 def run_cross_region_sweep(*, expressions, regions, delay, instrument, neutralizations, decay,
                            truncation, concurrency, limit_of_multi, tag, winner_tag,
-                           progress, should_cancel) -> dict:
+                           home_region="", progress, should_cancel) -> dict:
     """Run the same expressions across several regions to diversify fast. Each region uses a VALID
-    universe/delay for it and that delay's gate thresholds. Regions where the fields don't exist
-    fail softly and are reported."""
+    universe/delay for it and that delay's gate thresholds.
+
+    PRE-FLIGHT: before simulating, verify (against BRAIN's region-specific data-fields) that the
+    dataset-specific datafields the expressions use actually EXIST in each region's universe. A
+    region missing any required field is SKIPPED with the missing field names — so we never waste
+    a simulation on a region that can't support the alpha, and the user sees exactly why."""
     out = []
     total = len(regions)
+
+    # Which dataset-specific fields must exist everywhere? (Universal price/volume/group fields are
+    # assumed present and not looked up.) Confirm them in the HOME region first — that's the ground
+    # truth for "this identifier is a real datafield" vs a constant the search doesn't index.
+    candidates = set()
+    for e in expressions:
+        candidates.update(_leaf_idents(e))
+    to_check = {c for c in candidates if c.lower() not in _UNIVERSAL}
+    required: set = set()
+    if to_check and home_region:
+        try:
+            progress(message=f"verifying {len(to_check)} datafield(s) in {home_region}…")
+            required = engine.datafields_present(home_region, delay, "TOP3000", instrument, to_check)
+        except Exception:
+            required = set()   # can't determine -> don't block, fall back to simulate-and-report
+
     for i, region in enumerate(regions):
         if should_cancel():
             break
         progress(total=total, done=i, message=f"sweeping {region} ({i + 1}/{total})…")
         _, d, universe = engine.valid_combo(instrument, region, delay, "TOP3000")
+
+        if required:
+            progress(message=f"checking data in {region}…")
+            try:
+                present = engine.datafields_present(region, d, universe, instrument, required)
+            except Exception:
+                present = set(required)   # lookup failed -> don't block this region
+            missing = sorted(required - present)
+            if missing:
+                out.append({"region": region, "delay": d, "universe": universe,
+                            "skipped": "fields not available in this region", "missing": missing})
+                continue
+
         t = gate_thresholds(d)
         try:
             res = run_simulation(
@@ -278,7 +319,7 @@ def run_cross_region_sweep(*, expressions, regions, delay, instrument, neutraliz
         except Exception as e:  # noqa: BLE001
             out.append({"region": region, "error": str(e).splitlines()[0][:140]})
     progress(total=total, done=total, message="sweep complete")
-    return {"regions": out}
+    return {"regions": out, "checked_fields": sorted(required)}
 
 
 def run_batch(*, batches, region, delay, universes, neutralizations, decay, truncation,

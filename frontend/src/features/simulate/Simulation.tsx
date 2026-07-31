@@ -153,6 +153,7 @@ export function Simulation() {
     const start = await api.post<any>("/simulate/sweep", {
       expressions: exprs, regions: sweepRegions, delay: R.ctx.delay, instrument: R.ctx.instrument,
       neutralizations: neuts, decay, truncation: trunc, concurrency: conc, limit_of_multi: multi, tag, winner_tag: winnerTag,
+      home_region: R.ctx.region,
     });
     if (start.error || !start.job_id) { setSweepBusy(false); return toastErr(start.error || "Could not start."); }
     let s: any = {};
@@ -294,7 +295,7 @@ export function Simulation() {
                   </tr>))}</tbody></table>}
 
           <div className="section" style={{ fontSize: 11, color: "var(--mut)", textTransform: "uppercase", letterSpacing: ".5px", marginTop: 14 }}>Cross-Region Sweep</div>
-          <div className="mut" style={{ fontSize: 12, marginBottom: 6 }}>Run the same {exprs.length} expression(s) across other regions (each uses a valid universe + that delay's gate) to diversify fast.</div>
+          <div className="mut" style={{ fontSize: 12, marginBottom: 6 }}>Run the same {exprs.length} expression(s) across other regions to diversify fast. Each region first has its <b>datafields verified against BRAIN</b> (in a valid universe); regions missing a field are skipped, not guessed.</div>
           <div className="dx-filters wrap">
             {allRegions.filter((rg) => rg !== R.ctx.region).map((rg) =>
               <span key={rg} className={"pill" + (sweepRegions.includes(rg) ? " on" : "")} onClick={() => setSweepRegions((x) => x.includes(rg) ? x.filter((y) => y !== rg) : [...x, rg])}>{rg}</span>)}
@@ -306,8 +307,11 @@ export function Simulation() {
           {sweepRes ? <table style={{ marginTop: 8 }}><thead><tr><th>Region</th><th>Universe</th><th>Passed</th><th>Simulated</th></tr></thead>
             <tbody>{sweepRes.map((rg: any, i: number) => (
               <tr key={i}><td><b>{rg.region}</b></td><td className="mut">{rg.universe || "—"}</td>
-                <td style={{ color: rg.passed ? "var(--ok)" : undefined }}>{rg.error ? "—" : rg.passed}</td>
-                <td className="mut">{rg.error ? <span style={{ color: "var(--bad)", fontSize: 11 }}>{rg.error}</span> : rg.simulated}</td></tr>))}</tbody></table> : null}
+                <td style={{ color: rg.passed ? "var(--ok)" : undefined }}>{rg.error || rg.skipped ? "—" : rg.passed}</td>
+                <td className="mut" style={{ fontSize: 11 }}>
+                  {rg.error ? <span style={{ color: "var(--bad)" }}>{rg.error}</span>
+                    : rg.skipped ? <span style={{ color: "var(--warn)" }}>skipped · missing {(rg.missing || []).join(", ")}</span>
+                      : rg.simulated}</td></tr>))}</tbody></table> : null}
 
           <div className="section" style={{ fontSize: 11, color: "var(--mut)", textTransform: "uppercase", letterSpacing: ".5px", marginTop: 14 }}>Batch Queue (Run Sequentially, Unattended)</div>
           <div className="dx-filters">
