@@ -21,5 +21,4 @@ ENABLED = [
     "regions",
     "operators",
     "tier",
-    "ambient",
 ]
