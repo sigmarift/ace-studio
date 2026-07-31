@@ -128,8 +128,9 @@ class OperatorRef(Base):
     edit any row (user_edited=True protects it from re-seeding)."""
     __tablename__ = "operator_ref"
 
+    # Composite key: the same operator name (add, multiply, …) exists under REGULAR/SELECTION/COMBO.
     name: Mapped[str] = mapped_column(String, primary_key=True)
-    scope: Mapped[str] = mapped_column(String, default="REGULAR", index=True)   # REGULAR|SELECTION|COMBO
+    scope: Mapped[str] = mapped_column(String, primary_key=True, default="REGULAR")   # REGULAR|SELECTION|COMBO
     signature: Mapped[str] = mapped_column(String, default="")
     params_json: Mapped[str] = mapped_column(Text, default="[]")   # [{name, kind, required, default}]
     example: Mapped[str] = mapped_column(Text, default="")

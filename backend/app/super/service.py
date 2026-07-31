@@ -33,6 +33,35 @@ SUPER_MIN_COMPONENTS = 10
 _HAS_OWN = re.compile(r'(?<![\w."\'])own(?![\w."\'])')
 _VAR_RE = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
 
+# The stats members that generate_stats(alpha) actually exposes (attribute access). Kept in
+# ONE place so the combo prompt and the combo guard never drift apart.
+STAT_MEMBERS = ["returns", "trade_pnl", "trade_shares", "trade_value", "hold_pnl", "hold_value",
+                "hold_shares", "turnover", "drawdown", "long_count", "long_value", "short_count", "short_value"]
+
+# The exact alpha-selection attribute vocabulary (from the BRAIN selection-features table), so the
+# LLM references real properties with correct types/enums instead of guessing.
+SELECTION_ATTR_REFERENCE = (
+    "=== ALPHA SELECTION ATTRIBUTES (use these EXACT names, types and forms) ===\n"
+    "category  — enum: NONE|PRICE_REVERSION|PRICE_MOMENTUM|VOLUME|FUNDAMENTAL|ANALYST|PRICE_VOLUME|RELATION|SENTIMENT  (category == \"FUNDAMENTAL\")\n"
+    "color  — enum: NONE|RED|YELLOW|GREEN|BLUE|PURPLE  (color == \"GREEN\")\n"
+    "dataset  — string, membership: in(datasets, \"fundamental6\")\n"
+    "datafields  — string, membership: in(datafields, \"returns\")\n"
+    "datacategories  — enum in: analyst|broker|earnings|fundamental|imbalance|insiders|institutions|macro|model|news|option|other|pv|risk|sentiment|shortinterest|socialmedia  (in(datacategories, \"news\") / not(in(datacategories, \"fundamental\")))\n"
+    "decay  — numeric (decay <= 2)   truncation — numeric (truncation <= 0.06)   turnover — numeric IS turnover (turnover < 0.30)\n"
+    "operator_count — numeric (operator_count < 10)   dataset_count — numeric   datafield_count — numeric   datacategory_count — numeric\n"
+    "long_count / short_count — numeric IS avg instrument counts (long_count > 600)\n"
+    "neutralization — enum: NONE|MARKET|SECTOR|INDUSTRY|SUBINDUSTRY   universe — enum: TOP200|TOP500|TOP1000|TOP2000|TOP3000\n"
+    "universe_size(universe) — numeric operator over the universe string (universe_size(universe) >= 2000)\n"
+    "favorite — 1/0 (not(favorite))   name — exact string   tags — string membership: in(tags, \"my_tag\")\n"
+    "self_correlation / prod_correlation — numeric (self_correlation <= 0.6)   os_start_date — YYYY-MM-DD string (os_start_date > \"2020-01-01\")\n"
+    "classifications — in(classifications, \"POWER_POOL\"|\"ATOM\")   competitions — in(competitions, \"HCAC2025\")\n"
+    "SuperAlpha author features (numeric): author_yield_rate, author_quarter_yield_rate, author_tenure, author_activity, "
+    "author_distinct_count_regions, author_distinct_count_datasetcategory, author_distinct_count_dataset, "
+    "author_distinct_count_datafield, author_distinct_count_operator, author_distinct_quarter_count_datasetcategory, "
+    "author_distinct_quarter_count_dataset, author_distinct_quarter_count_datafield, author_distinct_quarter_count_operator, "
+    "author_prod_correlation, author_self_correlation, author_sharpe, author_turnover, author_fitness, author_returns_to_drawdown.\n"
+)
+
 
 def _registry(kind: str) -> V.OperatorRegistry:
     ops = engine.operators_df()
@@ -147,6 +176,16 @@ def _scoped_ops(scope):
     return ops[ops["scope"] == scope] if ("scope" in ops.columns and (ops["scope"] == scope).any()) else ops
 
 
+def _op_examples(scope: str) -> str:
+    """Operator Lab usage examples for a scope (SELECTION/COMBO), best-effort."""
+    try:
+        from app.operators import service as opsvc
+        blk = opsvc.reference_block(scope)
+        return (blk + "\n") if blk else ""
+    except Exception:
+        return ""
+
+
 def suggest(kind, region, delay, instrument, universe, n, own, progress) -> dict:
     chain = L.default_chain(keymgr.get_preferred())
     if not chain:
@@ -166,13 +205,13 @@ def suggest(kind, region, delay, instrument, universe, n, own, progress) -> dict
         meta = ("You are writing SELECTION expressions for a WorldQuant BRAIN SuperAlpha — a boolean filter over "
                 "ALPHA ATTRIBUTES (not datafields) choosing which of the user's alphas combine.\n"
                 f"Region {region}, delay {delay}, {instrument}. Categories: {', '.join(cats) or 'unknown'}.\n"
-                f"The ONLY attributes that exist: {', '.join(V.SELECTION_VARIABLES)}.\n"
+                + SELECTION_ATTR_REFERENCE +
                 f"These do NOT exist and are rejected: {', '.join(V.SELECTION_NON_VARIABLES)} — there is NO way "
-                "to filter on performance (sharpe/fitness/returns).\n"
+                "to filter on live performance (sharpe/fitness/returns) except the author_* aggregates above.\n"
                 f"Propose {n} DIVERSE selections. " + own_rule +
                 f"Each needs >= {SUPER_MIN_COMPONENTS} components, so keep them broad. String "
                 'values in double quotes (in(datacategories, "news")), numbers bare (turnover < 0.3).\n'
-                f"=== SELECTION OPERATORS ===\n{op_summary}\nReturn ONLY a JSON array of selection strings.")
+                f"=== SELECTION OPERATORS ===\n{op_summary}\n{_op_examples('SELECTION')}Return ONLY a JSON array of selection strings.")
     else:
         op_summary = wqb_llm._build_operator_summary(_scoped_ops("COMBO"))
         meta = ("You are writing COMBO expressions for a WorldQuant BRAIN SuperAlpha — they weight the selected "
@@ -180,16 +219,17 @@ def suggest(kind, region, delay, instrument, universe, n, own, progress) -> dict
                 "HARD RULES — follow EXACTLY, anything else is rejected:\n"
                 "1. The ONLY way to get statistics is `s = generate_stats(alpha)`. generate_stats takes EXACTLY "
                 "ONE argument, the bare token `alpha` — never a number, field, or anything else.\n"
-                "2. The stats object `s` exposes ONLY these members (attribute access): s.returns, s.trade_pnl, "
-                "s.trade_shares, s.trade_value, s.hold_pnl, s.hold_value, s.hold_shares, s.turnover, s.drawdown, s.long_count, s.long_value, s.short_count, s.short_value. NEVER invent any other stat (no s.fitness, s.ir, …) — that is a hallucination.\n"
+                "2. The stats object `s` exposes ONLY these members (attribute access): "
+                + ", ".join("s." + m for m in STAT_MEMBERS) +
+                ". NEVER invent any other stat (no s.fitness, s.sharpe, s.ir, …) — that is a hallucination.\n"
                 "3. Build the weight from those stats using the COMBO operators listed below — but NEVER any "
                 "group_* operator (groups don't exist for combos).\n"
                 "4. Allowed shapes: `1` (equal weight); the predefined `combo_a`; or "
-                "`s = generate_stats(alpha); <op>(s.returns|s.pnl|s.sharpe, <window>)` where the LAST statement is "
-                "the weight, e.g. `s = generate_stats(alpha); ts_arg_max(s.returns, 120)` or "
+                "`s = generate_stats(alpha); <op>(s.<member>, <window>)` where the LAST statement is the weight, "
+                "e.g. `s = generate_stats(alpha); ts_arg_max(s.returns, 120)` or "
                 "`s = generate_stats(alpha); ts_ir(s.returns, 500)`.\n"
                 f"Propose {n} DIVERSE, VALID combos following the shapes above.\n"
-                f"=== COMBO OPERATORS (non-group only) ===\n{op_summary}\nReturn ONLY a JSON array of combo strings.")
+                f"=== COMBO OPERATORS (non-group only) ===\n{op_summary}\n{_op_examples('COMBO')}Return ONLY a JSON array of combo strings.")
     progress(message=f"writing {kind} expressions…")
     res = L.MultiLLM(chain).generate_list(meta, n=n)
     exprs = [e.strip() for e in res.expressions if e.strip()]
@@ -204,7 +244,7 @@ def suggest(kind, region, delay, instrument, universe, n, own, progress) -> dict
                 if arg.strip() != "alpha":                       # generate_stats takes ONLY alpha
                     return False
             for member in _re.findall(r"\bstats?\s*\.\s*(\w+)", e) + _re.findall(r"\bs\s*\.\s*(\w+)", e):
-                if member.lower() not in ("returns", "pnl", "sharpe"):   # no hallucinated stats
+                if member.lower() not in STAT_MEMBERS:                   # no hallucinated stats
                     return False
             return True
         exprs = [e for e in exprs if _combo_ok(e)] or ["1"]      # never return nothing

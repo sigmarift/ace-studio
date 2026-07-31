@@ -17,6 +17,7 @@ export function OperatorAtlas() {
   const [ops, setOps] = useState<Op[]>([]);
   const [use, setUse] = useState<Record<string, Insight>>({});
   const [q, setQ] = usePersistentState("ops:q", "");
+  const [scope, setScope] = usePersistentState("ops:scope", "REGULAR");   // REGULAR|SELECTION|COMBO|ALL
   const [onlyEdited, setOnlyEdited] = usePersistentState("ops:edited", false);
   const [onlyNoted, setOnlyNoted] = usePersistentState("ops:noted", false);
   const [busy, setBusy] = useState(false);
@@ -50,11 +51,17 @@ export function OperatorAtlas() {
   }
 
   const view = useMemo(() => ops.filter((o) => {
+    if (scope !== "ALL" && (o.scope || "REGULAR") !== scope) return false;
     if (q && !o.name.toLowerCase().includes(q.toLowerCase())) return false;
     if (onlyEdited && !o.user_edited) return false;
     if (onlyNoted && !(o.notes || "").trim()) return false;
     return true;
-  }), [ops, q, onlyEdited, onlyNoted]);
+  }), [ops, q, scope, onlyEdited, onlyNoted]);
+  const scopeCounts = useMemo(() => {
+    const m: Record<string, number> = { REGULAR: 0, SELECTION: 0, COMBO: 0 };
+    ops.forEach((o) => { const s = o.scope || "REGULAR"; m[s] = (m[s] || 0) + 1; });
+    return m;
+  }, [ops]);
 
   const edited = ops.filter((o) => o.user_edited).length;
 
@@ -64,7 +71,10 @@ export function OperatorAtlas() {
         <div className="dx-head">
           <b>Operator Lab</b>
           <span className="mut">{ops.length} operators · {edited} edited by you</span>
-          <input placeholder="filter…" value={q} onChange={(e) => setQ(e.target.value)} style={{ maxWidth: 200, marginLeft: "auto" }} />
+          <input placeholder="filter…" value={q} onChange={(e) => setQ(e.target.value)} style={{ maxWidth: 180, marginLeft: "auto" }} />
+          {(["REGULAR", "SELECTION", "COMBO", "ALL"] as const).map((s) =>
+            <span key={s} className={"pill" + (scope === s ? " on" : "")} onClick={() => setScope(s)}>
+              {s.toLowerCase()}{s !== "ALL" ? ` ${scopeCounts[s] || 0}` : ""}</span>)}
           <span className={"pill" + (onlyNoted ? " on" : "")} onClick={() => setOnlyNoted((v) => !v)}>with notes</span>
           <span className={"pill" + (onlyEdited ? " on" : "")} onClick={() => setOnlyEdited((v) => !v)}>my edits</span>
           <button className="btn ghost sm" onClick={seed} disabled={busy}>{busy ? <><span className="spin" /> Rebuilding…</> : "↻ Rebuild From Account"}</button>
@@ -87,6 +97,7 @@ export function OperatorAtlas() {
                 <div key={o.name} className="panel" style={{ padding: "10px 12px", boxShadow: "none", borderColor: o.user_edited ? "var(--acc)" : "var(--line)" }}>
                   <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
                     <b style={{ color: "var(--acc)" }}>{o.name}</b>
+                    <span className="mut" style={{ fontSize: 9, textTransform: "uppercase", letterSpacing: ".4px" }}>{o.scope}</span>
                     {o.user_edited ? <span className="badge ok">edited</span> : null}
                     {u ? <span className="mut" style={{ fontSize: 11 }}>used {u.count}×</span> : null}
                     <button className="btn ghost sm" style={{ marginLeft: "auto" }}

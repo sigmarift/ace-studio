@@ -74,13 +74,33 @@ def _cols(df):
     return name_col, def_col, scope_col
 
 
-def seed() -> dict:
-    """(Re)seed the reference from the live operator list. Protects user-edited rows.
+def migrate_schema() -> None:
+    """Ensure operator_ref has the composite (name, scope) primary key. An earlier build used a
+    name-only PK (REGULAR-only); migrate it in place, preserving any user-edited rows."""
+    from sqlalchemy import inspect, text
+    from app.db.base import engine, init_db
+    insp = inspect(engine)
+    if "operator_ref" in insp.get_table_names():
+        pk = insp.get_pk_constraint("operator_ref").get("constrained_columns", [])
+        if pk == ["name"]:
+            with engine.begin() as conn:
+                conn.execute(text("ALTER TABLE operator_ref RENAME TO operator_ref_old"))
+            init_db()   # recreate operator_ref with the composite PK
+            with engine.begin() as conn:
+                conn.execute(text(
+                    "INSERT OR IGNORE INTO operator_ref "
+                    "(name, scope, signature, params_json, example, notes, user_edited, updated_at) "
+                    "SELECT name, COALESCE(scope, 'REGULAR'), signature, params_json, example, notes, "
+                    "user_edited, updated_at FROM operator_ref_old"))
+                conn.execute(text("DROP TABLE operator_ref_old"))
+            return
+    init_db()
 
-    Only REGULAR-scope operators are stored: the same operator name (add, multiply, …) also
-    appears under COMBO/SELECTION scope, and since `name` is the primary key, seeding every
-    scope collides. The Operator Lab exists to steer regular alpha generation, so REGULAR is
-    exactly the right set."""
+
+def seed() -> dict:
+    """(Re)seed the reference from the live operator list, across ALL scopes (REGULAR, SELECTION,
+    COMBO). The composite (name, scope) key lets the same operator name live under each scope.
+    Protects user-edited rows."""
     ops = engine.operators_df()   # requires a session; cached after first call
     name_col, def_col, scope_col = _cols(ops)
     if not name_col:
@@ -90,30 +110,34 @@ def seed() -> dict:
     with SessionLocal() as db:
         for _, r in ops.iterrows():
             name = str(r[name_col]).strip()
-            if not name or name == "nan" or name in seen:
+            if not name or name == "nan":
                 continue
-            scope = str(r[scope_col]).strip() if scope_col else "REGULAR"
-            if scope_col and scope.upper() != "REGULAR":
-                continue                       # skip COMBO / SELECTION duplicates
-            seen.add(name)
+            scope = (str(r[scope_col]).strip().upper() if scope_col else "REGULAR") or "REGULAR"
+            if scope not in ("REGULAR", "SELECTION", "COMBO"):
+                scope = "REGULAR"
+            key = (name, scope)
+            if key in seen:
+                continue
+            seen.add(key)
             defn = str(r[def_col]).strip() if def_col else ""
-            scope = "REGULAR"
             params = _parse_definition(defn)
-            example = CURATED.get(name, (None, None))[0] or (defn if "(" in defn else f"{name}(x)")
-            notes = CURATED.get(name, (None, None))[1] or ""
-            row = db.get(M.OperatorRef, name)
+            # Curated examples/notes are REGULAR-operator specific — don't apply them to a
+            # same-named SELECTION/COMBO operator.
+            cur = CURATED.get(name, (None, None)) if scope == "REGULAR" else (None, None)
+            example = cur[0] or (defn if "(" in defn else f"{name}(x)")
+            notes = cur[1] or ""
+            row = db.get(M.OperatorRef, key)
             if row and row.user_edited:
                 continue
             if row:
-                row.scope, row.signature = scope or row.scope, defn or row.signature
+                row.signature = defn or row.signature
                 row.params_json = json.dumps(params)
-                # keep an existing curated example/notes; only fill when empty
                 row.example = row.example or example
                 row.notes = row.notes or notes
                 row.updated_at = time.time()
                 updated += 1
             else:
-                db.add(M.OperatorRef(name=name, scope=scope or "REGULAR", signature=defn,
+                db.add(M.OperatorRef(name=name, scope=scope, signature=defn,
                                      params_json=json.dumps(params), example=example, notes=notes))
                 added += 1
         db.commit()
@@ -149,7 +173,7 @@ def param_spec_map() -> dict:
     try:
         _ensure_seeded()
         with SessionLocal() as db:
-            rows = db.scalars(select(M.OperatorRef)).all()
+            rows = db.scalars(select(M.OperatorRef).where(M.OperatorRef.scope == "REGULAR")).all()
     except Exception:
         return {}
     out = {}

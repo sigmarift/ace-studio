@@ -16,6 +16,7 @@ router = APIRouter()
 
 def on_startup():
     init_db()
+    service.migrate_schema()   # upgrade operator_ref to the composite (name, scope) key if needed
 
 
 @router.get("/list")
