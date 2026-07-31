@@ -51,7 +51,11 @@ export function ResearchProvider({ children }: { children: ReactNode }) {
   const saved = load();
   const [ctx, setCtxState] = useState<Ctx>({ ...DEFAULT_CTX, ...(saved.ctx || {}) });
   const [options, setOptions] = useState<OptRecord[]>([]);
-  const [datasets, setDatasets] = useState<Dataset[]>(saved.datasets || []);
+  // Drop a stale cached dataset list that predates category tags (none of the rows carry a
+  // category) so it can't hide the category badges — it'll be re-fetched fresh on demand.
+  const _rawDs: Dataset[] = saved.datasets || [];
+  const _freshDs = _rawDs.length && !_rawDs.some((d: any) => d.category_id || d.category_name) ? [] : _rawDs;
+  const [datasets, setDatasets] = useState<Dataset[]>(_freshDs);
   const [fields, setFields] = useState<Field[]>(saved.fields || []);
   const [selDatasets, setSelDatasets] = useState<string[]>(saved.selDatasets || []);
   const [selFields, setSelFields] = useState<string[]>(saved.selFields || []);
