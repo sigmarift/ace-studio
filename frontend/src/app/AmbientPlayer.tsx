@@ -66,6 +66,7 @@ export function AmbientPlayer() {
       </button>
       {open ? (
         <div className="amb-pop">
+          <div className="amb-title">♪ Ambient music<span className="amb-x" onClick={() => setOpen(false)} title="Close">✕</span></div>
           <div className="amb-genres">
             {GENRES.map((g) => <span key={g} className={"pill" + (genre === g ? " on" : "")} onClick={() => loadGenre(g, true)}>{g}</span>)}
           </div>
