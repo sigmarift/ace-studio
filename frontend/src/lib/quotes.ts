@@ -81,6 +81,56 @@ export const QUOTES: Quote[] = [
   { text: "Shine bright, then hold the torch for the next researcher.", theme: "together" },
   { text: "The whole team is stronger than the sum of its alphas.", theme: "together" },
   { text: "Happy research — and let's shine together. ✦", theme: "together" },
+
+  // ── More boldness / cold under fire ───────────────────────────────────────
+  { text: "Nerve is a skill. Practise it on small bets first.", theme: "boldness" },
+  { text: "The drawdown is a test of temperament, not of the thesis.", theme: "boldness" },
+  { text: "Ice in the veins, fire in the curiosity.", theme: "boldness" },
+  { text: "Whatever you can do, or dream you can, begin it. Boldness has genius in it.", author: "Goethe", theme: "boldness" },
+  { text: "You miss 100% of the shots you don't take.", author: "Wayne Gretzky", theme: "boldness" },
+  { text: "Act on the signal, not on the fear.", theme: "boldness" },
+  { text: "The comfort zone is a beautiful place, but nothing ever grows there.", theme: "boldness" },
+  { text: "Hold your nerve when the p-value tempts you to quit early.", theme: "boldness" },
+
+  // ── More choices / focus ──────────────────────────────────────────────────
+  { text: "The best researchers are ruthless about what they ignore.", theme: "choices" },
+  { text: "A narrow question is a gift to your future self.", theme: "choices" },
+  { text: "You have exactly one attention. Spend it like capital.", theme: "choices" },
+  { text: "Perfect is the enemy of shipped.", theme: "choices" },
+  { text: "Decide with the data you have, not the data you wish you had.", theme: "choices" },
+  { text: "Two good paths? Pick one fully rather than both halfway.", theme: "choices" },
+  { text: "The idea you protect from testing is the one costing you most.", theme: "choices" },
+  { text: "Prune early, harvest often.", theme: "choices" },
+
+  // ── More research rigor ───────────────────────────────────────────────────
+  { text: "Correlation is a hint, not a verdict.", theme: "research" },
+  { text: "Measure twice, neutralise once.", theme: "research" },
+  { text: "The plot that surprises you is the one worth trusting.", theme: "research" },
+  { text: "Reproducibility is respect — for your future self and your team.", theme: "research" },
+  { text: "No matter how beautiful, a theory that fails the holdout is wrong.", theme: "research" },
+  { text: "Slow is smooth, smooth is robust.", theme: "research" },
+  { text: "Log the failed run; it's half of tomorrow's insight.", theme: "research" },
+  { text: "Turnover is the tax on your conviction — pay it deliberately.", theme: "research" },
+  { text: "The map is not the territory; the backtest is not the market.", theme: "research" },
+  { text: "Curiosity, then discipline. In that order, every time.", theme: "research" },
+
+  // ── More teamwork / helping each other ────────────────────────────────────
+  { text: "The question you're afraid to ask is the one the whole team needs.", theme: "teamwork" },
+  { text: "Debug together; the second pair of eyes is free alpha.", theme: "teamwork" },
+  { text: "A good review makes the work better and the person bigger.", theme: "teamwork" },
+  { text: "Leave the codebase kinder than you found it.", theme: "teamwork" },
+  { text: "Generosity with knowledge compounds faster than any signal.", theme: "teamwork" },
+  { text: "If you want to go deep, bring someone with you.", theme: "teamwork" },
+  { text: "Celebrate a teammate's alpha like it's your own — soon it will be.", theme: "teamwork" },
+
+  // ── More shine together ───────────────────────────────────────────────────
+  { text: "One lamp lights another and loses nothing.", theme: "together" },
+  { text: "Build the ladder, then hold it steady for the next climber.", theme: "together" },
+  { text: "The team that shares its edge keeps discovering new ones.", theme: "together" },
+  { text: "We win quietly, together, one honest test at a time.", theme: "together" },
+  { text: "Your best work is a light for someone still finding theirs.", theme: "together" },
+  { text: "Rise by lifting others.", author: "Robert Ingersoll", theme: "together" },
+  { text: "Strong alone, unstoppable together.", theme: "together" },
 ];
 
 // A stable, per-browser seed. If we ever expose the BRAIN username we can pass it in; until
