@@ -16,6 +16,15 @@ interface Twin {
 }
 interface Sim { dataset_id: string; name: string; category?: string; score: number; ai_related?: boolean; ai_reason?: string; }
 
+// Category → pillar → colour (matches the backend three-pillar map / the BRAIN guide).
+const PILLAR: Record<string, string> = {
+  fundamental: "iv", earnings: "iv", analyst: "exp", sentiment: "exp", macro: "exp",
+  option: "pos", short_interest: "pos", shortinterest: "pos", institutions: "pos", insiders: "pos",
+  news: "ctx", social_media: "ctx", socialmedia: "ctx",
+};
+const PILLAR_COLOR: Record<string, string> = { iv: "#34d399", exp: "#60a5fa", pos: "#a78bfa", ctx: "#fb923c", other: "#94a3b8" };
+const pillarColor = (cat?: string) => PILLAR_COLOR[PILLAR[String(cat || "").toLowerCase().replace(/[\s-]/g, "_")] || "other"];
+
 // The Knowledge Graph surfaces what the DB has learned across every fetch. Relationships are
 // found in two stages: (1) a fast lexical pass (token cosine over names/descriptions) proposes
 // candidates, and (2) an optional AI verification prunes coincidental word-matches so only
@@ -106,6 +115,36 @@ export function KnowledgeGraph() {
           </div>
         ))}
       </div>
+
+      {/* visual relationship graph — base dataset at centre, twins/related on a ring, coloured by pillar */}
+      {(twins && twins.length) || showSim.length ? (() => {
+        const nodes = [
+          ...showTwins.slice(0, 8).map((t) => ({ id: t.dataset_id, cat: t.category, sub: t.region })),
+          ...showSim.slice(0, 6).map((s) => ({ id: s.dataset_id, cat: s.category, sub: "same region" })),
+        ];
+        const cx = 320, cy = 110, R2 = 90;
+        return (
+          <div className="panel" style={{ padding: 12 }}>
+            <div className="dx-head"><b>Relationship Graph · {name}</b>
+              <span className="mut" style={{ fontSize: 11 }}>
+                {(["iv", "exp", "pos", "ctx"] as const).map((p) => <span key={p} style={{ marginLeft: 10 }}><span style={{ display: "inline-block", width: 8, height: 8, borderRadius: 8, background: PILLAR_COLOR[p], marginRight: 4 }} />{{ iv: "Intrinsic", exp: "Expectations", pos: "Positioning", ctx: "Context" }[p]}</span>)}
+              </span></div>
+            <svg viewBox="0 0 640 220" width="100%" height="220" style={{ background: "var(--surface-2)", borderRadius: 8 }}>
+              {nodes.map((n, i) => {
+                const a = (i / Math.max(1, nodes.length)) * 2 * Math.PI - Math.PI / 2;
+                const x = cx + R2 * Math.cos(a), y = cy + R2 * Math.sin(a);
+                return <g key={i}>
+                  <line x1={cx} y1={cy} x2={x} y2={y} stroke="var(--line)" strokeWidth="1" />
+                  <circle cx={x} cy={y} r="7" fill={pillarColor(n.cat)} />
+                  <text x={x} y={y - 10} fontSize="9" fill="var(--mut)" textAnchor="middle">{n.id}</text>
+                </g>;
+              })}
+              <circle cx={cx} cy={cy} r="11" fill="var(--acc)" />
+              <text x={cx} y={cy + 24} fontSize="10" fill="var(--fg)" textAnchor="middle">{pick || name}</text>
+            </svg>
+          </div>
+        );
+      })() : null}
 
       <div className="dx-split" style={{ flex: 1, minHeight: 0 }}>
         {/* twins */}
