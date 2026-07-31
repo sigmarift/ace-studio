@@ -579,6 +579,56 @@ def operators_list() -> list:
             for n, s in sorted(reg._sigs.items())]
 
 
+_TEMPLATIZE_SKIP = _GROUP_IDENTS | {"true", "false", "nan", "inf", "none"}
+
+
+def templatize(expr: str) -> dict:
+    """Turn a concrete expression back into a TEMPLATE: replace each datafield with {field}/
+    {field2}/… placeholders, and map each field to its dataset (from the knowledge DB) so the user
+    knows which dataset to retry with. Operators, group identifiers and numbers are left alone."""
+    import re as _re
+    try:
+        ast = V.parse(expr)
+    except Exception:
+        return {"template": expr, "fields": [], "datasets": [], "multi": False, "error": "could not parse"}
+    # Operators are Call.name strings (not Ident nodes), so any Ident here is a datafield, a group
+    # identifier or a literal — no operator list / network needed.
+    names, stack = [], [ast]
+    while stack:
+        n = stack.pop()
+        if isinstance(n, V.Ident):
+            nm = n.name
+            if nm.lower() not in _TEMPLATIZE_SKIP:
+                names.append(nm)
+        elif isinstance(n, V.Call):
+            stack.extend(n.args)
+        elif isinstance(n, V.KwArg):
+            stack.append(n.value)
+        elif isinstance(n, V.Unary):
+            stack.append(n.operand)
+        elif isinstance(n, V.BinOp):
+            stack.extend([n.left, n.right])
+        elif isinstance(n, V.Seq):
+            stack.extend(n.statements)
+    distinct = list(dict.fromkeys(names))
+    mapping = {f: ("{field}" if i == 0 else "{field2}" if i == 1 else "{field%d}" % (i + 1))
+               for i, f in enumerate(distinct)}
+    template = expr
+    for f, ph in mapping.items():
+        template = _re.sub(r"(?<![\w.])" + _re.escape(f) + r"(?![\w])", ph, template)
+
+    from app.db.base import SessionLocal
+    from app.db import models as M
+    from sqlalchemy import select
+    fields_out = []
+    with SessionLocal() as db:
+        for f in distinct:
+            row = db.scalar(select(M.Field).where(M.Field.field_id == f))
+            fields_out.append({"id": f, "dataset_id": (row.dataset_id if row else ""), "type": (row.type if row else "MATRIX")})
+    return {"template": template, "fields": fields_out, "multi": len(distinct) > 1,
+            "datasets": list(dict.fromkeys(x["dataset_id"] for x in fields_out if x["dataset_id"]))}
+
+
 # ── prompt library ───────────────────────────────────────────────────────────────────
 
 def list_prompts(scope: str = "") -> list:

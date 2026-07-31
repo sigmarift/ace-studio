@@ -68,6 +68,16 @@ def job(jid: str):
     return j
 
 
+class TemplatizeReq(BaseModel):
+    expression: str
+
+
+@router.post("/templatize")
+def templatize(req: TemplatizeReq):
+    """Turn a concrete expression into a {field}/{field2} template + its datasets, for reuse."""
+    return service.templatize(req.expression)
+
+
 class ValidateReq(BaseModel):
     expressions: list[str]
     fields: list[dict] = []

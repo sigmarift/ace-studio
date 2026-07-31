@@ -1,8 +1,11 @@
 import { useEffect, useMemo, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { api } from "../../lib/api";
 import { useToast } from "../../lib/toast";
 
 const num = (v: any) => (v == null ? "—" : (+v).toFixed(3));
+// A near-miss worth retrying: didn't pass, but |Sharpe| > 1 and |fitness| > 0.7.
+const nearMiss = (r: any) => !r.passed && Math.abs(r.sharpe || 0) > 1 && Math.abs(r.fitness || 0) > 0.7;
 
 interface Row {
   alpha_id: string; expr: string; region: string; delay: number; universe: string;
@@ -14,8 +17,24 @@ interface Insight { operator: string; count: number; avg_fitness: number; }
 // Results & Analytics: filter/sort/CSV over every stored simulation result with the full
 // per-metric verdict, plus the operator-fitness insights that feed generation.
 export function ResultsAnalytics() {
-  const { toast } = useToast();
+  const { toast, toastErr } = useToast();
+  const nav = useNavigate();
   const [rows, setRows] = useState<Row[]>([]);
+  const [busyReuse, setBusyReuse] = useState("");
+
+  // Turn a near-miss expression back into a template ({field}/{field2}) and open it in Template
+  // Studio, with the retry dataset(s) noted so the user knows which data to select.
+  async function reuse(r: Row) {
+    setBusyReuse(r.alpha_id || r.expr);
+    const d = await api.post<any>("/generate/templatize", { expression: r.expr });
+    setBusyReuse("");
+    if (d.error) return toastErr(d.error);
+    localStorage.setItem("ace2:tpl:text", JSON.stringify(d.template));
+    localStorage.setItem("ace2:tpl:multi", JSON.stringify(!!d.multi));
+    localStorage.setItem("ace2:tpl:retry", JSON.stringify(d.datasets || []));
+    toast(d.datasets?.length ? `Template ready — retry with dataset(s): ${d.datasets.join(", ")}.` : "Template ready in Template Studio.", "ok");
+    nav("/templates");
+  }
   const [rate, setRate] = useState<{ passed: number; total: number; success_rate: number }>({ passed: 0, total: 0, success_rate: 0 });
   const [insights, setInsights] = useState<Insight[]>([]);
   const [q, setQ] = useState("");
@@ -85,15 +104,19 @@ export function ResultsAnalytics() {
           </div>
           <div className="panel-scroll">
             {!view.length ? <div className="empty">No results yet — Generate → Simulate.</div> :
-              <table><thead><tr><th></th><th>alpha</th><th>Sharpe</th><th>Fit</th><th>Turn</th><th>tag</th><th>why not</th></tr></thead>
+              <table><thead><tr><th></th><th>alpha</th><th>Sharpe</th><th>Fit</th><th>Turn</th><th>why not</th><th>retry</th></tr></thead>
                 <tbody>{view.map((r, i) => (
                   <tr key={i}>
                     <td>{r.passed ? <span style={{ color: "var(--ok)" }}>✓</span> : <span style={{ color: "var(--bad)" }}>✗</span>}</td>
                     <td>{r.alpha_id ? <a href={`https://platform.worldquantbrain.com/alpha/${r.alpha_id}`} target="_blank" rel="noopener"><code>{r.alpha_id}</code></a> : "—"}
                       <div className="mut" style={{ fontSize: 11 }}>{(r.expr || "").slice(0, 34)}</div></td>
                     <td>{num(r.sharpe)}</td><td>{num(r.fitness)}</td><td>{r.turnover == null ? "—" : (r.turnover * 100).toFixed(0) + "%"}</td>
-                    <td className="mut" style={{ fontSize: 11 }}>{r.tag || "—"}</td>
                     <td className="mut" style={{ fontSize: 11 }}>{(r.reasons || []).slice(0, 2).join(", ")}</td>
+                    <td>{nearMiss(r) ?
+                      <button className="btn ghost sm" title="Has potential — reuse as a template with the same dataset"
+                        onClick={() => reuse(r)} disabled={!!busyReuse}>
+                        {busyReuse === (r.alpha_id || r.expr) ? <span className="spin" /> : "⟳ template"}</button>
+                      : null}</td>
                   </tr>))}</tbody></table>}
           </div>
         </div>

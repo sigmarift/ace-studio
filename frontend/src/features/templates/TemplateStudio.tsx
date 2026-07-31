@@ -44,6 +44,8 @@ export function TemplateStudio() {
   const [ops, setOps] = useState<Op[]>([]);
   const [busy, setBusy] = useState(false);       // Preview & validate
   const [busyS, setBusyS] = useState(false);     // Suggest from data
+  // Datasets to retry with, set when a near-miss result is reused as a template.
+  const [retryDs, setRetryDs] = useState<string[]>(() => { try { return JSON.parse(localStorage.getItem("ace2:tpl:retry") || "[]"); } catch { return []; } });
   const taRef = useRef<HTMLTextAreaElement>(null);
 
   // ── operator autocomplete ────────────────────────────────────────────────────────
@@ -177,6 +179,12 @@ export function TemplateStudio() {
           <span className="tpl-tag">{"{field}"} single · {"{field2}"} multi · type an operator, Tab / ↑↓ + Enter</span>
         </div>
         <div className="tpl-body">
+          {retryDs.length ? (
+            <div className="mut" style={{ fontSize: 12, color: "var(--acc)", background: "var(--acc-weak)", padding: "8px 10px", borderRadius: 8, marginBottom: 8 }}>
+              ⟳ Reused from a near-miss. Retry with dataset id(s): <b>{retryDs.join(", ")}</b> — fetch them in the Data Explorer and select their fields, then Preview.
+              <span className="pill sm" style={{ marginLeft: 8 }} onClick={() => { localStorage.removeItem("ace2:tpl:retry"); setRetryDs([]); }}>dismiss</span>
+            </div>
+          ) : null}
           <div className="tpl-editor">
             <textarea
               ref={taRef} value={tmpl} spellCheck={false}
