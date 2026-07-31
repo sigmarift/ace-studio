@@ -20,6 +20,7 @@ from sqlalchemy import func, select
 from app.db.base import SessionLocal
 from app.db import models as M
 
+DELIM = "|||"
 _TOKEN = re.compile(r"[a-z0-9]+")
 _STOP = {"the", "a", "an", "of", "and", "or", "for", "to", "in", "on", "by", "with",
          "data", "dataset", "value", "score", "field", "based", "is", "are", "this"}
@@ -165,6 +166,69 @@ def judge_relationships(base_id: str, region: str, delay: int, candidates: list,
         v = verdicts.get(i, {"related": True, "reason": ""})
         judged.append({**c, "ai_related": v["related"], "ai_reason": v["reason"]})
     return {"judged": judged, "provider": res.provider}
+
+
+def cross_region_concepts(min_regions: int = 2, limit: int = 60) -> list:
+    """Datasets whose SAME id is catalogued in >= min_regions regions — the reliable cross-region
+    concepts (exact id match, no lexical guessing)."""
+    with SessionLocal() as db:
+        rows = db.scalars(select(M.Dataset)).all()
+    by_id: dict = {}
+    for r in rows:
+        e = by_id.setdefault(r.dataset_id, {"dataset_id": r.dataset_id, "name": r.name,
+                                            "category": r.category, "regions": set()})
+        e["regions"].add(r.region)
+    out = [{**v, "regions": sorted(v["regions"])} for v in by_id.values() if len(v["regions"]) >= min_regions]
+    out.sort(key=lambda x: -len(x["regions"]))
+    return out[:limit]
+
+
+def analyze_cross_region(min_regions: int = 2, progress=None) -> dict:
+    """AI pass over the cross-region concepts: rate how worthwhile each is to research across its
+    regions (to diversify / test faster) and why, based on its CATEGORY — not word overlap."""
+    concepts = cross_region_concepts(min_regions)
+    n_regions = 0
+    with SessionLocal() as db:
+        n_regions = db.scalar(select(func.count(func.distinct(M.Dataset.region)))) or 0
+    if n_regions < min_regions:
+        return {"enough_regions": False, "regions_known": n_regions, "concepts": []}
+    if not concepts:
+        return {"enough_regions": True, "regions_known": n_regions, "concepts": [], "note": "No shared cross-region concepts yet."}
+    from app.brain import engine  # noqa: F401
+    import llm_providers as L
+    import keys as keymgr
+    chain = L.default_chain(keymgr.get_preferred())
+    if not chain:
+        return {"enough_regions": True, "regions_known": n_regions, "concepts": concepts,
+                "note": "Add an LLM key in Settings for the AI rating."}
+    take = concepts[:40]
+    lst = "\n".join(f"{i + 1}. {c['name'] or c['dataset_id']} [{c['category'] or 'uncategorised'}] "
+                    f"in regions {', '.join(c['regions'])}" for i, c in enumerate(take))
+    meta = (
+        "You advise which CROSS-REGION data concepts are most worth exploiting on WorldQuant BRAIN. Each item "
+        "below is the SAME dataset available in several regions. Judge — from its data CATEGORY and how that "
+        "kind of signal typically travels across markets — how promising it is to research the same idea across "
+        "those regions to diversify and test faster. Do NOT rate on the name wording; rate on the mechanism.\n"
+        + lst +
+        f"\nReturn ONLY a JSON array of {len(take)} strings, each: index {DELIM} high|medium|low {DELIM} one-line reason\n")
+    if progress:
+        progress(message=f"rating {len(take)} cross-region concepts…")
+    res = L.MultiLLM(chain).generate_list(meta, n=len(take))
+    ranked = {}
+    for s in res.expressions:
+        parts = [p.strip() for p in str(s).split(DELIM)]
+        if len(parts) >= 2:
+            try:
+                idx = int("".join(ch for ch in parts[0] if ch.isdigit())) - 1
+            except ValueError:
+                continue
+            ranked[idx] = {"rating": parts[1].lower(), "reason": parts[2] if len(parts) > 2 else ""}
+    out = []
+    for i, c in enumerate(take):
+        out.append({**c, **ranked.get(i, {"rating": "", "reason": ""})})
+    order = {"high": 0, "medium": 1, "low": 2, "": 3}
+    out.sort(key=lambda x: order.get(x.get("rating", ""), 3))
+    return {"enough_regions": True, "regions_known": n_regions, "concepts": out, "provider": res.provider}
 
 
 def datasets_in_category(category: str, region: str = "", limit: int = 300) -> list:

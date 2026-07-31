@@ -31,6 +31,8 @@ export function KnowledgeGraph() {
   const [similar, setSimilar] = usePersistentState<Sim[]>("kg:similar", []);
   const [name, setName] = usePersistentState("kg:name", "");
   const [aiOnly, setAiOnly] = usePersistentState("kg:aionly", false);
+  const [xr, setXr] = usePersistentState<any | null>("kg:xr", null);   // AI cross-region analysis
+  const [xrBusy, setXrBusy] = useState(false);
   const [busy, setBusy] = useState("");   // "" | "twins" | "similar"
 
   useEffect(() => { api.get<Overview>("/knowledge/overview").then(setOv); }, []);
@@ -70,6 +72,18 @@ export function KnowledgeGraph() {
   const showTwins = (twins || []).filter((t) => !aiOnly || t.ai_related !== false);
   const showSim = similar.filter((t) => !aiOnly || t.ai_related !== false);
 
+  async function analyzeCrossRegion() {
+    setXrBusy(true);
+    const start = await api.post<any>("/knowledge/cross-region", {});
+    if (start.error || !start.job_id) { setXrBusy(false); return toastErr(start.error || "Could not start."); }
+    let s: any = {}; for (; ;) { s = await api.get(`/knowledge/jobs/${start.job_id}`); if (s.status !== "running") break; await new Promise((r) => setTimeout(r, 1400)); }
+    setXrBusy(false);
+    if (s.status !== "done") return toastErr(s.error || s.status);
+    setXr(s.result);
+    const n = (s.result?.concepts || []).length;
+    toast(s.result?.enough_regions ? `Analysed ${n} cross-region concept(s).` : "Need datasets in ≥2 regions first.", n ? "ok" : "warn");
+  }
+
   function researchHere(region: string, delay: number) {
     R.setCtx({ region, delay });
     toast(`Working region set to ${region} · D${delay}. Fetch its datasets in the Data Explorer, then research.`);
@@ -96,10 +110,11 @@ export function KnowledgeGraph() {
       <div className="dx-split" style={{ flex: 1, minHeight: 0 }}>
         {/* twins */}
         <div className="panel dx-panel">
-          <div className="dx-head"><b>Cross-Region Twins</b>
-            <span className="mut">The same concept in other regions</span>
-            {(twins || []).length ? <button className="btn ghost sm" style={{ marginLeft: "auto" }} onClick={() => verify("twins")} disabled={!!busy}>
-              {busy === "twins" ? <><span className="spin" /> Verifying…</> : "✦ Verify With AI"}</button> : null}
+          <div className="dx-head"><b>Cross-Region Concepts</b>
+            <span className="mut">The same concept across regions</span>
+            <button className="btn ghost sm" style={{ marginLeft: "auto" }} onClick={analyzeCrossRegion} disabled={xrBusy || !enoughRegions}
+              title={enoughRegions ? "Let AI parse all fetched datasets and rate the best cross-region opportunities" : "Fetch datasets in ≥2 regions first"}>
+              {xrBusy ? <><span className="spin" /> Analysing…</> : "✦ Analyze Cross-Region (AI)"}</button>
           </div>
           <div style={{ display: "flex", gap: 8, marginBottom: 8 }}>
             <input placeholder="Dataset id (e.g. news18)" value={pick}
@@ -115,7 +130,23 @@ export function KnowledgeGraph() {
                 <span className={"pill" + (aiOnly ? " on" : "")} onClick={() => setAiOnly((v) => !v)}>AI-approved only</span> : null}
             </div>}
           <div className="panel-scroll">
-            {!enoughRegions ? <div className="empty">Cross-region twins need datasets fetched in at least 2 regions — you currently have {regionsFetched}. Fetch datasets in another region (Data Explorer) first.</div> :
+            {xr?.concepts?.length ? (
+              <div style={{ marginBottom: 12 }}>
+                <div className="dx-head"><b>AI Cross-Region Opportunities</b>{xr.provider ? <span className="mut">via {xr.provider}</span> : null}</div>
+                <table><thead><tr><th>Concept</th><th>Regions</th><th>Rating</th><th>Research</th></tr></thead>
+                  <tbody>{xr.concepts.slice(0, 30).map((c: any, i: number) => (
+                    <tr key={i}>
+                      <td><code>{c.dataset_id}</code>{c.category ? <span className="cat-tag">{c.category}</span> : null}
+                        <div className="mut sub">{(c.name || "").slice(0, 34)}</div>
+                        {c.reason ? <div className="mut sub" style={{ fontStyle: "italic" }}>{c.reason}</div> : null}</td>
+                      <td className="mut" style={{ fontSize: 11 }}>{(c.regions || []).join(", ")}</td>
+                      <td><span className="badge" style={{ background: c.rating === "high" ? "var(--ok-weak)" : c.rating === "low" ? "var(--bad-weak)" : "var(--faint)", color: c.rating === "high" ? "var(--ok)" : c.rating === "low" ? "var(--bad)" : "var(--mut)" }}>{c.rating || "—"}</span></td>
+                      <td>{(c.regions || []).map((rg: string) => <button key={rg} className="btn ghost sm" style={{ marginRight: 4, marginBottom: 3 }} onClick={() => researchHere(rg, R.ctx.delay)}>{rg} →</button>)}</td>
+                    </tr>))}</tbody></table>
+              </div>
+            ) : null}
+            {xr && !xr.enough_regions ? <div className="empty">Cross-region analysis needs datasets in at least 2 regions — you have {xr.regions_known}. Fetch datasets in another region first.</div> : null}
+            {!enoughRegions ? <div className="empty">Cross-region concepts need datasets fetched in at least 2 regions — you currently have {regionsFetched}. Fetch datasets in another region (Data Explorer) first.</div> :
               twins === null ? <div className="empty">Enter a dataset id (fetch datasets in the Data Explorer first, in two or more regions).</div> :
               !showTwins.length ? <div className="empty">No same-category twins for “{name}” in your other fetched regions yet.</div> :
                 <table><thead><tr><th>Region</th><th>Dataset</th><th>Match</th><th></th></tr></thead>

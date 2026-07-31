@@ -48,6 +48,14 @@ class JudgeReq(BaseModel):
     candidates: list[dict] = []
 
 
+@router.post("/cross-region")
+def cross_region():
+    """AI analysis of which shared cross-region concepts are most worth exploiting."""
+    def task(progress, should_cancel):
+        return service.analyze_cross_region(min_regions=2, progress=progress)
+    return {"job_id": jobs.submit("knowledge-xregion", task)}
+
+
 @router.post("/judge")
 def judge(req: JudgeReq):
     """Run an AI relevance check over lexical candidates (background — it calls an LLM)."""
