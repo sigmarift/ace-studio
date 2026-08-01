@@ -28,6 +28,7 @@ import { SessionProvider, useSession } from "../lib/session";
 import { LoginGate } from "./LoginGate";
 import { JobTray } from "./JobTray";
 import { DailyQuote } from "./DailyQuote";
+import { BreatheCompanion } from "./BreatheCompanion";
 import { CommandPalette } from "./CommandPalette";
 import { api } from "../lib/api";
 import type { NavGroup } from "./types";
@@ -91,6 +92,7 @@ export function App() {
         </div>
         <CommandPalette nav={nav} open={cmdOpen} setOpen={setCmdOpen} />
         <JobTray />
+        <BreatheCompanion />
         </SessionProvider>
       </ResearchProvider>
     </ToastProvider>

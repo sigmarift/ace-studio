@@ -1,0 +1,54 @@
+/* Breathing companion — a calm, paced-breath orb shown while a job runs. Bottom-centre so it
+   stays clear of the Job Tray (bottom-left) and toasts (bottom-right). Pure CSS; no deps. */
+.breathe {
+  position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%);
+  z-index: 850; display: flex; flex-direction: column; align-items: center; gap: 10px;
+  padding: 16px 22px 14px; border-radius: 16px;
+  background: color-mix(in srgb, var(--surface) 88%, transparent);
+  border: 1px solid var(--line); box-shadow: var(--shadow);
+  backdrop-filter: blur(6px); animation: breathe-in .3s ease both;
+}
+@keyframes breathe-in { from { opacity: 0; transform: translate(-50%, 8px); } to { opacity: 1; transform: translate(-50%, 0); } }
+
+.breathe-x {
+  position: absolute; top: 6px; right: 8px; border: none; background: none; cursor: pointer;
+  color: var(--mut); font-size: 13px; line-height: 1; padding: 2px;
+}
+.breathe-x:hover { color: var(--fg); }
+
+/* The orb: expands on the inhale, holds, contracts on the exhale (14s cycle = 4 + 4 + 6). */
+.breathe-orb {
+  position: relative; width: 68px; height: 68px; border-radius: 50%;
+  display: flex; align-items: center; justify-content: center;
+  background: radial-gradient(circle at 50% 45%, var(--acc-2), var(--acc));
+  box-shadow: 0 0 26px var(--acc-weak), inset 0 0 14px #ffffff22;
+  animation: breathe-scale 14s ease-in-out infinite;
+}
+@keyframes breathe-scale {
+  0%     { transform: scale(.68); }
+  28.57% { transform: scale(1.18); }   /* inhale (0–4s) */
+  57.14% { transform: scale(1.18); }   /* hold   (4–8s) */
+  100%   { transform: scale(.68); }    /* exhale (8–14s) */
+}
+
+.breathe-phase {
+  position: absolute; font-size: 12px; font-weight: 700; letter-spacing: .5px;
+  color: var(--acc-fg); text-transform: uppercase; opacity: 0;
+}
+.p-still { opacity: 0; }   /* only shown under reduced motion */
+.p-in   { animation: ph-in 14s ease-in-out infinite; }
+.p-hold { animation: ph-hold 14s ease-in-out infinite; }
+.p-out  { animation: ph-out 14s ease-in-out infinite; }
+@keyframes ph-in   { 0% { opacity: 1; } 25% { opacity: 1; } 30%, 100% { opacity: 0; } }
+@keyframes ph-hold { 0%, 28% { opacity: 0; } 33%, 54% { opacity: 1; } 59%, 100% { opacity: 0; } }
+@keyframes ph-out  { 0%, 57% { opacity: 0; } 62%, 96% { opacity: 1; } 100% { opacity: 1; } }
+
+.breathe-line { font-size: 12.5px; color: var(--fg); text-align: center; max-width: 220px; }
+
+/* Reduced motion: no pulsing — a still orb with a calm caption. */
+@media (prefers-reduced-motion: reduce) {
+  .breathe, .breathe-orb, .p-in, .p-hold, .p-out { animation: none; }
+  .breathe-orb { transform: scale(1); }
+  .p-in, .p-hold, .p-out { opacity: 0; }
+  .p-still { opacity: 1; }
+}
