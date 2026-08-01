@@ -120,6 +120,17 @@ def seed() -> dict:
                 continue
             seen.add(key)
             defn = str(r[def_col]).strip() if def_col else ""
+
+            # Normalize signatures whose canonical form differs from the raw API definition.
+            NORMALIZE_SIGNATURES = {
+                "ts_backfill": {
+                    r"lookback\s*=\s*d": "d",
+                },
+            }
+
+            for pattern, replacement in NORMALIZE_SIGNATURES.get(name, {}).items():
+                defn = re.sub(pattern, replacement, defn, flags=re.IGNORECASE)
+
             params = _parse_definition(defn)
             # Curated examples/notes are REGULAR-operator specific — don't apply them to a
             # same-named SELECTION/COMBO operator.
