@@ -187,19 +187,37 @@ def param_spec_map() -> dict:
     return out
 
 
-def update_op(name: str, example: str | None = None, notes: str | None = None) -> dict:
+def update_op(
+    name: str,
+    scope: str = "REGULAR",
+    example: str | None = None,
+    notes: str | None = None,
+) -> dict:
+    scope = (scope or "REGULAR").upper()
+
     with SessionLocal() as db:
-        row = db.get(M.OperatorRef, name)
+        row = db.get(M.OperatorRef, (name, scope))
         if not row:
-            return {"error": "no such operator"}
+            return {
+                "error": f"no such operator '{name}' in scope '{scope}'"
+            }
+
         if example is not None:
             row.example = example
+
         if notes is not None:
             row.notes = notes
+
         row.user_edited = True
         row.updated_at = time.time()
+
         db.commit()
-        return {"ok": True, "name": name}
+
+        return {
+            "ok": True,
+            "name": name,
+            "scope": scope,
+        }
 
 
 def reference_block(scope: str = "REGULAR", limit: int = 80) -> str:

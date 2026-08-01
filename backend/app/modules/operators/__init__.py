@@ -1,6 +1,7 @@
 """Operator Lab module — the DB-backed operator reference the Operator Atlas edits and the
 LLM prompts consume. Read the list, (re)seed from the account operators, edit a row's example
-or notes."""
+or notes.
+"""
 
 from __future__ import annotations
 
@@ -35,17 +36,22 @@ class CheckReq(BaseModel):
 
 @router.post("/check")
 def check(req: CheckReq):
-    """Validate a sample expression (operator sandbox) — syntax/arity/keyword/semantics, no field
-    restriction."""
+    """Validate a sample expression (operator sandbox) — syntax/arity/keyword/semantics, no field restriction."""
     from app.generation import service as gen
     return gen.sandbox_validate(req.expression)
 
 
 class UpdateReq(BaseModel):
+    scope: str = "REGULAR"
     example: str | None = None
     notes: str | None = None
 
 
 @router.post("/op/{name}")
 def update(name: str, req: UpdateReq):
-    return service.update_op(name, req.example, req.notes)
+    return service.update_op(
+        name=name,
+        scope=req.scope,
+        example=req.example,
+        notes=req.notes,
+    )
