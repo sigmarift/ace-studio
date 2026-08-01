@@ -1,21 +1,36 @@
 #!/usr/bin/env bash
 # ============================================================================
-#  ACE Studio v2 launcher for macOS / Linux.
-#  Starts the FastAPI backend, waits for it, then the React (Vite) frontend.
-#  Double-click on macOS after renaming to run.command, or run:  bash run.sh
+#  ACE Studio launcher (macOS / Linux)
+#  Runs the signed COMPILED build. A legacy SOURCE install migrates itself to
+#  the compiled build on launch (migrate.py), then never uses source again.
 # ============================================================================
 set -e
 cd "$(dirname "$0")"
 DEST="$(pwd)"
 
-echo ""
-echo "  ACE Studio v2"
-echo "  -------------"
+run_compiled() {
+  local PY=""
+  for c in python3.13 python3 python; do command -v "$c" >/dev/null 2>&1 && PY="$c" && break; done
+  [ -z "$PY" ] && { echo "Python 3.13 is required. Install it from https://www.python.org/downloads/"; exit 1; }
+  if [ ! -x ".venv/bin/python" ]; then
+    echo "[setup] creating virtual environment..."; "$PY" -m venv .venv
+  fi
+  local VPY=".venv/bin/python"
+  echo "[setup] installing dependencies..."
+  "$VPY" -m pip install --quiet --upgrade pip
+  "$VPY" -m pip install --quiet -r backend/requirements.txt
+  [ -f update.py ] && "$VPY" update.py || true
+  exec "$VPY" serve.py
+}
 
-# ---- Auto-update (recipients only) --------------------------------------
-# On a shared install (no .git) with an update_url.txt, pull the latest code and
-# overlay it, keeping local state (data/, .venv, node_modules, session). Skipped
-# automatically on a dev machine, where a .git folder is present.
+echo ""
+echo "  ACE Studio"
+echo "  ----------"
+
+# Already the compiled build? Run it and stop.
+[ -f serve.py ] && run_compiled
+
+# ---- Source auto-update: pull the latest run.sh + migrate.py ----------------
 if [ ! -d .git ] && [ -f update_url.txt ]; then
   URL="$(head -n1 update_url.txt | tr -d '[:space:]')"
   TOKEN=""; [ -f update_token.txt ] && TOKEN="$(head -n1 update_token.txt | tr -d '[:space:]')"
@@ -24,7 +39,6 @@ if [ ! -d .git ] && [ -f update_url.txt ]; then
     echo "[update] checking for a newer version..."
     TMP="$(mktemp -d)"
     if curl -sfL "${AUTH[@]}" "$URL" -o "$TMP/src.zip" 2>/dev/null && unzip -q -o "$TMP/src.zip" -d "$TMP" 2>/dev/null; then
-      # The v2 app root is the extracted folder that contains backend/app/main.py.
       MAIN="$(find "$TMP" -type f -path '*/backend/app/main.py' | head -n1)"
       SRC=""; [ -n "$MAIN" ] && SRC="$(cd "$(dirname "$MAIN")/../.." && pwd)"
       if [ -n "$SRC" ] && [ -f "$SRC/backend/app/main.py" ]; then
@@ -46,7 +60,14 @@ if [ ! -d .git ] && [ -f update_url.txt ]; then
   fi
 fi
 
-# ---- Python backend: venv + deps ----------------------------------------
+# ---- Migrate a SOURCE install to the signed compiled build (one-time, strict) ----
+if [ -f migrate.py ]; then
+  echo "[migrate] checking for the compiled build..."
+  ( python3 migrate.py || python migrate.py ) || true
+fi
+[ -f serve.py ] && run_compiled
+
+# ---- SOURCE fallback (used only until migration succeeds) -------------------
 if [ ! -x backend/.venv/bin/python ]; then
   [ -d backend/.venv ] && rm -rf backend/.venv
   if command -v python3 >/dev/null 2>&1; then PY=python3; else
@@ -63,18 +84,14 @@ if ! cmp -s backend/requirements.txt backend/.venv/requirements.lock 2>/dev/null
   "$VPY" -m pip install --quiet -r backend/requirements.txt
   cp backend/requirements.txt backend/.venv/requirements.lock
 fi
-
-# ---- Frontend deps ------------------------------------------------------
 if [ ! -d frontend/node_modules ]; then
   echo "[setup] installing frontend dependencies (first run only)..."
   ( cd frontend && npm install )
 fi
 
-# ---- Launch: backend FIRST, wait until it answers, then frontend --------
 echo "[run] starting backend on http://127.0.0.1:8766"
 "$VPY" -m uvicorn app.main:app --app-dir backend --host 127.0.0.1 --port 8766 --reload &
 BACK_PID=$!
-# Stop the backend when this script is interrupted or exits.
 cleanup() { kill "$BACK_PID" >/dev/null 2>&1 || true; }
 trap cleanup INT TERM EXIT
 
@@ -89,7 +106,6 @@ else
 fi
 
 echo "[run] starting frontend on http://localhost:5173"
-# Open the browser once, shortly after Vite starts.
 ( sleep 4; (open "http://localhost:5173" 2>/dev/null || xdg-open "http://localhost:5173" 2>/dev/null) >/dev/null 2>&1 ) &
 
 echo ""

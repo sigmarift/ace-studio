@@ -441,7 +441,8 @@ ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 import _sign  # noqa: E402
 
-KEEP = {"data", ".venv", "session.pkl", ".env", "update_url.txt", "update_token.txt"}
+KEEP = {"data", ".venv", "session.pkl", ".env", "update_url.txt", "update_token.txt",
+        "run.bat", "run.sh", "run.command"}   # never overwrite the currently-running launcher
 
 
 def _open(url: str, token: str, accept: str = ""):
