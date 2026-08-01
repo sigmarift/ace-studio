@@ -65,7 +65,10 @@ RUNTIME_DIRS = {"data", "__pycache__", ".venv", "node_modules", ".git", ".claude
 # updates without breaking the integrity check. update_url.txt / update_token.txt are shipped
 # (see _zip_dir) but not signed — they're per-deployment pointers, not app code.
 RUNTIME_FILES = {"MANIFEST.json", "MANIFEST.sig", "session.pkl", "ace.log",
-                 ".env", "requirements.lock", "update_url.txt", "update_token.txt"}
+                 ".env", "requirements.lock", "update_url.txt", "update_token.txt",
+                 # Launchers are unsigned: the user runs them directly (so signing adds no real
+                 # protection), and a migrated source install keeps its own launcher.
+                 "run.bat", "run.sh", "run.command"}
 
 # Where compiled releases pull updates from. The GitHub "latest release" API works for private
 # repos with a token and returns the newest release's assets — so a stable pointer, no per-file id.
@@ -91,7 +94,8 @@ from pathlib import Path
 
 RUNTIME_DIRS = {"data", "__pycache__", ".venv", "node_modules", ".git", ".claude"}
 RUNTIME_FILES = {"MANIFEST.json", "MANIFEST.sig", "session.pkl", "ace.log",
-                 ".env", "requirements.lock", "update_url.txt", "update_token.txt"}
+                 ".env", "requirements.lock", "update_url.txt", "update_token.txt",
+                 "run.bat", "run.sh", "run.command"}
 
 try:
     from cryptography.hazmat.primitives.asymmetric.ed25519 import (
@@ -740,8 +744,9 @@ def _zip_dir(root: Path, zip_path: Path):
     with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as z:
         for rel, p in sorted(_sign_ns["iter_files"](root)):
             z.write(p, Path(root.name) / rel)
-        # Signed manifest + unsigned config that must still ship (the update pointer/token).
-        for extra in ("MANIFEST.json", "MANIFEST.sig", "update_url.txt", "update_token.txt"):
+        # Signed manifest + unsigned config/launchers that must still ship.
+        for extra in ("MANIFEST.json", "MANIFEST.sig", "update_url.txt", "update_token.txt",
+                      "run.bat", "run.sh", "run.command"):
             if (root / extra).exists():
                 z.write(root / extra, Path(root.name) / extra)
 
