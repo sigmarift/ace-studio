@@ -65,10 +65,7 @@ RUNTIME_DIRS = {"data", "__pycache__", ".venv", "node_modules", ".git", ".claude
 # updates without breaking the integrity check. update_url.txt / update_token.txt are shipped
 # (see _zip_dir) but not signed — they're per-deployment pointers, not app code.
 RUNTIME_FILES = {"MANIFEST.json", "MANIFEST.sig", "session.pkl", "ace.log",
-                 ".env", "requirements.lock", "update_url.txt", "update_token.txt",
-                 # Launchers are unsigned: the user runs them directly (so signing adds no real
-                 # protection), and a migrated source install keeps its own launcher.
-                 "run.bat", "run.sh", "run.command"}
+                 ".env", "requirements.lock", "update_url.txt", "update_token.txt"}
 
 # Where compiled releases pull updates from. The GitHub "latest release" API works for private
 # repos with a token and returns the newest release's assets — so a stable pointer, no per-file id.
@@ -94,8 +91,7 @@ from pathlib import Path
 
 RUNTIME_DIRS = {"data", "__pycache__", ".venv", "node_modules", ".git", ".claude"}
 RUNTIME_FILES = {"MANIFEST.json", "MANIFEST.sig", "session.pkl", "ace.log",
-                 ".env", "requirements.lock", "update_url.txt", "update_token.txt",
-                 "run.bat", "run.sh", "run.command"}
+                 ".env", "requirements.lock", "update_url.txt", "update_token.txt"}
 
 try:
     from cryptography.hazmat.primitives.asymmetric.ed25519 import (
@@ -244,9 +240,7 @@ def canonical(manifest: dict) -> bytes:
 
 def verify_tree(root: Path):
     """Return (ok, message). Checks the signature over MANIFEST.json and that every file
-    matches. EXTRA files are tolerated (an install upgraded in place from the old source zip may
-    carry leftovers that startup cleanup removes); only a shipped file being MODIFIED or MISSING is
-    an integrity failure."""
+    matches — no additions, no edits, no deletions."""
     root = Path(root)
     mpath, spath, ppath = root / "MANIFEST.json", root / "MANIFEST.sig", root / "public_key.hex"
     if not (mpath.exists() and spath.exists() and ppath.exists()):
@@ -258,10 +252,10 @@ def verify_tree(root: Path):
         return False, "signature INVALID — this release was not produced by the trusted key"
     actual = build_manifest(root)
     manifest.pop("public_key.hex", None); actual.pop("public_key.hex", None)
-    missing = [k for k in manifest if k not in actual]
-    modified = [k for k in manifest if k in actual and actual[k] != manifest[k]]
-    if missing or modified:
-        return False, "file integrity FAILED — modified/removed: " + ", ".join((missing + modified)[:8])
+    if actual != manifest:
+        changed = sorted(set(actual) ^ set(manifest)) or \
+            [k for k in manifest if actual.get(k) != manifest[k]]
+        return False, f"file integrity FAILED — changed/added/removed: {', '.join(changed[:8])}"
     return True, "ok"
 '''
 
@@ -303,82 +297,6 @@ if __name__ == "__main__":
     print("integrity: ok")
 '''
 
-CLEANUP_PY = '''"""Startup cleanup — remove leftovers from the OLD source-based sharing mechanism, so an install
-that was upgraded IN PLACE (a compiled build extracted over an old source folder) isn't carrying
-source it no longer uses, and so a stale source .py can't shadow the shipped .pyc. Only known
-source-mechanism artifacts are removed; nothing in the signed manifest, and nothing in user
-runtime state (data/, .env, session.pkl, the .venv), is ever touched. Idempotent — does nothing
-on a clean compiled install."""
-from __future__ import annotations
-import json
-import shutil
-from pathlib import Path
-
-ROOT = Path(__file__).resolve().parent
-
-# Folders the compiled build never uses: the frontend SOURCE tree + its node_modules, the SOURCE
-# backend venv (the compiled build uses ./.venv at the root, NOT backend/.venv), and source docs.
-_DEAD_DIRS = ["frontend/src", "frontend/public", "frontend/node_modules", "backend/.venv", "docs"]
-
-# Files from the source mechanism / dev tooling.
-_DEAD_FILES = [
-    "frontend/package.json", "frontend/package-lock.json", "frontend/index.html",
-    "frontend/vite.config.ts", "frontend/vite.config.js",
-    "frontend/tsconfig.json", "frontend/tsconfig.app.json", "frontend/tsconfig.node.json",
-    "frontend/eslint.config.js", "frontend/.eslintrc.cjs",
-    "package_for_sharing.bat", "package.py", "_update.ps1", ".gitignore", ".gitattributes",
-]
-
-
-def _protected() -> set:
-    try:
-        return set(json.loads((ROOT / "MANIFEST.json").read_text()).keys())
-    except Exception:
-        return set()
-
-
-def run() -> None:
-    protected = _protected()
-    if not protected:
-        return  # no manifest -> not a compiled install; do nothing rather than risk deleting source
-    removed = 0
-
-    # 1) Stale backend SOURCE .py that would shadow the shipped .pyc (compiled code must win).
-    for pyc in (ROOT / "backend").rglob("*.pyc"):
-        py = pyc.with_suffix(".py")
-        if py.exists() and py.relative_to(ROOT).as_posix() not in protected:
-            try:
-                py.unlink(); removed += 1
-            except Exception:
-                pass
-
-    # 2) __pycache__ caches (never the shipped .pyc, which live beside their module).
-    for pc in ROOT.rglob("__pycache__"):
-        shutil.rmtree(pc, ignore_errors=True)
-
-    # 3) Dead source folders — but never one that holds a shipped (manifest) file.
-    for d in _DEAD_DIRS:
-        p = ROOT / d
-        if p.is_dir() and not any(k == d or k.startswith(d + "/") for k in protected):
-            shutil.rmtree(p, ignore_errors=True); removed += 1
-
-    # 4) Dead source files.
-    for f in _DEAD_FILES:
-        p = ROOT / f
-        if p.is_file() and f not in protected:
-            try:
-                p.unlink(); removed += 1
-            except Exception:
-                pass
-
-    if removed:
-        print(f"  [cleanup] removed {removed} leftover item(s) from the previous source install.")
-
-
-if __name__ == "__main__":
-    run()
-'''
-
 SERVE_PY = '''"""ACE Studio launcher — verify integrity, then serve the app (backend + built frontend)
 from a single process. Open http://127.0.0.1:8766 in a browser."""
 from __future__ import annotations
@@ -396,12 +314,6 @@ if have != NEED:
     print(f"\\n  This build is compiled for Python {NEED}, but you are running {have}.")
     print(f"  Install Python {NEED} and run again (compiled bytecode is version-specific).\\n")
     raise SystemExit(2)
-
-try:
-    import cleanup  # remove leftovers from the old source-based install (idempotent, safe on a clean install)
-    cleanup.run()
-except Exception as e:  # never let cleanup block startup
-    print(f"  (cleanup skipped: {e})")
 
 import _guard  # noqa: E402
 _guard.enforce()
@@ -445,8 +357,7 @@ ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 import _sign  # noqa: E402
 
-KEEP = {"data", ".venv", "session.pkl", ".env", "update_url.txt", "update_token.txt",
-        "run.bat", "run.sh", "run.command"}   # never overwrite the currently-running launcher
+KEEP = {"data", ".venv", "session.pkl", ".env", "update_url.txt", "update_token.txt"}
 
 
 def _open(url: str, token: str, accept: str = ""):
@@ -667,7 +578,6 @@ def cmd_build(args):
     print("[4/5] writing launcher, guard and updater…")
     _wt(out / "_sign.py", SIGN_MODULE_SRC)
     _wt(out / "_guard.py", GUARD_PY)
-    _wt(out / "cleanup.py", CLEANUP_PY)
     _wt(out / "serve.py", SERVE_PY.replace("{PYTAG}", PYTAG))
     _wt(out / "update.py", UPDATE_PY)
     _wt(out / "run.sh", RUN_SH.replace("{PYTAG}", PYTAG))          # LF
@@ -744,9 +654,8 @@ def _zip_dir(root: Path, zip_path: Path):
     with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as z:
         for rel, p in sorted(_sign_ns["iter_files"](root)):
             z.write(p, Path(root.name) / rel)
-        # Signed manifest + unsigned config/launchers that must still ship.
-        for extra in ("MANIFEST.json", "MANIFEST.sig", "update_url.txt", "update_token.txt",
-                      "run.bat", "run.sh", "run.command"):
+        # Signed manifest + unsigned config that must still ship (the update pointer/token).
+        for extra in ("MANIFEST.json", "MANIFEST.sig", "update_url.txt", "update_token.txt"):
             if (root / extra).exists():
                 z.write(root / extra, Path(root.name) / extra)
 
