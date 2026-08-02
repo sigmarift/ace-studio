@@ -23,6 +23,7 @@ export function HeaderJobs() {
   const prev = useRef<Record<string, string>>({});
   const seeded = useRef(false);
   const wrap = useRef<HTMLDivElement | null>(null);
+  const userClosed = useRef(false);   // once the user closes it, stay closed until jobs go idle
 
   useEffect(() => {
     let alive = true;
@@ -48,9 +49,20 @@ export function HeaderJobs() {
     return () => { alive = false; window.clearInterval(t); };
   }, []);
 
+  const runningCount = jobs.filter((j) => j.status === "running").length;
+
+  // Auto-open the dropdown whenever jobs are active — unless the user has closed it. When work
+  // finishes (idle), reset so the next batch opens it again.
+  useEffect(() => {
+    if (runningCount > 0) { if (!userClosed.current) setOpen(true); }
+    else { userClosed.current = false; setOpen(false); }
+  }, [runningCount]);
+
   useEffect(() => {
     if (!open) return;
-    const h = (e: MouseEvent) => { if (wrap.current && !wrap.current.contains(e.target as Node)) setOpen(false); };
+    const h = (e: MouseEvent) => {
+      if (wrap.current && !wrap.current.contains(e.target as Node)) { userClosed.current = true; setOpen(false); }
+    };
     document.addEventListener("mousedown", h);
     return () => document.removeEventListener("mousedown", h);
   }, [open]);
@@ -60,7 +72,7 @@ export function HeaderJobs() {
 
   return (
     <div className="hjobs" ref={wrap}>
-      <button className="hjobs-btn" onClick={() => setOpen((v) => !v)} title={`${running.length} job(s) running`}>
+      <button className="hjobs-btn" onClick={() => setOpen((v) => { const nv = !v; userClosed.current = !nv; return nv; })} title={`${running.length} job(s) running`}>
         <span className="spin" /> <b>{running.length}</b>
       </button>
       {open ? (

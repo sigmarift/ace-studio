@@ -27,7 +27,6 @@ import { ToastProvider } from "../lib/toast";
 import { SessionProvider, useSession } from "../lib/session";
 import { LoginGate } from "./LoginGate";
 import { DailyQuote } from "./DailyQuote";
-import { BreatheCompanion } from "./BreatheCompanion";
 import { api } from "../lib/api";
 import type { NavGroup } from "./types";
 import "./shell.css";
@@ -87,7 +86,6 @@ export function App() {
             <ShellFooter />
           </div>
         </div>
-        <BreatheCompanion />
         </SessionProvider>
       </ResearchProvider>
     </ToastProvider>

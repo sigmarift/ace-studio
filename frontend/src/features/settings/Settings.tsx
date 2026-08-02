@@ -1,7 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "../../lib/api";
 import { useToast } from "../../lib/toast";
-import { usePersistentState } from "../../lib/persist";
 
 const PROVIDERS: Record<string, string> = {
   anthropic: "Claude (Anthropic)", openai: "OpenAI", gemini: "Gemini", deepseek: "DeepSeek",
@@ -26,7 +25,6 @@ export function Settings() {
   const [email, setEmail] = useState("");
   const [pass, setPass] = useState("");
   const [loginMsg, setLoginMsg] = useState("");
-  const [breathe, setBreathe] = usePersistentState("breathe:enabled", true);
   const [pruneSharpe, setPruneSharpe] = useState(0.5);
   const [pruneFit, setPruneFit] = useState(0.5);
 
@@ -166,10 +164,6 @@ export function Settings() {
 
         <div className="dx-head" style={{ marginTop: 14 }}><b>Appearance</b></div>
         <div className="mut" style={{ fontSize: 12 }}>Use the sun / moon toggle in the top bar to switch between light and dark mode.</div>
-        <label style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 10, fontSize: 13, cursor: "pointer" }}>
-          <input type="checkbox" checked={breathe} onChange={(e) => setBreathe(e.target.checked)} />
-          <span>Breathing companion — a calm paced-breath orb while simulations run</span>
-        </label>
 
         <div className="dx-head" style={{ marginTop: 16 }}><b>Data management</b></div>
         <div className="mut" style={{ fontSize: 12, marginBottom: 8 }}>Local database only — your BRAIN session and API keys are never touched.</div>
