@@ -61,6 +61,19 @@ def run(req: RunReq):
     return {"job_id": jobs.submit("research", task)}
 
 
+@router.post("/goal")
+def goal(req: RunReq):
+    """Auto-generate a research goal from the selected data — or from the uploaded paper if present."""
+    try:
+        g = service.suggest_goal(
+            region=req.region, delay=req.delay, instrument=req.instrument,
+            dataset_names=req.dataset_names, fields=req.fields, categories=req.categories,
+            paper_text=req.paper_text)
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(400, str(e))
+    return {"goal": g}
+
+
 @router.get("/jobs/{jid}")
 def job(jid: str):
     j = jobs.get(jid)

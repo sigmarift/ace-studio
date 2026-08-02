@@ -210,8 +210,9 @@ def suggest(kind, region, delay, instrument, universe, n, own, progress) -> dict
                 f"These do NOT exist and are rejected: {', '.join(V.SELECTION_NON_VARIABLES)} — there is NO way "
                 "to filter on live performance (sharpe/fitness/returns) except the author_* aggregates above.\n"
                 f"Propose {n} DIVERSE selections. " + own_rule +
-                "CRITICAL — KEEP SELECTIONS SIMPLE AND BROAD: each selection must have AT MOST TWO conditions "
-                "joined by `&&` (ideally ONE). A SuperAlpha needs at least "
+                "CRITICAL — KEEP SELECTIONS SIMPLE AND BROAD: each selection must have AT LEAST ONE and AT MOST TWO "
+                "real conditions joined by `&&` (never just bare `own` with no filter — that's too simple; and never "
+                "more than two — that's too complex). A SuperAlpha needs at least "
                 f"{SUPER_MIN_COMPONENTS} of the user's alphas to be selected, so a long stack of ANDed filters "
                 "is WRONG — it selects too few (often ZERO) alphas and is useless. Use LOOSE, inclusive "
                 "thresholds (e.g. `turnover < 0.7`, `long_count > 100`), never tight ones. Get diversity by "
@@ -234,6 +235,9 @@ def suggest(kind, region, delay, instrument, universe, n, own, progress) -> dict
                 "`s = generate_stats(alpha); <op>(s.<member>, <window>)` where the LAST statement is the weight, "
                 "e.g. `s = generate_stats(alpha); ts_arg_max(s.returns, 120)` or "
                 "`s = generate_stats(alpha); ts_ir(s.returns, 500)`.\n"
+                "5. BALANCE: at most ONE or TWO of the batch may be the trivial `1` (equal weight). The REST must "
+                "be REAL stats-based weights (shape 3) — but keep each to a SINGLE stats operation; do NOT deeply "
+                "nest multiple operators. Not too simple (avoid all `1`), not too complex (avoid nested chains).\n"
                 f"Propose {n} DIVERSE, VALID combos following the shapes above.\n"
                 f"=== COMBO OPERATORS (non-group only) ===\n{op_summary}\n{_op_examples('COMBO')}Return ONLY a JSON array of combo strings.")
     progress(message=f"writing {kind} expressions…")

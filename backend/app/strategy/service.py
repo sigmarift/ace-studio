@@ -55,10 +55,13 @@ def explore(category: str, region: str, delay: int, instrument: str, n: int, mod
             lines = "\n".join(f"  - {d['name'] or d['id']}: {(d['description'] or '')[:70]}" for d in items[:60])
             blocks.append(f"=== DATASETS IN {cat.upper()} ===\n{lines}")
         ds_rule = (
-            f"TWO-CATEGORY mode. Combine EXACTLY TWO fields from TWO DIFFERENT categories — {category} and "
-            f"{partner} — chosen because they reflect DIFFERENT economic mechanisms (lowest overfitting risk "
-            "per the BRAIN combining-safely guide). Each strategy uses one field from each category and names "
-            "BOTH datasets it relies on.\n" + "\n".join(blocks) + "\n")
+            f"TWO-CATEGORY mode. {partner} was chosen as the partner for {category} because they reflect "
+            "DIFFERENT economic mechanisms (lowest overfitting risk per the BRAIN combining-safely guide) — judge "
+            "each pairing on that mechanism logic and lean into the ones that genuinely complement. EVERY strategy "
+            f"MUST combine BOTH categories: its example expression uses ONE field from {category} AND ONE field "
+            f"from {partner} TOGETHER (a ratio, spread, correlation, or one conditioning the other) — never one "
+            "category alone — and it must name BOTH datasets it relies on. Spread the strategies across the range "
+            "of datasets in BOTH categories, not just the obvious field pair.\n" + "\n".join(blocks) + "\n")
     elif ds:
         ds_block = "\n".join(f"  - {d['name'] or d['id']}: {(d['description'] or '')[:80]}" for d in ds[:120])
         ds_rule = (f"This category has {len(ds)} datasets (listed below). Explore the WHOLE category: your "

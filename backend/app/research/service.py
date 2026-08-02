@@ -106,8 +106,12 @@ def _prompt(category, region, delay, instrument, dataset_names, fields, categori
         "regime gates) — never repeat one shape.\n"
         + _generalisation_rule(categories) +
         "The IDEA and MECHANISM must be GENERAL (about the data, not one specific field); the candidate "
-        "expression then ILLUSTRATES it using specific field(s) from the list. Collectively COVER all the "
-        "datasets/categories provided — do not fixate on one.\n"
+        "expression then ILLUSTRATES it using specific field(s) from the list.\n"
+        "DATASET/CATEGORY COVERAGE (critical): across the " + str(n) + " hypotheses, represent EVERY dataset AND "
+        "every category provided (" + (", ".join(dataset_names) or "the datasets") + ") ROUGHLY EQUALLY — each "
+        "dataset must appear in at least one hypothesis (and its candidate expression) before any dataset is used a "
+        "second time. When fields come from several categories, ensure both single-category and cross-category "
+        "ideas appear. Never fixate on one dataset or category.\n"
         "=== HARD RULES FOR THE CANDIDATE EXPRESSION ===\n"
         f"- {mode_rule}\n"
         "- Use ONLY the datafields listed below. NEVER invent, rename, or assume any other field.\n"
@@ -153,6 +157,33 @@ def _parse(items: list) -> tuple[list, list]:
         else:
             hypotheses.append({"idea": str(s), "mechanism": "", "sign": "", "horizon": "", "confidence": 0, "expression": ""})
     return hypotheses, expressions
+
+
+def suggest_goal(*, region, delay, instrument, dataset_names, fields, categories, paper_text) -> str:
+    """Auto-generate a concise research goal from the DATA (datasets/fields/categories) or, if a
+    paper was uploaded, from the PAPER. One or two sentences the user can edit."""
+    chain = L.default_chain(keymgr.get_preferred())
+    if not chain:
+        raise RuntimeError("No LLM providers set up. Add an API key in Settings.")
+    cats = sorted({str(v) for v in (categories or {}).values() if v})
+    fld = ", ".join(f.get("id", "") for f in (fields or [])[:40])
+    if (paper_text or "").strip():
+        src = ("A research paper was provided. Base the goal on the paper's core, tradeable idea.\n"
+               "=== PAPER (excerpt) ===\n" + paper_text.strip()[:8000] + "\n")
+    else:
+        src = ("Base the goal on the selected data below.\n"
+               f"Datasets: {', '.join(dataset_names) or 'unspecified'}. Categories: {', '.join(cats) or 'unspecified'}.\n"
+               f"Datafields: {fld or 'unspecified'}.\n")
+    meta = (
+        "You set the research goal for a WorldQuant BRAIN alpha-research session in "
+        f"{region} ({instrument}, delay {delay}). " + src +
+        "Write ONE clear, specific, mechanism-oriented research goal (1-2 sentences) that would guide generating "
+        "diverse alphas from this data across ALL the datasets/categories provided. No preamble.\n"
+        "Return ONLY a JSON array containing EXACTLY ONE string: the goal."
+    )
+    from app.core import llm_cache
+    res = llm_cache.cached_generate_list(chain, meta, n=1)
+    return (res.expressions[0].strip() if getattr(res, "expressions", None) else "")
 
 
 def run_research(*, category, region, delay, instrument, dataset_names, fields, categories, goal,

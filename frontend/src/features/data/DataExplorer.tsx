@@ -159,6 +159,18 @@ export function DataExplorer() {
     R.setSelFields(pool);
     toast(`Sampled ${pool.length} of ${shownFields.length} shown field(s).`);
   };
+  // Sample an EQUAL number of fields FROM EACH dataset, so every selected dataset is represented
+  // and you can test several datasets at once (not just whichever has the most fields).
+  const samplePerDataset = () => {
+    const byDs: Record<string, string[]> = {};
+    shownFields.forEach((f) => { const d = (f as any).dataset_id || "?"; (byDs[d] = byDs[d] || []).push(f.id); });
+    const picked: string[] = [];
+    for (const ids of Object.values(byDs))
+      picked.push(...ids.sort(() => Math.random() - 0.5).slice(0, Math.max(1, sampleN)));
+    if (!picked.length) return toast("No shown fields to sample.", "warn");
+    R.setSelFields([...new Set(picked)]);
+    toast(`Sampled up to ${sampleN} field(s) from each of ${Object.keys(byDs).length} dataset(s) — ${picked.length} total.`, "ok");
+  };
 
   const nSelV = R.fields.filter((f) => R.selFields.includes(f.id) && String(f.type).toUpperCase() === "VECTOR").length;
 
@@ -276,6 +288,7 @@ export function DataExplorer() {
             <button className="btn ghost sm" onClick={selectShown}>Select shown</button>
             <button className="btn ghost sm" onClick={() => R.setSelFields([])}>Clear</button>
             <button className="btn ghost sm" onClick={sample}>Sample</button>
+            <button className="btn ghost sm" onClick={samplePerDataset} title="Sample this many fields from EACH dataset (equal coverage)">Per dataset</button>
             <NumberInput min={1} fallback={50} value={sampleN} onChange={setSampleN} style={{ width: 64 }} />
           </div>
           <div className="panel-scroll">

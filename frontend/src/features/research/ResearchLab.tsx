@@ -29,6 +29,7 @@ export function ResearchLab() {
   const [providers, setProviders] = useState<{ available: string[]; used: string[] }>({ available: [], used: [] });
 
   const [goal, setGoal] = usePersistentState("research:goal", "");
+  const [goalBusy, setGoalBusy] = useState(false);
   const [n, setN] = usePersistentState("research:n", 6);
   const [mode, setMode] = usePersistentState("research:mode", "single");
   const [maxOps, setMaxOps] = usePersistentState("research:maxops", 6);
@@ -101,6 +102,22 @@ export function ResearchLab() {
     poll(start.job_id);
   }
 
+  async function autoGoal() {
+    if (!providers.available.length) return toast("No AI provider set up. Add a key in Settings.", "warn");
+    if (!selFields.length && !paperText.trim()) return toast("Select some datafields (or upload a paper) first.", "warn");
+    setGoalBusy(true);
+    const d = await api.post<any>("/research/goal", {
+      region: R.ctx.region, delay: R.ctx.delay, instrument: R.ctx.instrument,
+      dataset_names: dsNames, fields: selFields.map((f) => ({ id: f.id, type: f.type, description: f.description })),
+      categories, paper_text: paperText,
+    });
+    setGoalBusy(false);
+    if (d.error) return toastErr(d.error);
+    if (d.goal) { setGoal(d.goal); toast(paperText.trim() ? "Goal generated from the paper — edit as you like." : "Goal generated from your data — edit as you like.", "ok"); }
+    else toast("Couldn't generate a goal.", "warn");
+  }
+  function removePaper() { setPaperText(""); setPaperName(""); setPages(""); toast("Removed the uploaded paper."); }
+
   async function pushToGenerate() {
     const usable = hyps.filter((h) => h.expression && h.expression_valid !== false);
     if (!usable.length) return toast("No hypothesis has a valid expression to push yet.", "warn");
@@ -150,7 +167,11 @@ export function ResearchLab() {
             </select></label>
           <div className="mut" style={{ fontSize: 11, marginTop: 3 }}>{MODES.find((m) => m.id === mode)?.hint}</div>
 
-          <label className="fld" style={{ marginTop: 10 }}><span>Goal (Optional — More Detail Yields More Complex Hypotheses)</span>
+          <label className="fld" style={{ marginTop: 10 }}>
+            <span style={{ display: "flex", alignItems: "center" }}>Goal (Optional — More Detail Yields More Complex Hypotheses)
+              <button className="btn ghost sm" style={{ marginLeft: "auto" }} onClick={autoGoal} disabled={goalBusy}
+                title="Let AI draft a goal from your selected data (or the uploaded paper)">
+                {goalBusy ? <span className="spin" /> : "✦ Auto"}</button></span>
             <textarea value={goal} onChange={(e) => setGoal(e.target.value)} style={{ minHeight: 46 }}
               placeholder="e.g. short-horizon reaction to negative news in liquid names" /></label>
 
@@ -168,6 +189,7 @@ export function ResearchLab() {
             <input ref={fileRef} type="file" accept="application/pdf" style={{ display: "none" }}
               onChange={(e) => { const f = e.target.files?.[0]; if (f) uploadPaper(f); }} />
             {paperName ? <span className="badge ok">{paperName}</span> : null}
+            {(paperName || paperText) ? <button className="btn ghost sm" onClick={removePaper} title="Remove the uploaded paper">✕ Remove</button> : null}
           </div>
           <div className="mut" style={{ fontSize: 11, marginTop: 4 }}>
             {community

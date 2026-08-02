@@ -272,9 +272,12 @@ def _coverage_rule(fields: list, n: int) -> str:
     dsets = list(dict.fromkeys(f.get("dataset_id") for f in fields if f.get("dataset_id")))
     if len(dsets) <= 1:
         return ""
-    return ("- COVER ALL DATASETS: the selected fields span these datasets — " + ", ".join(dsets) + ". "
-            f"Distribute the {n} expressions so EVERY dataset contributes (roughly evenly); do NOT draw them all "
-            "from a single dataset. In single-field mode, use fields from different datasets across the batch.\n")
+    return ("- COVER ALL DATASETS EQUALLY: the selected fields span " + str(len(dsets)) + " datasets — "
+            + ", ".join(dsets) + ". Distribute the " + str(n) + " expressions so EVERY dataset gets roughly the "
+            "same share; do NOT draw them mostly from one dataset. SINGLE-field mode: rotate the one field through "
+            "EVERY dataset across the batch. MULTI-field mode: pair fields so every dataset appears. If there are "
+            "MORE fields than expressions, still ensure every dataset contributes at least one expression before "
+            "any dataset gets a second.\n")
 
 
 _SINGLE_RULES = (
@@ -310,6 +313,9 @@ _COMMON_RULES = (
     "- If the instruction includes example expressions, treat them ONLY as ILLUSTRATIONS of the\n"
     "  idea/mechanism — NOT as a restriction on which fields to use. Pick the best datafields for\n"
     "  each hypothesis from the list below; your job is to TEST the hypotheses, not copy examples.\n"
+    "- OPERATOR INTENT: the operator budget above is a CEILING, not a target. If a hypothesis names\n"
+    "  specific operators (e.g. ts_regression, group_neutralize, ts_corr), EVERY expression testing\n"
+    "  that hypothesis MUST actually USE those operators — do not substitute, omit, or under-use them.\n"
     "- ARGUMENTS: pass any NAMED parameter as a KEYWORD (name=value), never positionally — e.g.\n"
     "  keep(x, f, period=5), ts_regression(y, x, 120, lag=0, rettype=0). Only a plain window/lookback or\n"
     "  a group that the signature lists as positional stays positional. Do not drop a required keyword.\n"
@@ -360,10 +366,52 @@ def build_prompt(*, mode, prompt, region, delay, instrument, universe, dataset_n
 
 def rewrite_master_prompt(*, raw, region, delay, instrument, universe, dataset_names, fields,
                           categories, max_operators, n) -> str:
-    """A clean, well-structured INSTRUCTION the user can review/edit — role → objective → the full
-    hypotheses/strategy VERBATIM → high-level directives. It deliberately does NOT dump the operator
-    list or the datafield list: those (and the exact field types/categories) are injected BEHIND THE
-    SCENES at generation time. Nothing in the notes is summarised away."""
+    """AI-driven auto-rewrite: an LLM turns the raw notes into a clean, self-contained instruction
+    that PRESERVES every hypothesis and STRICTLY enforces equal exploration across ALL datasets —
+    for single-field AND multi-field alphas, even when there are more fields than expressions. Falls
+    back to a deterministic template when no LLM is configured. The operator/datafield catalogues are
+    still injected separately at generation time, so this never dumps them."""
+    static = _static_master_prompt(raw=raw, region=region, delay=delay, instrument=instrument, n=n)
+    if not (raw or "").strip():
+        return static
+    chain = L.default_chain(keymgr.get_preferred())
+    if not chain:
+        return static
+
+    ds = list(dict.fromkeys(f.get("dataset_id") for f in fields if f.get("dataset_id")))
+    cats = sorted({str(v) for v in (categories or {}).values() if v})
+    ds_line = ("The provided datafields span these DATASETS: " + ", ".join(ds) + ". ") if len(ds) > 1 else ""
+    cat_line = ("Data categories present: " + ", ".join(cats) + ". ") if cats else ""
+    d0 = (" This is DELAY 0 — favour ideas with a strong risk-adjusted return (Sharpe)." if str(delay) == "0" else "")
+    meta = (
+        "You refine alpha-research instructions for WorldQuant BRAIN. Rewrite the researcher's RAW NOTES below into "
+        "ONE clean, self-contained instruction that a generation LLM will follow to write FastExpr alpha expressions.\n"
+        "HARD REQUIREMENTS:\n"
+        "1. PRESERVE every hypothesis / idea in the notes — do not drop, merge away, or invent ideas. Mechanism-first.\n"
+        "2. Structure it as: ## Role, ## Objective, ## Hypotheses (each individually testable), ## Directives.\n"
+        f"3. DATASET COVERAGE (critical). {ds_line}{cat_line}The generated expressions MUST explore EQUALLY across "
+        "ALL of these datasets: for SINGLE-field alphas, draw the one field from every dataset in turn across the "
+        "batch; for MULTI-field alphas, pair fields so every dataset is represented. If there are MORE fields than "
+        "expressions, still guarantee every dataset contributes — never let the batch fixate on one dataset or one "
+        "category. State this requirement explicitly in the Directives.\n"
+        "4. If the notes NAME specific operators, require that every expression testing that idea actually USES those "
+        "operators (not merely stays under an operator budget).\n"
+        "5. Do NOT list the datafields or the operator catalogue (they are injected separately). Do NOT add concrete "
+        "example expressions that would restrict which fields are used. Keep it concise but complete." + d0 + "\n\n"
+        "=== RAW NOTES ===\n" + (raw or "").strip() + "\n\n"
+        "Return ONLY a JSON array containing EXACTLY ONE string: the full rewritten instruction (with its \\n line breaks)."
+    )
+    try:
+        from app.core import llm_cache
+        res = llm_cache.cached_generate_list(chain, meta, n=1)
+        out = (res.expressions[0] if getattr(res, "expressions", None) else "").strip()
+        return out or static
+    except Exception:
+        return static
+
+
+def _static_master_prompt(*, raw, region, delay, instrument, n) -> str:
+    """Deterministic fallback used when no LLM is configured (or the AI rewrite fails)."""
     d0 = (" For delay 0, favour ideas with a strong risk-adjusted return (Sharpe)." if str(delay) == "0" else "")
     return (
         "## Role\n"
