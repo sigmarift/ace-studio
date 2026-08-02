@@ -154,6 +154,11 @@ def delete_prompt(pid: int):
     return {"ok": True}
 
 
+@router.post("/prompts/clear")
+def clear_prompts():
+    return service.clear_prompts()
+
+
 @router.get("/export")
 def export_all():
     """Portable bundle of saved prompts + research sessions (for backup / sharing setups)."""

@@ -1,10 +1,12 @@
-import { useLocation } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import { useResearch } from "../../lib/store";
 import { useTheme } from "../../lib/useTheme";
+import { HeaderJobs } from "../HeaderJobs";
 import type { NavGroup } from "../types";
 
-export function Header({ nav, onSearch }: { nav: NavGroup[]; onSearch: () => void }) {
+export function Header({ nav }: { nav: NavGroup[] }) {
   const { pathname } = useLocation();
+  const nav2 = useNavigate();
   const { ctx } = useResearch();
   const { theme, setTheme } = useTheme();
   const current = nav.flatMap((g) => g.items).find((it) => it.path === pathname)?.label ?? "ACE Studio";
@@ -15,6 +17,7 @@ export function Header({ nav, onSearch }: { nav: NavGroup[]; onSearch: () => voi
       <div className="spacer" />
       {/* Live research context (edit it on the Data Explorer). */}
       <span className="ctx-chip">{ctx.region} · {ctx.universe} · <b>D{ctx.delay}</b> · {ctx.instrument}</span>
+      <HeaderJobs />
       <button className="icon-btn" onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
         title={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"} aria-label="Toggle theme">
         {theme === "dark" ?
@@ -23,10 +26,12 @@ export function Header({ nav, onSearch }: { nav: NavGroup[]; onSearch: () => voi
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
             <path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z" /></svg>}
       </button>
-      <span className="cmdk" onClick={onSearch} title="Search this app (screens & actions)">
-        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="11" cy="11" r="7" /><path d="M21 21l-4-4" /></svg>
-        Search <kbd>⌘K</kbd>
-      </span>
+      <button className={"icon-btn" + (pathname === "/settings" ? " active" : "")} onClick={() => nav2("/settings")}
+        title="Settings" aria-label="Settings">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          <circle cx="12" cy="12" r="3" />
+          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" /></svg>
+      </button>
     </header>
   );
 }

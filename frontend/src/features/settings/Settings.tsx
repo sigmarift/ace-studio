@@ -27,6 +27,29 @@ export function Settings() {
   const [pass, setPass] = useState("");
   const [loginMsg, setLoginMsg] = useState("");
   const [breathe, setBreathe] = usePersistentState("breathe:enabled", true);
+  const [pruneSharpe, setPruneSharpe] = useState(0.5);
+  const [pruneFit, setPruneFit] = useState(0.5);
+
+  async function clearResults() {
+    if (!window.confirm("Delete ALL simulation results? This cannot be undone.")) return;
+    const d = await api.post<any>("/analytics/results/clear");
+    return d.error ? toastErr(d.error) : toast(`Deleted ${d.deleted} result(s).`, "ok");
+  }
+  async function pruneResults() {
+    if (!window.confirm(`Delete results with |Sharpe| < ${pruneSharpe} AND |Fitness| < ${pruneFit}?`)) return;
+    const d = await api.post<any>("/analytics/results/prune", { min_sharpe: pruneSharpe, min_fitness: pruneFit });
+    return d.error ? toastErr(d.error) : toast(`Deleted ${d.deleted} weak result(s).`, "ok");
+  }
+  async function clearPrompts() {
+    if (!window.confirm("Delete ALL saved prompts? This cannot be undone.")) return;
+    const d = await api.post<any>("/generate/prompts/clear");
+    return d.error ? toastErr(d.error) : toast(`Deleted ${d.deleted} prompt(s).`, "ok");
+  }
+  async function resetAll() {
+    if (!window.confirm("RESET EVERYTHING? This wipes results, prompts, usage, research sessions and catalogued datasets/fields. Your BRAIN session and API keys are kept. Cannot be undone.")) return;
+    const d = await api.post<any>("/analytics/reset");
+    return d.error ? toastErr(d.error) : toast("Everything reset.", "ok");
+  }
 
   const loadKeys = () => api.get<any>("/settings/keys").then((d) => setStatus(d.status || {}));
   const loadProv = () => api.get<any>("/settings/providers").then((d) => {
@@ -147,6 +170,22 @@ export function Settings() {
           <input type="checkbox" checked={breathe} onChange={(e) => setBreathe(e.target.checked)} />
           <span>Breathing companion — a calm paced-breath orb while simulations run</span>
         </label>
+
+        <div className="dx-head" style={{ marginTop: 16 }}><b>Data management</b></div>
+        <div className="mut" style={{ fontSize: 12, marginBottom: 8 }}>Local database only — your BRAIN session and API keys are never touched.</div>
+        <div className="dx-filters wrap">
+          <button className="btn ghost sm" onClick={clearResults}>Delete all results</button>
+          <button className="btn ghost sm" onClick={clearPrompts}>Delete all prompts</button>
+          <button className="btn ghost sm" onClick={resetAll} style={{ color: "var(--bad)", borderColor: "var(--bad)" }}>Reset everything</button>
+        </div>
+        <div className="dx-filters" style={{ marginTop: 8, alignItems: "end" }}>
+          <label className="fld" style={{ width: 92 }}><span>|Sharpe| &lt;</span>
+            <input type="number" step="0.1" value={pruneSharpe} onChange={(e) => setPruneSharpe(+e.target.value || 0)} /></label>
+          <label className="fld" style={{ width: 92 }}><span>|Fitness| &lt;</span>
+            <input type="number" step="0.1" value={pruneFit} onChange={(e) => setPruneFit(+e.target.value || 0)} /></label>
+          <button className="btn ghost sm" onClick={pruneResults}>Delete weak results</button>
+        </div>
+        <div className="mut" style={{ fontSize: 11, marginTop: 4 }}>“Delete weak results” removes alphas whose absolute Sharpe AND Fitness are both below these floors.</div>
       </div>
     </div>
   );

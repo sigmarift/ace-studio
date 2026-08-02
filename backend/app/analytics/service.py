@@ -184,6 +184,46 @@ def experiment_ledger() -> dict:
             "by_dataset": top_ds}
 
 
+def clear_results() -> dict:
+    """Delete ALL stored simulation results."""
+    with SessionLocal() as db:
+        n = db.query(M.SimResult).delete()
+        db.commit()
+    return {"deleted": int(n or 0)}
+
+
+def prune_bad_results(min_sharpe: float = 0.5, min_fitness: float = 0.5) -> dict:
+    """Delete results that are weak in ABSOLUTE terms — |Sharpe| < min_sharpe AND |Fitness| <
+    min_fitness (a null metric counts as 0, i.e. bad). Keeps everything with real potential."""
+    from sqlalchemy import func, or_
+    with SessionLocal() as db:
+        # bad = both magnitudes below their floor (coalesce null -> 0)
+        bad = db.query(M.SimResult).filter(
+            func.coalesce(func.abs(M.SimResult.sharpe), 0.0) < min_sharpe,
+            func.coalesce(func.abs(M.SimResult.fitness), 0.0) < min_fitness,
+        )
+        n = bad.delete(synchronize_session=False)
+        db.commit()
+    return {"deleted": int(n or 0), "min_sharpe": min_sharpe, "min_fitness": min_fitness}
+
+
+def reset_all() -> dict:
+    """Wipe everything the studio has LEARNED or GENERATED — results, usage, prompts, saved research
+    sessions, and the catalogued datasets/fields. Does NOT touch the Operator Lab (seeded reference)
+    or your BRAIN session/API keys."""
+    out = {}
+    with SessionLocal() as db:
+        for label, model in (("results", M.SimResult), ("usage", M.Usage), ("prompts", M.Prompt),
+                             ("research_sessions", M.ResearchSession), ("datasets", M.Dataset),
+                             ("fields", M.Field)):
+            try:
+                out[label] = int(db.query(model).delete() or 0)
+            except Exception:
+                out[label] = 0
+        db.commit()
+    return out
+
+
 def passed_alpha_ids(limit: int = 40) -> list:
     with SessionLocal() as db:
         rows = db.scalars(select(M.SimResult.alpha_id)

@@ -34,9 +34,13 @@ export function Simulation() {
   const [pasteur, setPasteur] = usePersistentState("sim:pasteur", "ON");
   const [nanH, setNanH] = usePersistentState("sim:nan", "OFF");
   const [maxTrade, setMaxTrade] = usePersistentState("sim:maxtrade", "OFF");
-  // tags live in Settings' localStorage keys (shared)
+  // tags live in Settings' localStorage keys (shared). Read on mount (picks up Settings edits when
+  // navigating here) and written back on change, so Settings and Simulation stay in sync and the
+  // saved tag is always what's applied on simulate.
   const [tag, setTag] = useState(() => localStorage.getItem("ace2-tag") || "");
   const [winnerTag, setWinnerTag] = useState(() => localStorage.getItem("ace2-winnertag") || "");
+  useEffect(() => { localStorage.setItem("ace2-tag", tag); }, [tag]);
+  useEffect(() => { localStorage.setItem("ace2-winnertag", winnerTag); }, [winnerTag]);
 
   const [busy, setBusy] = useState(false);
   const [prog, setProg] = useState<{ done: number; total: number; msg: string } | null>(null);

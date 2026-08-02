@@ -737,3 +737,11 @@ def delete_prompt(pid: int) -> None:
         if row:
             db.delete(row)
             db.commit()
+
+
+def clear_prompts() -> dict:
+    """Delete ALL saved prompts."""
+    with SessionLocal() as db:
+        n = db.query(M.Prompt).delete()
+        db.commit()
+    return {"deleted": int(n or 0)}

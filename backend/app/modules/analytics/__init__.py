@@ -37,6 +37,29 @@ def ledger():
     return service.experiment_ledger()
 
 
+@router.post("/results/clear")
+def results_clear():
+    """Delete ALL stored simulation results."""
+    return service.clear_results()
+
+
+class PruneReq(BaseModel):
+    min_sharpe: float = 0.5
+    min_fitness: float = 0.5
+
+
+@router.post("/results/prune")
+def results_prune(req: PruneReq):
+    """Delete weak results — |Sharpe| and |Fitness| both below the given floors."""
+    return service.prune_bad_results(req.min_sharpe, req.min_fitness)
+
+
+@router.post("/reset")
+def reset_all():
+    """Wipe all learned/generated data (results, usage, prompts, sessions, datasets, fields)."""
+    return service.reset_all()
+
+
 @router.get("/alpha/{alpha_id}/pnl")
 def alpha_pnl(alpha_id: str):
     """Cumulative PnL series + yearly stats for an alpha — powers the Results equity curve."""

@@ -1,0 +1,79 @@
+import { useEffect, useRef, useState } from "react";
+import { api } from "../lib/api";
+import { useToast } from "../lib/toast";
+import "./headerjobs.css";
+
+interface Job { id: string; kind: string; status: string; message: string; total: number; done: number; }
+
+const LABEL: Record<string, string> = {
+  generate: "Generation", simulate: "Simulation", research: "Research", strategy: "Strategy Atlas",
+  super: "SuperAlpha", super_suggest: "Super suggest", super_sim: "Super sim", selection: "Selection preview",
+  rewrite: "Master prompt", "push-prompt": "Save prompt", "knowledge-judge": "AI verify",
+  "knowledge-xregion": "Cross-region", "cross-region-sweep": "Cross-region sweep", "batch-queue": "Batch queue",
+  "walk-forward": "Walk-forward", "prod-corr": "Prod-corr", correlation: "Correlation",
+};
+const label = (k: string) => LABEL[k] || k;
+
+// Background-job indicator living in the HEADER. Shows a spinner + running count when work is in
+// flight; click to see per-job progress. Toasts when a job finishes. Hidden when nothing runs.
+export function HeaderJobs() {
+  const { toast, toastErr } = useToast();
+  const [jobs, setJobs] = useState<Job[]>([]);
+  const [open, setOpen] = useState(false);
+  const prev = useRef<Record<string, string>>({});
+  const seeded = useRef(false);
+  const wrap = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    const tick = async () => {
+      const d = await api.get<{ jobs: Job[] }>("/meta/jobs");
+      if (!alive || d.error) return;
+      const list = d.jobs || [];
+      if (seeded.current) {
+        for (const j of list) {
+          const was = prev.current[j.id];
+          if (was === "running" && j.status !== "running") {
+            if (j.status === "done") toast(`✓ ${label(j.kind)} finished.`, "ok");
+            else if (j.status === "error") toastErr(`${label(j.kind)} failed.`);
+          }
+        }
+      }
+      prev.current = Object.fromEntries(list.map((j) => [j.id, j.status]));
+      seeded.current = true;
+      setJobs(list);
+    };
+    tick();
+    const t = window.setInterval(tick, 2000);
+    return () => { alive = false; window.clearInterval(t); };
+  }, []);
+
+  useEffect(() => {
+    if (!open) return;
+    const h = (e: MouseEvent) => { if (wrap.current && !wrap.current.contains(e.target as Node)) setOpen(false); };
+    document.addEventListener("mousedown", h);
+    return () => document.removeEventListener("mousedown", h);
+  }, [open]);
+
+  const running = jobs.filter((j) => j.status === "running");
+  if (!running.length) return null;
+
+  return (
+    <div className="hjobs" ref={wrap}>
+      <button className="hjobs-btn" onClick={() => setOpen((v) => !v)} title={`${running.length} job(s) running`}>
+        <span className="spin" /> <b>{running.length}</b>
+      </button>
+      {open ? (
+        <div className="hjobs-pop">
+          {running.map((j) => (
+            <div key={j.id} className="hjobs-item">
+              <div className="hjobs-kind">{label(j.kind)}</div>
+              <div className="hjobs-msg">{j.message || "working…"}{j.total ? ` · ${j.done}/${j.total}` : ""}</div>
+              {j.total ? <div className="hjobs-bar"><div style={{ width: `${Math.round(100 * j.done / Math.max(1, j.total))}%` }} /></div> : null}
+            </div>
+          ))}
+        </div>
+      ) : null}
+    </div>
+  );
+}

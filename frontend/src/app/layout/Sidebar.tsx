@@ -1,6 +1,6 @@
 import { NavLink } from "react-router-dom";
 import { icon } from "../../lib/icons";
-import { useSession } from "../../lib/useSession";
+import { useSession } from "../../lib/session";
 import { usePersistentState } from "../../lib/persist";
 import { Wordmark } from "../../lib/Logo";
 import type { NavGroup } from "../types";
@@ -8,8 +8,10 @@ import type { NavGroup } from "../types";
 // The sidebar collapses to an icon-only rail. The toggle sits at the TOP of the rail when
 // collapsed, and at the TOP-RIGHT of the full sidebar when open — never in the header.
 export function Sidebar({ nav }: { nav: NavGroup[] }) {
-  const sess = useSession();
+  const { s: sess, openLogin } = useSession();
   const [collapsed, setCollapsed] = usePersistentState("ui:sidebar-collapsed", false);
+  // Session expiring within the hour: offer a one-click re-login (user-initiated; never automatic).
+  const expiring = sess.ok && (sess.remaining ?? 0) > 0 && (sess.remaining ?? 0) < 3600;
 
   const Toggle = () => (
     <button className="sidebar-toggle" onClick={() => setCollapsed((v) => !v)}
@@ -46,12 +48,22 @@ export function Sidebar({ nav }: { nav: NavGroup[] }) {
 
       {!collapsed ? (
         <div className="sidebar-foot">
-          <span className="lbl"><span className={"dot" + (sess.ok ? " ok" : "")} /> Session</span>
+          <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+            <span className="lbl"><span className={"dot" + (sess.ok ? " ok" : "")} /> Session</span>
+            {expiring ? (
+              <button onClick={openLogin} title="Session expires within the hour — log in again"
+                style={{ marginLeft: "auto", fontSize: 10.5, fontWeight: 700, color: "var(--warn)",
+                         background: "var(--warn-weak, #4a3a12)", border: "1px solid var(--warn)",
+                         borderRadius: 6, padding: "1px 7px", cursor: "pointer" }}>Re-login</button>
+            ) : null}
+          </div>
           <b>{sess.ok ? (sess.remaining_human || "active") : "not connected"}</b>
         </div>
       ) : (
-        <div className="sidebar-foot-mini" title={sess.ok ? "Session active" : "Not connected"}>
-          <span className={"dot" + (sess.ok ? " ok" : "")} />
+        <div className="sidebar-foot-mini" onClick={expiring ? openLogin : undefined}
+          title={expiring ? "Session expiring — click to re-login" : (sess.ok ? "Session active" : "Not connected")}
+          style={expiring ? { cursor: "pointer" } : undefined}>
+          <span className={"dot" + (sess.ok ? " ok" : "")} style={expiring ? { background: "var(--warn)" } : undefined} />
         </div>
       )}
     </aside>

@@ -26,10 +26,8 @@ import { ResearchProvider } from "../lib/store";
 import { ToastProvider } from "../lib/toast";
 import { SessionProvider, useSession } from "../lib/session";
 import { LoginGate } from "./LoginGate";
-import { JobTray } from "./JobTray";
 import { DailyQuote } from "./DailyQuote";
 import { BreatheCompanion } from "./BreatheCompanion";
-import { CommandPalette } from "./CommandPalette";
 import { api } from "../lib/api";
 import type { NavGroup } from "./types";
 import "./shell.css";
@@ -57,7 +55,6 @@ export function App() {
   useAutoScale();
   useTheme();   // apply the remembered light/dark theme on load
   const [nav, setNav] = useState<NavGroup[]>([]);
-  const [cmdOpen, setCmdOpen] = useState(false);
   const { pathname } = useLocation();
   useEffect(() => { api.get<{ nav: NavGroup[] }>("/meta/nav").then((d) => setNav(d.nav ?? [])); }, []);
   const items = nav.flatMap((g) => g.items);
@@ -69,7 +66,7 @@ export function App() {
         <div className="shell">
           <Sidebar nav={nav} />
           <div className="shell-main">
-            <Header nav={nav} onSearch={() => setCmdOpen(true)} />
+            <Header nav={nav} />
             <DailyQuote />
             <LoginGate />
             <main className="shell-content">
@@ -90,8 +87,6 @@ export function App() {
             <ShellFooter />
           </div>
         </div>
-        <CommandPalette nav={nav} open={cmdOpen} setOpen={setCmdOpen} />
-        <JobTray />
         <BreatheCompanion />
         </SessionProvider>
       </ResearchProvider>
