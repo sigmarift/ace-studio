@@ -309,6 +309,7 @@ class OpSig:
     min_args: int
     max_args: int      # -1 == unbounded (varargs / '...')
     param_names: list  # best-effort; may be shorter than max_args
+    keyword_params: frozenset = frozenset()  # params declared with a default (e.g. lag=0) -> legit as name=value
 
 
 def _split_top_level(s: str):
@@ -356,6 +357,7 @@ def _parse_signature(name: str, definition: str) -> OpSig:
         return OpSig(name, 0, 0, [])
 
     param_names, required, optional, varargs = [], 0, 0, False
+    kw_params = set()
     for raw in _split_top_level(inner):
         p = raw.strip()
         if not p:
@@ -369,11 +371,13 @@ def _parse_signature(name: str, definition: str) -> OpSig:
         param_names.append(pname)
         if "=" in p:
             optional += 1
+            if pname:
+                kw_params.add(pname)   # declared with a default -> passed as name=value
         else:
             required += 1
 
     max_args = -1 if varargs else required + optional
-    return OpSig(name, required, max_args, param_names)
+    return OpSig(name, required, max_args, param_names, frozenset(kw_params))
 
 
 class OperatorRegistry:
@@ -684,8 +688,10 @@ class Validator:
 
     def _check_kwarg(self, call, kw, sig, issues):
         name = kw.name.lower()
-        # FastExpr rule: window/lookback must be positional, never a keyword.
-        if name in WINDOW_HINTS:
+        # FastExpr rule: window/lookback must be positional, never a keyword — UNLESS the operator's
+        # own signature declares this name as a keyword param with a default (e.g. ts_regression's
+        # `lag=0`). Those are legitimately passed as name=value, so don't flag them.
+        if name in WINDOW_HINTS and not (sig and name in sig.keyword_params):
             issues.append(Issue(
                 "LOOKBACK_AS_KEYWORD",
                 f"{call.name}: window/lookback {kw.name!r} must be a positional "
