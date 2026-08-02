@@ -145,6 +145,10 @@ export function Simulation() {
 
   // ── cross-region sweep ──────────────────────────────────────────────────────────────
   const allRegions = R.regions(R.ctx.instrument);
+  // Walk-forward runs the SAME region at delay 1 AND delay 0, so it's only meaningful when this
+  // region actually offers both delays.
+  const regionDelays = R.delays(R.ctx.instrument, R.ctx.region);
+  const hasBothDelays = regionDelays.includes(0) && regionDelays.includes(1);
   const [sweepRegions, setSweepRegions] = usePersistentState<string[]>("sim:sweepregions", []);
   const [sweepBusy, setSweepBusy] = useState(false);
   const [sweepProg, setSweepProg] = useState("");
@@ -329,6 +333,7 @@ export function Simulation() {
               <tr key={i}><td>{b.label}</td><td style={{ color: b.passed ? "var(--ok)" : undefined }}>{b.error || b.skipped ? "—" : b.passed}</td>
                 <td className="mut">{b.error ? <span style={{ color: "var(--bad)", fontSize: 11 }}>{b.error}</span> : b.skipped || b.simulated}</td></tr>))}</tbody></table> : null}
 
+          {hasBothDelays ? <>
           <div className="section" style={{ fontSize: 11, color: "var(--mut)", textTransform: "uppercase", letterSpacing: ".5px", marginTop: 14 }}>Walk-Forward (Both Delays)</div>
           <div className="mut" style={{ fontSize: 12, marginBottom: 6 }}>Run the expressions at delay 1 AND delay 0 in {R.ctx.region} — an alpha that passes both is far more robust.</div>
           <button className="btn ghost sm" onClick={runWalkForward} disabled={wfBusy || busy}>{wfBusy ? <><span className="spin" /> Running…</> : "▶ Walk-Forward Check"}</button>
@@ -337,6 +342,7 @@ export function Simulation() {
               <tr key={i}><td><b>D{d.delay}</b></td><td className="mut">{d.universe || "—"}</td>
                 <td style={{ color: d.passed ? "var(--ok)" : undefined }}>{d.error || d.skipped ? "—" : d.passed}</td>
                 <td className="mut">{d.error ? <span style={{ color: "var(--bad)", fontSize: 11 }}>{d.error}</span> : d.skipped ? <span style={{ fontSize: 11 }}>{d.skipped}</span> : d.simulated}</td></tr>))}</tbody></table> : null}
+          </> : null}
         </div>
       </div>
     </div>
