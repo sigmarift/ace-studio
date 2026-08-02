@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api } from "../../lib/api";
 import { useToast } from "../../lib/toast";
+import { NumberInput } from "../../lib/NumberInput";
 
 const PROVIDERS: Record<string, string> = {
   anthropic: "Claude (Anthropic)", openai: "OpenAI", gemini: "Gemini", deepseek: "DeepSeek",
@@ -174,9 +175,9 @@ export function Settings() {
         </div>
         <div className="dx-filters" style={{ marginTop: 8, alignItems: "end" }}>
           <label className="fld" style={{ width: 92 }}><span>|Sharpe| &lt;</span>
-            <input type="number" step="0.1" value={pruneSharpe} onChange={(e) => setPruneSharpe(+e.target.value || 0)} /></label>
+            <NumberInput min={0} fallback={0.5} step="0.1" value={pruneSharpe} onChange={setPruneSharpe} /></label>
           <label className="fld" style={{ width: 92 }}><span>|Fitness| &lt;</span>
-            <input type="number" step="0.1" value={pruneFit} onChange={(e) => setPruneFit(+e.target.value || 0)} /></label>
+            <NumberInput min={0} fallback={0.5} step="0.1" value={pruneFit} onChange={setPruneFit} /></label>
           <button className="btn ghost sm" onClick={pruneResults}>Delete weak results</button>
         </div>
         <div className="mut" style={{ fontSize: 11, marginTop: 4 }}>“Delete weak results” removes alphas whose absolute Sharpe AND Fitness are both below these floors.</div>
