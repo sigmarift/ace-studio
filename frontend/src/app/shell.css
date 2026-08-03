@@ -53,7 +53,7 @@
 }
 .sidebar.collapsed { width: 60px; padding: 10px 8px; }
 
-.sidebar-top { display: flex; align-items: center; gap: 8px; }
+.sidebar-top { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
 .sidebar.collapsed .sidebar-top { justify-content: center; margin-bottom: 6px; }
 .sidebar-toggle {
   margin-left: auto; display: inline-flex; align-items: center; justify-content: center;
@@ -71,7 +71,7 @@
 
 .sidebar-brand {
   display: flex; align-items: center; gap: 9px; flex: 1;
-  padding: 4px 6px 14px; font-weight: 700; font-size: 16px;
+  padding: 4px 6px; font-weight: 700; font-size: 16px;
 }
 .sidebar-brand .mark {
   width: 26px; height: 26px; border-radius: 8px;

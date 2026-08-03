@@ -70,6 +70,18 @@ export function Settings() {
     if (d.error) return toastErr(d.error);
     setKeyVal(""); toast(`${PROVIDERS[keyProv]} key saved.`); loadKeys(); loadProv();
   }
+  async function deleteKey() {
+    if (!window.confirm(`Delete the ${PROVIDERS[keyProv]} API key?`)) return;
+    const d = await api.post<any>(`/settings/keys/${keyProv}/delete`);
+    if (d.error) return toastErr(d.error);
+    setStatus(d.status || {}); loadProv(); toast(`${PROVIDERS[keyProv]} key deleted.`);
+  }
+  async function clearAllKeys() {
+    if (!window.confirm("Delete ALL stored API keys? This cannot be undone.")) return;
+    const d = await api.post<any>("/settings/keys/clear");
+    if (d.error) return toastErr(d.error);
+    setStatus(d.status || {}); loadProv(); toast("All API keys deleted.");
+  }
   async function setPreferred(p: string) {
     await api.post("/settings/providers", { preferred: p }); loadProv();
   }
@@ -137,6 +149,10 @@ export function Settings() {
           </select>
           <input type="password" placeholder="paste key…" value={keyVal} onChange={(e) => setKeyVal(e.target.value)} style={{ flex: 1 }} />
           <button className="btn sm" onClick={saveKey}>Save</button>
+          <button className="btn ghost sm" onClick={deleteKey} disabled={!status[keyProv]?.set} title="Delete this provider's stored key" style={{ color: "var(--bad)" }}>Delete</button>
+        </div>
+        <div className="dx-filters" style={{ marginTop: 6 }}>
+          <button className="btn ghost sm" onClick={clearAllKeys} style={{ color: "var(--bad)" }}>Delete all keys</button>
         </div>
         <div className="mut" style={{ fontSize: 11, marginTop: 6 }}>Keys are stored locally in ~/secrets/ace_keys.json and never leave your machine.</div>
       </div>

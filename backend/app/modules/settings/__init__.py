@@ -40,6 +40,12 @@ def clear_keys():
     return {"status": keymgr.set_keys({name: keymgr.CLEAR for name in keymgr.PROVIDERS})}
 
 
+@router.post("/keys/{provider}/delete")
+def delete_key(provider: str):
+    """Delete a single provider's stored API key."""
+    return {"status": keymgr.set_keys({provider: keymgr.CLEAR})}
+
+
 # ── providers / models ───────────────────────────────────────────────────────────────
 
 @router.get("/providers")
