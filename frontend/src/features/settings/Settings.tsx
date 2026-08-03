@@ -4,7 +4,7 @@ import { useToast } from "../../lib/toast";
 import { NumberInput } from "../../lib/NumberInput";
 
 const PROVIDERS: Record<string, string> = {
-  anthropic: "Claude (Anthropic)", openai: "OpenAI", gemini: "Gemini", deepseek: "DeepSeek",
+  claude: "Claude (Anthropic)", openai: "OpenAI", gemini: "Gemini", deepseek: "DeepSeek",
   groq: "Groq (free)", huggingface: "Hugging Face", openrouter: "OpenRouter", mistral: "Mistral",
   together: "Together AI", xai: "xAI (Grok)",
 };
@@ -15,7 +15,7 @@ export function Settings() {
   const { toast, toastErr } = useToast();
   const [status, setStatus] = useState<Record<string, { set: boolean; hint: string }>>({});
   const [prov, setProv] = useState<{ available: string[]; preferred: string; used: string[] }>({ available: [], preferred: "", used: [] });
-  const [keyProv, setKeyProv] = useState("anthropic");
+  const [keyProv, setKeyProv] = useState("claude");
   const [keyVal, setKeyVal] = useState("");
   const [modelProv, setModelProv] = useState("gemini");
   const [models, setModels] = useState<{ models: string[]; current: string }>({ models: [], current: "" });
@@ -55,8 +55,11 @@ export function Settings() {
     // Never trust a degraded/404 response to have the shape we want — default every field
     // so a backend still starting up can't white-screen this whole screen.
     const av: string[] = Array.isArray(d?.available) ? d.available : [];
-    setProv({ available: av, preferred: d?.preferred ?? "", used: Array.isArray(d?.used) ? d.used : [] });
-    if (av[0]) setModelProv((m) => av.includes(m) ? m : av[0]);
+    const pref: string = d?.preferred ?? "";
+    setProv({ available: av, preferred: pref, used: Array.isArray(d?.used) ? d.used : [] });
+    // Point the model panel at the PREFERRED provider so its models preload and stay selected
+    // until the user changes provider. Falls back to the current pick, then the first available.
+    if (av.length) setModelProv((m) => (pref && av.includes(pref)) ? pref : (av.includes(m) ? m : av[0]));
   });
   useEffect(() => { loadKeys(); loadProv(); }, []);
   useEffect(() => {

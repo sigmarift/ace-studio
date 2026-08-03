@@ -58,14 +58,10 @@ export function HeaderJobs() {
     else { userClosed.current = false; setOpen(false); }
   }, [runningCount]);
 
-  useEffect(() => {
-    if (!open) return;
-    const h = (e: MouseEvent) => {
-      if (wrap.current && !wrap.current.contains(e.target as Node)) { userClosed.current = true; setOpen(false); }
-    };
-    document.addEventListener("mousedown", h);
-    return () => document.removeEventListener("mousedown", h);
-  }, [open]);
+  // NOTE: the dropdown intentionally does NOT close on an outside click. Once open it stays
+  // open until the user explicitly clicks the ✕ close button (or jobs go idle) — so clicking
+  // around the app while jobs run never dismisses the progress panel.
+  const close = () => { userClosed.current = true; setOpen(false); };
 
   const running = jobs.filter((j) => j.status === "running");
   if (!running.length) return null;
@@ -77,6 +73,10 @@ export function HeaderJobs() {
       </button>
       {open ? (
         <div className="hjobs-pop">
+          <div className="hjobs-pophead">
+            <span>{running.length} running</span>
+            <button className="hjobs-close" onClick={close} title="Close" aria-label="Close">✕</button>
+          </div>
           {running.map((j) => (
             <div key={j.id} className="hjobs-item">
               <div className="hjobs-kind">{label(j.kind)}</div>

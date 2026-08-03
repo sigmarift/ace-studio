@@ -189,6 +189,33 @@ def _op_examples(scope: str) -> str:
         return ""
 
 
+def _atlas_ops(scope: str, limit: int = 120) -> list[dict]:
+    """The scope's operators straight from the Operator Atlas (name/signature/example), so the
+    combo/selection prompt suggests using ANY real operator the account actually has — not a
+    hand-picked few. Best-effort; empty if the atlas isn't seeded yet."""
+    try:
+        from app.operators import service as opsvc
+        return opsvc.list_ops(scope)[:limit]
+    except Exception:
+        return []
+
+
+def _atlas_block(scope: str) -> str:
+    """A compact `name(signature)  # example` listing of the atlas operators for a scope."""
+    ops = _atlas_ops(scope)
+    if not ops:
+        return ""
+    lines = []
+    for o in ops:
+        sig = (o.get("signature") or o.get("name") or "").strip()
+        ex = (o.get("example") or "").strip()
+        line = f"  {sig or o.get('name')}"
+        if ex and ex != sig:
+            line += f"   # e.g. {ex}"
+        lines.append(line)
+    return "\n".join(lines) + "\n"
+
+
 def suggest(kind, region, delay, instrument, universe, n, own, progress) -> dict:
     chain = L.default_chain(keymgr.get_preferred())
     if not chain:
@@ -201,26 +228,42 @@ def suggest(kind, region, delay, instrument, universe, n, own, progress) -> dict
         except Exception:
             pass
         op_summary = wqb_llm._build_operator_summary(_scoped_ops("SELECTION"))
-        own_rule = ("EVERY selection MUST begin with the bare token `own &&` so ONLY the user's own alphas "
-                    "are selected.\n" if own else "")
+        if own:
+            # SIMPLE mode — only the user's own alphas, kept broad so enough components are picked.
+            own_rule = ("EVERY selection MUST begin with the bare token `own &&` so ONLY the user's own alphas "
+                        "are selected.\n")
+            complexity_rule = (
+                "CRITICAL — KEEP SELECTIONS SIMPLE AND BROAD: after `own`, each selection has AT MOST TWO "
+                "real conditions joined by `&&`. A SuperAlpha needs at least "
+                f"{SUPER_MIN_COMPONENTS} of the user's alphas selected, so a long stack of ANDed filters is "
+                "WRONG — it selects too few (often ZERO). Use LOOSE, inclusive thresholds "
+                "(e.g. `turnover < 0.7`, `long_count > 100`). Get diversity by varying WHICH single "
+                "attribute each selection uses, not by stacking many on one.\n")
+        else:
+            # RICH mode — no `own` restriction; craft more elaborate, multi-attribute filters.
+            own_rule = ""
+            complexity_rule = (
+                "MAKE THESE RICH, NOT TRIVIAL: each selection should combine 2–4 real conditions and MIX the "
+                "kinds of attribute — an enum equality (category/neutralization/universe), a membership "
+                "(`in(datacategories, \"news\")`, `not(in(datacategories, \"fundamental\"))`), a numeric "
+                "operator (`universe_size(universe) >= 2000`, `operator_count < 10`), and optionally an OR-group "
+                "with `||` for breadth (e.g. `(category == \"FUNDAMENTAL\" || category == \"ANALYST\")`). Vary the "
+                "attributes across the batch for real diversity.\n"
+                "BUT thresholds MUST stay LOOSE/inclusive so at least "
+                f"{SUPER_MIN_COMPONENTS} alphas are still selected — never tight filters that select ZERO. Rich in "
+                "STRUCTURE, generous in THRESHOLDS.\n")
         meta = ("You are writing SELECTION expressions for a WorldQuant BRAIN SuperAlpha — a boolean filter over "
                 "ALPHA ATTRIBUTES (not datafields) choosing which of the user's alphas combine.\n"
                 f"Region {region}, delay {delay}, {instrument}. Categories: {', '.join(cats) or 'unknown'}.\n"
                 + SELECTION_ATTR_REFERENCE +
                 f"These do NOT exist and are rejected: {', '.join(V.SELECTION_NON_VARIABLES)} — there is NO way "
                 "to filter on live performance (sharpe/fitness/returns) except the author_* aggregates above.\n"
-                f"Propose {n} DIVERSE selections. " + own_rule +
-                "CRITICAL — KEEP SELECTIONS SIMPLE AND BROAD: each selection must have AT LEAST ONE and AT MOST TWO "
-                "real conditions joined by `&&` (never just bare `own` with no filter — that's too simple; and never "
-                "more than two — that's too complex). A SuperAlpha needs at least "
-                f"{SUPER_MIN_COMPONENTS} of the user's alphas to be selected, so a long stack of ANDed filters "
-                "is WRONG — it selects too few (often ZERO) alphas and is useless. Use LOOSE, inclusive "
-                "thresholds (e.g. `turnover < 0.7`, `long_count > 100`), never tight ones. Get diversity by "
-                "varying WHICH single attribute each selection uses, not by stacking many on one.\n"
+                f"Propose {n} DIVERSE selections. " + own_rule + complexity_rule +
                 'String values in double quotes (in(datacategories, "news")), numbers bare (turnover < 0.5).\n'
                 f"=== SELECTION OPERATORS ===\n{op_summary}\n{_op_examples('SELECTION')}Return ONLY a JSON array of selection strings.")
     else:
         op_summary = wqb_llm._build_operator_summary(_scoped_ops("COMBO"))
+        atlas = _atlas_block("COMBO")
         meta = ("You are writing COMBO expressions for a WorldQuant BRAIN SuperAlpha — they weight the selected "
                 "component alphas. Combos operate on the component `alpha` and its STATISTICS, never on datafields.\n"
                 "HARD RULES — follow EXACTLY, anything else is rejected:\n"
@@ -229,30 +272,39 @@ def suggest(kind, region, delay, instrument, universe, n, own, progress) -> dict
                 "2. The stats object `s` exposes ONLY these members (attribute access): "
                 + ", ".join("s." + m for m in STAT_MEMBERS) +
                 ". NEVER invent any other stat (no s.fitness, s.sharpe, s.ir, …) — that is a hallucination.\n"
-                "3. Build the weight from those stats using the COMBO operators listed below — but NEVER any "
-                "group_* operator (groups don't exist for combos).\n"
-                "4. Allowed shapes: `1` (equal weight); the predefined `combo_a`; or "
-                "`s = generate_stats(alpha); <op>(s.<member>, <window>)` where the LAST statement is the weight, "
-                "e.g. `s = generate_stats(alpha); ts_arg_max(s.returns, 120)` or "
-                "`s = generate_stats(alpha); ts_ir(s.returns, 500)`.\n"
-                "5. BALANCE: at most ONE or TWO of the batch may be the trivial `1` (equal weight). The REST must "
-                "be REAL stats-based weights (shape 3) — but keep each to a SINGLE stats operation; do NOT deeply "
-                "nest multiple operators. Not too simple (avoid all `1`), not too complex (avoid nested chains).\n"
-                f"Propose {n} DIVERSE, VALID combos following the shapes above.\n"
-                f"=== COMBO OPERATORS (non-group only) ===\n{op_summary}\n{_op_examples('COMBO')}Return ONLY a JSON array of combo strings.")
+                "3. Build the weight from those stats using the COMBO operators from the ATLAS below — you may use "
+                "ANY of them. NEVER any group_* operator (groups don't exist for combos).\n"
+                "4. Shapes: `1` (equal weight); the predefined `combo_a`; or a multi-statement combo whose LAST "
+                "statement is the weight, e.g. `s = generate_stats(alpha); ts_arg_max(s.returns, 120)`.\n"
+                "5. GO COMPLEX — this is the point: prefer COMPOUND weights that COMBINE 2–3 atlas operators and/or "
+                "stats members with arithmetic and NESTING. Examples of the RICHNESS wanted:\n"
+                "   `s = generate_stats(alpha); ts_ir(s.returns, 250) * ts_rank(s.turnover, 120)`\n"
+                "   `s = generate_stats(alpha); rank(ts_mean(s.returns, 500)) - rank(ts_std_dev(s.drawdown, 250))`\n"
+                "   `s = generate_stats(alpha); ts_zscore(divide(s.hold_pnl, s.trade_value), 240)`\n"
+                "   Nest atlas operators freely, do arithmetic (+ - * / or divide/subtract) between members — as long "
+                "as every leaf is a valid `s.<member>` and every operator is from the atlas.\n"
+                "6. BALANCE: at most ONE of the batch may be the trivial `1`. Every other combo must be a REAL "
+                "compound stats weight as in rule 5 — not a single bare operator call, and never all `1`.\n"
+                f"Propose {n} DIVERSE, VALID, COMPLEX combos.\n"
+                f"=== COMBO OPERATORS (ATLAS — use any, non-group only) ===\n{atlas or op_summary}\n"
+                f"{_op_examples('COMBO')}Return ONLY a JSON array of combo strings.")
     progress(message=f"writing {kind} expressions…")
     res = L.MultiLLM(chain).generate_list(meta, n=n)
     exprs = [e.strip() for e in res.expressions if e.strip()]
     if kind == "selection" and own:
         exprs = [e if _HAS_OWN.search(e) else f"own && {e}" for e in exprs]
     if kind == "selection":
-        # Hard cap on complexity: keep at most `own` + 2 conditions. Long ANDed filters select too
-        # few (often zero) alphas, so we TRIM extra clauses rather than let the model over-stack —
-        # this guarantees broad selections that actually pick components, and is always valid since
-        # each `&&` clause is an independent boolean condition.
+        # Cap ANDed complexity so a selection still picks enough components (long AND-stacks select
+        # too few — often zero). In OWN/simple mode we keep it tight (own + 2). In rich mode we allow
+        # more structure (up to 4 conditions). Trimming whole `&&` clauses is always valid since each
+        # clause is an independent boolean condition.
         def _trim(e: str) -> str:
             parts = [p.strip() for p in e.split("&&") if p.strip()]
-            keep = 3 if (parts and parts[0].lower() == "own") else 2   # own + 2, or 2 conditions
+            has_own = bool(parts) and parts[0].lower() == "own"
+            if own:
+                keep = 3 if has_own else 2          # simple: own + 2, or 2 conditions
+            else:
+                keep = 5 if has_own else 4          # rich: up to 4 real conditions
             return " && ".join(parts[:keep])
         exprs = list(dict.fromkeys(_trim(e) for e in exprs if e.strip()))
     if kind == "combo":

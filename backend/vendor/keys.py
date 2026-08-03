@@ -13,9 +13,11 @@ import os
 
 KEYS_FILE = os.path.join(os.path.expanduser("~"), "secrets", "ace_keys.json")
 
-# provider name -> environment variable
+# provider name -> environment variable. Names here MUST match the provider names used by
+# llm_providers (claude, not anthropic) so /providers/{name}/models + /test resolve. Storage is
+# keyed by the ENV var, so renaming the provider label never orphans an already-saved key.
 PROVIDERS = {
-    "anthropic": "ANTHROPIC_API_KEY",
+    "claude": "ANTHROPIC_API_KEY",
     "openai": "OPENAI_API_KEY",
     "gemini": "GEMINI_API_KEY",
     "deepseek": "DEEPSEEK_API_KEY",

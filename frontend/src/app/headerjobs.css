@@ -14,6 +14,17 @@
   background: var(--surface); border: 1px solid var(--line); border-radius: 10px;
   box-shadow: var(--shadow); padding: 6px; max-height: 320px; overflow-y: auto;
 }
+.hjobs-pophead {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 4px 8px 6px; margin-bottom: 2px; border-bottom: 1px solid var(--line);
+  font-size: 11px; color: var(--mut);
+}
+.hjobs-close {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 20px; height: 20px; border-radius: 6px; cursor: pointer;
+  background: var(--faint); border: 1px solid var(--line); color: var(--mut); font-size: 11px;
+}
+.hjobs-close:hover { color: var(--fg); border-color: var(--acc); }
 .hjobs-item { padding: 8px 10px; border-bottom: 1px solid var(--line); }
 .hjobs-item:last-child { border-bottom: none; }
 .hjobs-kind { font-weight: 600; font-size: 12px; color: var(--fg); }
