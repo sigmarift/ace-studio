@@ -21,10 +21,16 @@ export function LogoMark({ size = 26 }: { size?: number }) {
 }
 
 export function Wordmark() {
+  // Logo PNG + wordmark. `all-small-caps` renders every letter as a capital of the SAME height, so
+  // "ACE" and "Studio" look uniform, and the text height is matched to the 28px icon.
   return (
-    <span style={{ display: "inline-flex", alignItems: "center", gap: 9, fontWeight: 700, fontSize: 16, letterSpacing: "-0.2px" }}>
-      <LogoMark />
-      <span>ACE <span style={{ color: "var(--acc)" }}>Studio</span></span>
+    <span style={{ display: "inline-flex", alignItems: "center", gap: 9 }}>
+      <img src="/ace-studio.png" alt="ACE Studio" width={28} height={28}
+        style={{ height: 28, width: 28, objectFit: "contain", borderRadius: 7, display: "block", flex: "0 0 auto" }} />
+      <span style={{
+        fontFamily: "'Bahnschrift', 'Century Gothic', 'Trebuchet MS', 'Segoe UI Semibold', system-ui, sans-serif",
+        fontVariantCaps: "all-small-caps", fontWeight: 800, fontSize: 22, letterSpacing: "1.4px", lineHeight: "28px",
+      }}>ACE <span style={{ color: "var(--acc)" }}>Studio</span></span>
     </span>
   );
 }

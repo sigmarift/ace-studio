@@ -289,6 +289,13 @@ export function Simulation() {
             <button className="btn ghost sm" style={{ marginLeft: "auto" }} onClick={retryFailed} disabled={busy}>
               Retry {[...new Set(res.results.filter((r: any) => !r.passed).map((r: any) => r.expr))].length} failed</button> : null}</div>
         <div className="panel-scroll">
+          {res && res.errors?.length ? (
+            <div style={{ fontSize: 11, color: "var(--bad)", background: "var(--bad-weak)", borderRadius: 6, padding: "6px 9px", marginBottom: 8 }}>
+              <b>{res.configs && res.simulated != null ? res.configs - res.simulated : res.errors.length} config(s) errored on BRAIN.</b> Reasons:
+              <ul style={{ margin: "3px 0 0 16px", padding: 0 }}>
+                {res.errors.slice(0, 6).map((e: string, i: number) => <li key={i}>{e}</li>)}
+              </ul>
+            </div>) : null}
           {!res ? <div className="empty">Run a simulation. Each alpha is judged against every gate metric; a green ✓ means it passed all of them.</div> :
             !res.results?.length ? <div className="empty">Nothing simulated (check the log / session).</div> :
               <table><thead><tr><th></th><th>Alpha</th><th>Sharpe</th><th>Fit</th><th>Turn</th><th>Uni / Neut</th><th>Why Not</th></tr></thead>

@@ -140,9 +140,16 @@ def run_simulation(*, expressions, region, delay, universes, neutralizations, de
                     errors.append(msg)
                 progress(log=f"BATCH ERROR: {msg}")
                 continue
-            flat.extend(res)
-            done += len(res)
-            progress(done=done, log=f"+{len(res)} simulated ({done}/{len(alpha_list)})")
+            # Salvaged batches now return real alphas AND error rows (alpha_id None, error set).
+            # Keep real ones; collect BRAIN's distinct error messages so the UI can show WHY.
+            real = [x for x in res if x.get("alpha_id")]
+            for x in res:
+                e = x.get("error")
+                if e and e not in errors:
+                    errors.append(e)
+            flat.extend(real)
+            done += len(real)
+            progress(done=done, log=f"+{len(real)} simulated ({done}/{len(alpha_list)})")
 
     ok = [x for x in flat if x.get("alpha_id")]
     if not ok:

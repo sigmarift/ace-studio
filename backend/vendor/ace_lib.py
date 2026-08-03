@@ -458,30 +458,28 @@ def multisimulation_progress(
 
     children = simulation_progress_response.json().get("children", 0)
 
-    if error_flag:
-        if children == 0:
-            logger.error(f"Simulation failed. {simulation_progress_response.json()}")
-            return {"completed": False, "result": {}}
-        for child in children:
-            child_progress = s.get(brain_api_url + "/simulations/" + child)
-            logger.error(f"Child Simulation failed: {child_progress.json()}")
-        return {"completed": False, "result": {}}
-
-    if len(children) == 0:
+    if children == 0 or len(children) == 0:
         logger.warning(
             f'Multi-Simulation {simulation_progress_response.json().get("id")} failed. {simulation_progress_response.json()}'
         )
-        return {"completed": False, "result": {}}
-    children_list = []
+        return {"completed": False, "result": {}, "errors": []}
+
+    # SALVAGE each child independently. A single bad alpha in the batch must NOT discard the whole
+    # batch: keep every child that produced an alpha, and just log + skip the ones that errored or
+    # were cancelled. Their BRAIN messages are collected so the caller can surface them.
+    children_list, child_errors = [], []
     for child in children:
-        child_progress = s.get(brain_api_url + "/simulations/" + child)
-        alpha = child_progress.json().get("alpha", 0)
+        cj = s.get(brain_api_url + "/simulations/" + child).json()
+        alpha = cj.get("alpha", 0)
         if alpha == 0:
-            logger.warning(f'Child-Simulation {child_progress.json().get("id")} failed. {child_progress.json()}')
-            return {"completed": False, "result": {}}
-        child_result = get_simulation_result_json(s, alpha)
-        children_list.append(child_result)
-    return {"completed": True, "result": children_list}
+            msg = str(cj.get("message") or cj.get("status") or "failed").split("<link")[0].strip()
+            logger.error(f"Child Simulation failed: {cj}")
+            child_errors.append(msg)
+            continue
+        children_list.append(get_simulation_result_json(s, alpha))
+    if not children_list:
+        return {"completed": False, "result": {}, "errors": child_errors}
+    return {"completed": True, "result": children_list, "errors": child_errors}
 
 
 def get_prod_corr(s: SingleSession, alpha_id: str) -> pd.DataFrame:
@@ -697,9 +695,11 @@ def simulate_multi_alpha(
         return [simulate_single_alpha(s, simulate_data_list[0])]
     simulate_response = start_simulation(s, simulate_data_list)
     simulation_result = multisimulation_progress(s, simulate_response)
+    errs = simulation_result.get("errors", []) or []
+    err_rows = [{"alpha_id": None, "simulate_data": {}, "error": e} for e in errs]
 
     if not simulation_result["completed"]:
-        return [{"alpha_id": None, "simulate_data": x} for x in simulate_data_list]
+        return err_rows or [{"alpha_id": None, "simulate_data": x} for x in simulate_data_list]
     result = [
         {
             "alpha_id": x["id"],
@@ -712,7 +712,7 @@ def simulate_multi_alpha(
         for x in simulation_result["result"]
     ]
     _ = [set_alpha_properties(s, x["id"], tags=[tag_to_set]) for x in simulation_result["result"]]
-    return result
+    return result + err_rows
 
 
 def get_specified_alpha_stats(
