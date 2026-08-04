@@ -190,6 +190,24 @@ export const QUOTES: Quote[] = [
   { text: "Do less, but finish it. Then do the next thing.", theme: "choices" },
   { text: "Let the results speak; let the process be loud.", theme: "research" },
   { text: "We rise fastest when we pull each other up.", theme: "together" },
+  // v2.0.32 additions
+  { text: "A backtest is a question, not an answer.", theme: "research" },
+  { text: "The edge you can explain is the edge you can trust.", theme: "research" },
+  { text: "Overfitting is confidence borrowed from the past.", theme: "research" },
+  { text: "Small, honest alphas outlive big, lucky ones.", theme: "research" },
+  { text: "Measure twice, neutralize once.", theme: "research" },
+  { text: "Size the idea you slept on, not the one you dreamed of.", theme: "boldness" },
+  { text: "Courage is submitting the alpha and reading the score.", theme: "boldness" },
+  { text: "Cut the loser early; the ego heals faster than the drawdown.", theme: "boldness" },
+  { text: "A brave hypothesis, quietly tested, beats a loud opinion.", theme: "boldness" },
+  { text: "Choose the constraint that makes the rest obvious.", theme: "choices" },
+  { text: "Every parameter you add is a promise you must keep out of sample.", theme: "choices" },
+  { text: "Say no to the ninth factor so the first eight can breathe.", theme: "choices" },
+  { text: "The best feature is often the one you removed.", theme: "choices" },
+  { text: "Share the dataset that helped you; someone shared theirs first.", theme: "teamwork" },
+  { text: "Review kindly, reject clearly, rebuild together.", theme: "teamwork" },
+  { text: "One good idea, many hands — that's how a pool compounds.", theme: "together" },
+  { text: "Alone you find an alpha; together you find a strategy.", theme: "together" },
 ];
 
 // A stable, per-browser seed. If we ever expose the BRAIN username we can pass it in; until

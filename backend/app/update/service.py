@@ -185,12 +185,17 @@ def _write_swapper(d: Path) -> Path:
         bat.write_text(
             "@echo off\r\n"
             'cd /d "%~dp0"\r\n'
+            'set "LOG=%~dp0apply_update.log"\r\n'
+            f'echo [%date% %time%] swapper started, waiting for {exe} to exit... > "%LOG%"\r\n'
             ":waitloop\r\n"
             f'tasklist /FI "IMAGENAME eq {exe}" 2>nul | find /I "{exe}" >nul\r\n'
             "if not errorlevel 1 ( timeout /t 1 /nobreak >nul & goto waitloop )\r\n"
-            'robocopy ".update_staging" "." /E /XD "data" ".update_staging" >nul\r\n'
+            'echo [%date% %time%] app exited; copying new build over the folder... >> "%LOG%"\r\n'
+            'robocopy ".update_staging" "." /E /XD "data" ".update_staging" >> "%LOG%" 2>&1\r\n'
+            'echo [%date% %time%] robocopy finished (code %errorlevel%); cleaning up + relaunching >> "%LOG%"\r\n'
             'rmdir /s /q ".update_staging" 2>nul\r\n'
             f'start "" "{exe}"\r\n'
+            'echo [%date% %time%] relaunched. >> "%LOG%"\r\n'
             '(goto) 2>nul & del "%~f0"\r\n',
             encoding="utf-8", newline="")
         return bat
