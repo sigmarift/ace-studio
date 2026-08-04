@@ -189,7 +189,7 @@ def _write_swapper(d: Path) -> Path:
             f'echo [%date% %time%] swapper started, waiting for {exe} to exit... > "%LOG%"\r\n'
             ":waitloop\r\n"
             f'tasklist /FI "IMAGENAME eq {exe}" 2>nul | find /I "{exe}" >nul\r\n'
-            "if not errorlevel 1 ( timeout /t 1 /nobreak >nul & goto waitloop )\r\n"
+            "if not errorlevel 1 ( ping -n 2 127.0.0.1 >nul & goto waitloop )\r\n"
             'echo [%date% %time%] app exited; copying new build over the folder... >> "%LOG%"\r\n'
             'robocopy ".update_staging" "." /E /XD "data" ".update_staging" >> "%LOG%" 2>&1\r\n'
             'echo [%date% %time%] robocopy finished (code %errorlevel%); cleaning up + relaunching >> "%LOG%"\r\n'
@@ -214,10 +214,21 @@ def _write_swapper(d: Path) -> Path:
 
 
 def _launch_detached(script: Path, cwd: Path) -> None:
+    """Launch the swapper so it OUTLIVES this app exiting. On Windows a DETACHED_PROCESS child can
+    be killed with the parent (job object), and it has no console for timeout/start — so use
+    ShellExecute (os.startfile), which runs the .bat as a fully independent process with its own
+    console. Falls back to a break-away detached cmd."""
     if os.name == "nt":
-        DETACHED = 0x00000008 | 0x00000200  # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
-        subprocess.Popen(["cmd", "/c", str(script)], cwd=str(cwd), close_fds=True,
-                         creationflags=DETACHED)
+        try:
+            os.startfile(str(script))  # noqa: S606 — ShellExecute, independent of this process
+            return
+        except Exception:
+            pass
+        # BREAKAWAY_FROM_JOB so a job object can't take the child down with us.
+        flags = 0x00000008 | 0x00000200 | 0x01000000
+        try:
+            subprocess.Popen(["cmd", "/c", str(script)], cwd=str(cwd), close_fds=True, creationflags=flags)
+        except Exception:
+            subprocess.Popen(["cmd", "/c", str(script)], cwd=str(cwd), close_fds=True)
     else:
-        subprocess.Popen(["bash", str(script)], cwd=str(cwd), close_fds=True,
-                         start_new_session=True)
+        subprocess.Popen(["bash", str(script)], cwd=str(cwd), close_fds=True, start_new_session=True)
