@@ -52,9 +52,9 @@ def sign_and_stamp(app_dir: Path, version: str) -> None:
     (app_dir / "version.txt").write_text(version, encoding="utf-8")
     (app_dir / "public_key.hex").write_text(pub.hex(), encoding="utf-8")
 
-    up = REPO / "update_url.txt"
-    (app_dir / "update_url.txt").write_text(
-        up.read_text().strip() if up.exists() else DEFAULT_UPDATE_URL, encoding="utf-8")
+    # Always the GitHub releases API — NOT the repo's update_url.txt (that points at the source
+    # zipball for the old updater and would return a binary zip to the new JSON check).
+    (app_dir / "update_url.txt").write_text(DEFAULT_UPDATE_URL, encoding="utf-8")
     tok = REPO / "update_token.txt"
     if tok.exists():
         (app_dir / "update_token.txt").write_text(tok.read_text().strip(), encoding="utf-8")

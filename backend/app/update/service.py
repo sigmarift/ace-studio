@@ -71,10 +71,23 @@ def _open(url: str, token: str, accept: str = ""):
     return urllib.request.urlopen(req, timeout=60)
 
 
+def _update_api_url() -> str:
+    """The GitHub 'releases' API URL to query. Ignores a stale source/zipball pointer (used by the
+    older updater) so a wrong update_url.txt can't break the check — that returns a binary zip, not
+    JSON. Only a URL that actually targets the releases API is honoured; otherwise the default."""
+    u = _cfg_text("update_url.txt", "")
+    return u if "/releases" in u else DEFAULT_UPDATE_URL
+
+
 def _latest(url: str, token: str) -> dict:
     import json
     with _open(url, token, "application/vnd.github+json") as r:
-        return json.load(r)
+        raw = r.read()
+    try:
+        return json.loads(raw.decode("utf-8"))
+    except Exception as exc:  # noqa: BLE001
+        raise RuntimeError("update source did not return release info (is the update URL the "
+                           "GitHub releases API?)") from exc
 
 
 def _asset_url(rel: dict) -> str | None:
@@ -92,7 +105,7 @@ def check() -> dict:
     if not is_frozen():
         return {"frozen": False, "current": cur, "available": False,
                 "message": "Updates apply to the installed app; you're running from source."}
-    url = _cfg_text("update_url.txt", DEFAULT_UPDATE_URL)
+    url = _update_api_url()
     tok = _cfg_text("update_token.txt", "")
     try:
         rel = _latest(url, tok)
@@ -109,7 +122,7 @@ def apply(progress) -> dict:
     if not is_frozen():
         return {"error": "Updates apply to the installed app; you're running from source."}
     d = app_dir()
-    url = _cfg_text("update_url.txt", DEFAULT_UPDATE_URL)
+    url = _update_api_url()
     tok = _cfg_text("update_token.txt", "")
     tmp = Path(tempfile.mkdtemp(prefix="ace_upd_"))
     try:
