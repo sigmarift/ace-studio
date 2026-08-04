@@ -25,6 +25,7 @@ export function Simulation() {
   const [trunc, setTrunc] = usePersistentState("sim:trunc", 0.08);
   const [conc, setConc] = usePersistentState("sim:conc", 3);
   const [multi, setMulti] = usePersistentState("sim:multi", 10);
+  const [testPeriod, setTestPeriod] = usePersistentState("sim:testperiod", "P0Y0M0D");
   const [gate, setGate] = usePersistentState("sim:gate", { sharpe: 1.58, fitness: 1.0, max_turnover: 0.7, max_corr: 0.7 });
   const [winAbove, setWinAbove] = usePersistentState("sim:winabove", 2.0);
   const [checkSub, setCheckSub] = usePersistentState("sim:checksub", false);
@@ -130,7 +131,7 @@ export function Simulation() {
     setBusy(true); setRes(null); setProg({ done: 0, total: 0, msg: "starting…" });
     const start = await api.post<{ job_id: string; error?: string }>("/simulate/run", {
       expressions: list, region: R.ctx.region, delay: R.ctx.delay, universes: unis, neutralizations: neuts,
-      decay, truncation: trunc, concurrency: conc, limit_of_multi: multi,
+      decay, truncation: trunc, test_period: testPeriod, concurrency: conc, limit_of_multi: multi,
       pasteurization: pasteur, nan_handling: nanH, max_trade: maxTrade, unit_handling: "VERIFY",
       min_sharpe: gate.sharpe, min_fitness: gate.fitness,
       max_turnover: gate.max_turnover, max_corr: gate.max_corr, tag, winner_tag: winnerTag,
@@ -239,6 +240,9 @@ export function Simulation() {
           <label className="fld"><span>Truncation</span><NumberInput step="0.01" min={0} fallback={0.08} value={trunc} onChange={setTrunc} /></label>
           <label className="fld"><span>Concurrency (1–8)</span><NumberInput min={1} max={8} fallback={3} value={conc} onChange={setConc} /></label>
           <label className="fld"><span>Multi-batch (2–10)</span><NumberInput min={2} max={10} fallback={10} value={multi} onChange={setMulti} /></label>
+          <label className="fld" title="In-sample test period. Accepts P0Y0M0D, shorthand like P1Y or P0Y6M, or a bare number as years (1 → P1Y0M0D).">
+            <span>Test period</span>
+            <input value={testPeriod} onChange={(e) => setTestPeriod(e.target.value)} placeholder="P0Y0M0D" spellCheck={false} /></label>
           <label className="fld"><span>|Sharpe| ≥ {R.ctx.delay === 0 ? "(D0)" : ""}</span><NumberInput step="0.01" min={0} fallback={0} value={gate.sharpe} onChange={(v) => setGate({ ...gate, sharpe: v })} /></label>
           <label className="fld"><span>|Fitness| ≥</span><NumberInput step="0.1" min={0} fallback={0} value={gate.fitness} onChange={(v) => setGate({ ...gate, fitness: v })} /></label>
         </div>

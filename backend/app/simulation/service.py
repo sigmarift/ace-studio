@@ -44,6 +44,31 @@ _UNIVERSAL = {
 from sqlalchemy import select, desc, func
 
 
+def normalize_test_period(v) -> str:
+    """Accept flexible in-sample test-period inputs and return BRAIN's canonical P<Y>Y<M>M<D>D:
+      • "" / None                 -> "P0Y0M0D" (no IS test period)
+      • 1 / "1" / "2"             -> that many YEARS -> "P1Y0M0D"
+      • "P1Y"                     -> "P1Y0M0D"
+      • "P0Y6M"  ("6 months")     -> "P0Y6M0D"
+      • "6M" / "18m"              -> "P0Y18M0D"
+      • "P0Y0M0D"                 -> unchanged
+    Anything unparseable falls back to the safe "P0Y0M0D"."""
+    if v is None:
+        return "P0Y0M0D"
+    s = str(v).strip().upper()
+    if not s:
+        return "P0Y0M0D"
+    if re.fullmatch(r"\d+", s):              # bare number => years
+        return f"P{int(s)}Y0M0D"
+    if re.fullmatch(r"\d+[YMD]", s):         # "6M" => "P6M" for the parser below
+        s = "P" + s
+    m = re.fullmatch(r"P(?:(\d+)Y)?(?:(\d+)M)?(?:(\d+)D)?", s)
+    if not m or not any(m.groups()):
+        return "P0Y0M0D"
+    y, mo, d = (int(g) if g else 0 for g in m.groups())
+    return f"P{y}Y{mo}M{d}D"
+
+
 def gate_thresholds(delay: int) -> dict:
     """Delay-0 alphas are judged far more strictly on Sharpe (and Fitness)."""
     if int(delay) == 0:
@@ -101,6 +126,7 @@ def run_simulation(*, expressions, region, delay, universes, neutralizations, de
                    check_submission, get_pnl, get_stats, progress, should_cancel) -> dict:
     import multiprocessing
     s = engine.require_session()
+    test_period = normalize_test_period(test_period)
     exprs = [e.strip() for e in expressions if e.strip()]
     if not exprs:
         raise RuntimeError("No expressions to simulate.")

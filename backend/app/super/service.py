@@ -368,7 +368,9 @@ def run_simulation(*, selections, combos, region, delay, instrument, universes, 
     import multiprocessing
     from app.db.base import SessionLocal
     from app.db import models as M
+    from app.simulation.service import normalize_test_period
     s = engine.require_session()
+    test_period = normalize_test_period(test_period)
     sel_val, combo_val = _validator("SELECTION"), _validator("COMBO")
     good_sel, bad_sel = sel_val.partition([e.strip() for e in selections if e.strip()])
     good_combo, bad_combo = combo_val.partition([e.strip() for e in combos if e.strip()] or ["1"])

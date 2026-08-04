@@ -2,6 +2,7 @@ import { useLocation, useNavigate } from "react-router-dom";
 import { useResearch } from "../../lib/store";
 import { useTheme } from "../../lib/useTheme";
 import { HeaderJobs } from "../HeaderJobs";
+import { SupportButton } from "../../features/support/Support";
 import type { NavGroup } from "../types";
 
 export function Header({ nav }: { nav: NavGroup[] }) {
@@ -18,6 +19,7 @@ export function Header({ nav }: { nav: NavGroup[] }) {
       {/* Live research context (edit it on the Data Explorer). */}
       <span className="ctx-chip">{ctx.region} · {ctx.universe} · <b>D{ctx.delay}</b> · {ctx.instrument}</span>
       <HeaderJobs />
+      <SupportButton />
       <button className="icon-btn" onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
         title={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"} aria-label="Toggle theme">
         {theme === "dark" ?
