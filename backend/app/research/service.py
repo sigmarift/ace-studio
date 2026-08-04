@@ -60,12 +60,13 @@ _MODE_RULES = {
         "Operators needing 2+ inputs reuse that SAME field under a DIFFERENT transformation — never a "
         "second field."),
     "multi_single_dataset": (
-        "FIELD USE — MULTI-FIELD, ONE DATASET: each candidate MAY combine two or more datafields, but ALL "
-        "from the SAME dataset. Combine them meaningfully (ratio, spread, ts_corr, conditioning)."),
+        "FIELD USE — MULTI-FIELD, ONE DATASET (STRICT): each candidate MUST combine TWO OR MORE DIFFERENT "
+        "datafields, ALL from the SAME dataset — never just one field, and never a field from another "
+        "dataset. Combine them meaningfully (ratio, spread, ts_corr, conditioning)."),
     "multi_two_categories": (
-        "FIELD USE — MULTI-FIELD, TWO CATEGORIES: each candidate MAY combine datafields from AT MOST TWO "
-        "categories (each field's category is in its [TYPE|category] tag). NEVER mix three or more "
-        "categories — that overfits and is rejected."),
+        "FIELD USE — MULTI-FIELD, TWO CATEGORIES (STRICT): each candidate MUST combine datafields from TWO "
+        "DIFFERENT categories (each field's category is in its [TYPE|category] tag) — never a single "
+        "category, and NEVER three or more (that overfits and is rejected)."),
 }
 
 
@@ -122,7 +123,7 @@ def _prompt(category, region, delay, instrument, dataset_names, fields, categori
         f"- Use EXACTLY {max_operators} operators in the candidate expression — not more, not fewer. The idea is a "
         "DIRECTION: choose operators WISELY to fit it; do not restrict to any one named operator. Pass NAMED "
         "parameters as keywords (name=value); windows/groups are positional bare values; a group is an identifier "
-        "(industry/subindustry/sector/market), never a number. NEVER use bucket().\n\n"
+        "(industry/subindustry/sector/market/country), never a number. NEVER use bucket().\n\n"
         + cat_guide + "\n"
         + f"=== OPERATORS (use ONLY these, with correct arity) ===\n{op_block}\n{op_examples}\n"
         + f"=== DATAFIELDS (type|category tagged) ===\n{_field_summary(fields, categories)}\n\n"
@@ -206,6 +207,7 @@ def run_research(*, category, region, delay, instrument, dataset_names, fields, 
     val = gen._validator(fields, max_operators=max_operators, multi_field=multi)
     field_ids = {f["id"] for f in fields}
     two_cat = mode == "multi_two_categories" and bool(categories)
+    multi_ds = mode == "multi_single_dataset"
 
     expressions = []
     for h in hypotheses:
@@ -217,10 +219,16 @@ def run_research(*, category, region, delay, instrument, dataset_names, fields, 
         ok = r.ok
         issues = [i.code for i in r.issues]
         if ok and two_cat:
+            # STRICT: must combine EXACTLY two different categories — reject one, reject three+.
             used = {categories.get(fid) for fid in gen._fields_in(e, field_ids) if categories.get(fid)}
-            if len(used) > 2:
+            if len(used) != 2:
                 ok = False
-                issues.append("MULTI_CATEGORY")
+                issues.append("NEEDS_TWO_CATEGORIES" if len(used) < 2 else "TOO_MANY_CATEGORIES")
+        if ok and multi_ds:
+            # STRICT: must combine two or more distinct datafields (all from the one dataset).
+            if len(set(gen._fields_in(e, field_ids))) < 2:
+                ok = False
+                issues.append("NEEDS_MULTIPLE_FIELDS")
         h["expression_valid"] = ok
         if not ok:
             h["expression_issues"] = issues

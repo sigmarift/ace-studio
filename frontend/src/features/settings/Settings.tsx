@@ -28,6 +28,17 @@ export function Settings() {
   const [loginMsg, setLoginMsg] = useState("");
   const [pruneSharpe, setPruneSharpe] = useState(0.5);
   const [pruneFit, setPruneFit] = useState(0.5);
+  const [upd, setUpd] = useState<any>(null);
+  const [updating, setUpdating] = useState(false);
+
+  useEffect(() => { api.get<any>("/update/check").then((d) => { if (!d.error || d.current) setUpd(d); }); }, []);
+  async function applyUpdate() {
+    if (!window.confirm(`Update to ${upd?.latest}? The app will close and reopen automatically.`)) return;
+    setUpdating(true);
+    const d = await api.post<any>("/update/apply");
+    if (d.error) { setUpdating(false); return toastErr(d.error); }
+    toast(d.message || "Updating… the app will restart.", "ok");
+  }
 
   async function clearResults() {
     if (!window.confirm("Delete ALL simulation results? This cannot be undone.")) return;
@@ -162,7 +173,19 @@ export function Settings() {
 
       {/* login + tags + appearance */}
       <div className="panel panel-scroll" style={{ padding: 14 }}>
-        <div className="dx-head"><b>BRAIN session</b></div>
+        <div className="dx-head"><b>Updates</b>{upd?.current ? <span className="mut">v{upd.current}</span> : null}</div>
+        {!upd ? <div className="mut" style={{ fontSize: 12 }}>Checking…</div>
+          : upd.frozen === false ? <div className="mut" style={{ fontSize: 12 }}>Running from source — updates apply to the installed app.</div>
+          : upd.error ? <div className="mut" style={{ fontSize: 12, color: "var(--mut)" }}>{upd.error}</div>
+          : upd.available ? (
+            <div className="dx-filters" style={{ alignItems: "center", gap: 10 }}>
+              <span className="badge ok">Update available: v{upd.latest}</span>
+              <button className="btn sm" onClick={applyUpdate} disabled={updating}>
+                {updating ? <><span className="spin" /> Updating…</> : "Update & restart"}</button>
+            </div>
+          ) : <div className="mut" style={{ fontSize: 12, color: "var(--ok)" }}>✓ You're on the latest version.</div>}
+
+        <div className="dx-head" style={{ marginTop: 14 }}><b>BRAIN session</b></div>
         <div className="mut" style={{ fontSize: 12, marginBottom: 8 }}>Login is never automatic. Enter your BRAIN details, open the biometrics link, then Finish.</div>
         <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
           <label className="fld"><span>Email (blank uses saved)</span><input value={email} onChange={(e) => setEmail(e.target.value)} /></label>

@@ -8,13 +8,37 @@ the network to start the app.
 from __future__ import annotations
 
 import os
+import sys
 from functools import lru_cache
 from pathlib import Path
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-# <repo>/backend/app/core/config.py  ->  <repo>
-_REPO_ROOT = Path(__file__).resolve().parents[3]
+
+def _asset_root() -> Path:
+    """Where bundled READ-ONLY assets (frontend/dist) live.
+
+    • Source / .pyc release: three levels up from this file — the repo (or release) root.
+    • PyInstaller onedir: bundled data is unpacked under sys._MEIPASS (the app's _internal folder).
+    • Nuitka standalone: assets are shipped next to the .exe.
+    """
+    if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
+        return Path(sys._MEIPASS)                                   # PyInstaller
+    if "__compiled__" in globals() or getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent               # Nuitka
+    return Path(__file__).resolve().parents[3]                     # source
+
+
+def _state_root() -> Path:
+    """Where WRITABLE per-user state (data/, db, caches) lives — next to the .exe when frozen,
+    never inside a read-only bundle."""
+    if "__compiled__" in globals() or getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent
+    return Path(__file__).resolve().parents[3]
+
+
+_ASSET_ROOT = _asset_root()
+_STATE_ROOT = _state_root()
 
 
 class Settings(BaseSettings):
@@ -29,8 +53,8 @@ class Settings(BaseSettings):
     # v2 runs on 8766 so it never collides with the legacy studio/ app on 8765.
     port: int = 8766
 
-    repo_root: Path = _REPO_ROOT
-    data_dir: Path = _REPO_ROOT / "data"
+    repo_root: Path = _ASSET_ROOT          # holds frontend/dist (read-only bundle when frozen)
+    data_dir: Path = _STATE_ROOT / "data"  # writable per-user state, next to the .exe when frozen
 
     # Vite dev server origin, allowed through CORS while developing. In production the
     # built frontend is served by FastAPI itself, so CORS is a non-issue.

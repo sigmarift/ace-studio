@@ -58,7 +58,7 @@ from collections import Counter
 from dataclasses import dataclass
 
 DEFAULT_GROUPS = {
-    "industry", "subindustry", "market", "exchange", "currency", "sector",
+    "industry", "subindustry", "market", "exchange", "currency", "sector", "country",
 }
 
 # Signature parameter names that must receive a positive integer.

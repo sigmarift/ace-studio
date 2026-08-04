@@ -41,3 +41,11 @@ venv/
 /release/
 /ace-studio/
 /ACE-Studio-*.zip
+
+# PyInstaller / packaging build artifacts (never commit)
+pyi_dist/
+pyi_work/
+pyi_spec/
+nuitka_build/
+ACE-Studio-pyi-*.zip
+_ace_entry.build/

@@ -268,16 +268,27 @@ def _field_summary(fields: list, categories: dict, max_fields: int = 80) -> str:
 
 
 def _coverage_rule(fields: list, n: int) -> str:
-    """Force the batch to span EVERY selected dataset, not fixate on one."""
+    """Force the batch to span EVERY selected FIELD (and every dataset), never fixating on the
+    first one. Per-field coverage is what stops the common failure of pairing one field with all
+    the others instead of actually using every selected field."""
+    ids = [f.get("id") for f in fields if f.get("id")]
     dsets = list(dict.fromkeys(f.get("dataset_id") for f in fields if f.get("dataset_id")))
-    if len(dsets) <= 1:
-        return ""
-    return ("- COVER ALL DATASETS EQUALLY: the selected fields span " + str(len(dsets)) + " datasets — "
-            + ", ".join(dsets) + ". Distribute the " + str(n) + " expressions so EVERY dataset gets roughly the "
-            "same share; do NOT draw them mostly from one dataset. SINGLE-field mode: rotate the one field through "
-            "EVERY dataset across the batch. MULTI-field mode: pair fields so every dataset appears. If there are "
-            "MORE fields than expressions, still ensure every dataset contributes at least one expression before "
-            "any dataset gets a second.\n")
+    out = ""
+    if len(ids) > 1:
+        shown = ", ".join(ids[:24]) + (" …" if len(ids) > 24 else "")
+        out += ("- USE EVERY SELECTED FIELD: " + str(len(ids)) + " fields were selected (" + shown + "). Each must "
+                "appear as the PRIMARY field in at least one expression BEFORE any field is used a second time. Do "
+                "NOT fixate on the first field in the list and reuse it in every expression — if you selected, say, "
+                "several fields from one dataset, actually use those several fields.\n")
+    if len(dsets) > 1:
+        out += ("- COVER ALL DATASETS EQUALLY: the selected fields span " + str(len(dsets)) + " datasets — "
+                + ", ".join(dsets) + ". Distribute the " + str(n) + " expressions so EVERY dataset gets roughly the "
+                "same share; do NOT draw them mostly from one dataset. SINGLE-field mode: rotate the one field through "
+                "EVERY dataset across the batch. MULTI-field mode: pair fields so every dataset appears, and when a "
+                "dataset contributes several fields, combine those SEVERAL fields — never collapse a dataset to just "
+                "its first field. If there are MORE fields than expressions, still ensure every dataset contributes at "
+                "least one expression before any dataset gets a second.\n")
+    return out
 
 
 _SINGLE_RULES = (
@@ -289,17 +300,36 @@ _SINGLE_RULES = (
     "  scale, winsorize, normalize), group-relative (industry/sector neutralise & compare),\n"
     "  and logical/conditional (regime gates, if_else, sign, clamp). Do NOT repeat one shape.\n"
 )
-_MULTI_RULES = (
-    "- You MAY combine two or more datafields, but STRICTLY from AT MOST TWO data categories\n"
-    "  (each field's category is shown in its tag as [TYPE|category]). NEVER mix three or more\n"
-    "  categories — such expressions are rejected. Combining more than two categories overfits.\n"
-    "- Combine them meaningfully: correlation, ratio, spread, conditioning — e.g.\n"
-    "  ts_corr(a, b, 60), subtract(rank(a), rank(b)).\n"
+_MULTI_ANTIFIXATE = (
+    "- VARY BOTH OPERANDS across the batch: do NOT fix one field (e.g. the first in the list) and pair\n"
+    "  it with every other field. Rotate the PRIMARY field through ALL the selected fields; every\n"
+    "  selected field must be a primary operand somewhere in the batch.\n"
 )
+
+
+def _multi_rules(fields: list, categories: dict) -> str:
+    """STRICT multi-field rules, chosen from the actual selection:
+      • ≥2 categories selected → EVERY expression MUST combine exactly two different categories.
+      • one dataset/category   → EVERY expression MUST combine 2+ different fields from it.
+    (Single-field mode is unchanged.)"""
+    cats = list(dict.fromkeys(c for c in (categories or {}).values() if c))
+    if len(cats) >= 2:
+        return (
+            "- MULTI-FIELD, TWO CATEGORIES (STRICT): two data categories are selected (" + ", ".join(cats[:2])
+            + "). EVERY expression MUST combine datafields from TWO DIFFERENT categories (each field's\n"
+            "  category is in its [TYPE|category] tag) — never a single category, and NEVER three or more\n"
+            "  (that overfits and is rejected). Combine them meaningfully: ts_corr(a, b, 60),\n"
+            "  subtract(rank(a), rank(b)), ratios, spreads, conditioning.\n"
+            + _MULTI_ANTIFIXATE)
+    return (
+        "- MULTI-FIELD, ONE DATASET (STRICT): a single dataset is selected. EVERY expression MUST combine\n"
+        "  TWO OR MORE DIFFERENT datafields from THIS dataset — never just one field, and never a field\n"
+        "  from any other dataset. Combine them meaningfully: ratio, spread, ts_corr(a, b, 60), conditioning.\n"
+        + _MULTI_ANTIFIXATE)
 _COMMON_RULES = (
     "- Use each operator STRICTLY per its signature; windows/lookbacks and groups are POSITIONAL\n"
     "  bare values: ts_rank(x, 20), group_zscore(x, industry). A group is one of industry,\n"
-    "  subindustry, sector, market, exchange, currency — NEVER a number.\n"
+    "  subindustry, sector, market, country, exchange, currency — NEVER a number.\n"
     "- Use ONLY the datafields listed below — NEVER invent, rename, or assume any other field.\n"
     "- FIELD TYPE MATTERS. A field tagged [VECTOR] holds many values per instrument and MUST be\n"
     "  reduced to a scalar by wrapping it in a vec_* operator (vec_avg, vec_sum, vec_max, vec_min,\n"
@@ -324,7 +354,7 @@ _COMMON_RULES = (
     "  fewer arguments than it needs. In particular, operators that require a `sensitivity=` or\n"
     "  `maxpercent=` (or similar) attribute MUST be given it, or BRAIN rejects the whole expression.\n"
     "- GROUP OPERATORS (group_mean, group_neutralize, group_zscore, group_rank, …): the GROUP argument\n"
-    "  must be a valid group identifier (industry/subindustry/sector/market/exchange/currency) in the\n"
+    "  must be a valid group identifier (industry/subindustry/sector/market/country/exchange/currency) in the\n"
     "  correct position — never a plain field, a number, or another group where a value is expected.\n"
     "- ts_regression(y, x, d, …): x MUST be a DIFFERENT signal from y — a TRANSFORM of the field (or\n"
     "  another field). Never make x identical to y (that regression is degenerate). Options like lag/\n"
@@ -353,7 +383,7 @@ def build_prompt(*, mode, prompt, region, delay, instrument, universe, dataset_n
     rules = ("=== RULES (invalid expressions are discarded) ===\n"
              + f"- Output EXACTLY {n} expressions.\n"
              + f"- Use EXACTLY {_clamp_ops(max_operators)} operators in EVERY expression — not more, not fewer.\n"
-             + (_SINGLE_RULES if mode == "single" else _MULTI_RULES)
+             + (_SINGLE_RULES if mode == "single" else _multi_rules(fields, categories))
              + _COMMON_RULES
              + _coverage_rule(fields, n)
              + "Return ONLY a JSON array of expression strings.")
@@ -484,15 +514,25 @@ def run_generation(*, mode, prompt, region, delay, instrument, universe, dataset
             kept2.append(e)
     valid = kept2
 
-    # Hard ≤2-category guard for multi-field (belt-and-braces beyond the prompt).
-    kept = []
-    if mode == "multi" and categories:
+    # STRICT multi-field guard (belt-and-braces beyond the prompt):
+    #   • ≥2 categories selected → every expression MUST combine EXACTLY two different categories.
+    #   • one dataset/category   → every expression MUST combine 2+ distinct datafields.
+    # (Single-field mode is untouched.)
+    if mode == "multi":
+        distinct_cats = len({c for c in (categories or {}).values() if c})
+        kept = []
         for e in valid:
-            cats = {categories.get(fid) for fid in _fields_in(e, field_ids) if categories.get(fid)}
-            if len(cats) > 2:
-                rejected.append((e, [type("I", (), {"code": "MULTI_CATEGORY"})()]))
-            else:
-                kept.append(e)
+            used_fields = set(_fields_in(e, field_ids))
+            used_cats = {categories.get(fid) for fid in used_fields if categories.get(fid)}
+            if distinct_cats >= 2:
+                if len(used_cats) != 2:
+                    code = "NEEDS_TWO_CATEGORIES" if len(used_cats) < 2 else "TOO_MANY_CATEGORIES"
+                    rejected.append((e, [type("I", (), {"code": code})()]))
+                    continue
+            elif len(used_fields) < 2:
+                rejected.append((e, [type("I", (), {"code": "NEEDS_MULTIPLE_FIELDS"})()]))
+                continue
+            kept.append(e)
         valid = kept
 
     # Diversity credit + report.

@@ -80,6 +80,11 @@ export function StrategyAtlas() {
             title="Pairs the chosen category with the safest different-mechanism category (per the BRAIN combining-safely guide) for two-field strategies.">Two Categories</span>
           <span className="mut" style={{ fontSize: 11 }}>{twoCat ? "combines two safe categories" : "single category (default)"}</span>
         </div>
+        {twoCat && (
+          <div className="mut" style={{ fontSize: 11, lineHeight: 1.5, background: "var(--faint)", border: "1px solid var(--line)", borderRadius: 8, padding: "8px 10px", marginBottom: 8 }}>
+            ℹ️ These strategies combine <b>two categories in one expression</b>. To actually build them, open <b>Generation</b>, switch to <b>Multi-Field (≤2 Categories)</b>, and select fields from <b>both</b> datasets/categories — single-field generation can’t combine two categories.
+          </div>
+        )}
         <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
           {list.map((c) => (
             <div key={c} onClick={() => explore(c)}

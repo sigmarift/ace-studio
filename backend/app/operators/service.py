@@ -31,7 +31,7 @@ CURATED = {
                 "densify() applies to a GROUP (e.g. a bucket / group identifier), never to a raw datafield."),
     "vec_avg": ("ts_rank(vec_avg(vector_field), 60)",
                 "VECTOR fields MUST be wrapped in a vec_* op before any other operator uses them."),
-    "group_zscore": ("group_zscore(x, industry)", "The group is an identifier (industry/subindustry/sector/market), never a number."),
+    "group_zscore": ("group_zscore(x, industry)", "The group is an identifier (industry/subindustry/sector/market/country), never a number."),
     "group_neutralize": ("group_neutralize(x, industry)", "Group is an identifier, not a number."),
     "trade_when": ("trade_when(condition, alpha, -1)", "Gate an alpha on a boolean condition; -1 holds the previous value."),
     "ts_decay_linear": ("ts_decay_linear(x, 20, dense=false)", "dense is a keyword argument."),
