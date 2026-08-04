@@ -42,7 +42,10 @@ import ace_lib as ace
 
 logger = logging.getLogger("ace.session")
 
-SESSION_FILE = os.environ.get("ACE_SESSION_FILE", "session.pkl")
+# The ONE persisted session. Defaults to the user's home secrets dir (like the API keys) so it is
+# stable across app updates and never inside a read-only bundle; ACE_SESSION_FILE overrides it.
+SESSION_FILE = os.environ.get("ACE_SESSION_FILE") or os.path.join(
+    os.path.expanduser("~"), "secrets", "session.pkl")
 
 # Refresh proactively when a valid session has less than this many seconds left,
 # but only on the login-capable path (get_session). Workers never refresh.
@@ -141,6 +144,7 @@ def _load_pkl():
 
 def _save_pkl(s) -> None:
     directory = os.path.dirname(os.path.abspath(SESSION_FILE)) or "."
+    os.makedirs(directory, exist_ok=True)   # the home secrets dir may not exist yet
     fd, tmp = tempfile.mkstemp(dir=directory, suffix=".pkl.tmp")
     try:
         with os.fdopen(fd, "wb") as f:

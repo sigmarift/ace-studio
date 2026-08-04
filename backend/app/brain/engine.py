@@ -25,9 +25,26 @@ _settings = get_settings()
 # studio/ folder. engine.py is at backend/app/brain/engine.py → parents[2] == backend.
 _VENDOR = Path(__file__).resolve().parents[2] / "vendor"
 
-# Point the engine at the shared session BEFORE importing session_manager (it reads the
-# path at import time), and make the vendored engine importable as top-level modules.
-os.environ.setdefault("ACE_SESSION_FILE", str(_settings.repo_root / "session.pkl"))
+# Persist the BRAIN session in the user's home secrets dir (like the API keys) so it survives
+# app updates / folder swaps and is NEVER inside the read-only frozen bundle. Set this BEFORE
+# importing session_manager (it reads the path at import time). Migrate a session from a legacy
+# location (old repo/exe folder or cwd) on first run so nobody is forced to re-log-in.
+_SECRETS = Path(os.path.expanduser("~")) / "secrets"
+try:
+    _SECRETS.mkdir(parents=True, exist_ok=True)
+except Exception:
+    pass
+_SESSION = _SECRETS / "session.pkl"
+if not (_SESSION.exists() and _SESSION.stat().st_size > 0):
+    for _legacy in (_settings.repo_root / "session.pkl", Path("session.pkl").resolve()):
+        try:
+            if _legacy != _SESSION and _legacy.exists() and _legacy.stat().st_size > 0:
+                import shutil as _shutil
+                _shutil.copy2(_legacy, _SESSION)
+                break
+        except Exception:
+            pass
+os.environ.setdefault("ACE_SESSION_FILE", str(_SESSION))
 if str(_VENDOR) not in sys.path:
     sys.path.insert(0, str(_VENDOR))
 
