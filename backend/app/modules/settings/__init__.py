@@ -97,10 +97,24 @@ def provider_test(provider: str):
 class LoginReq(BaseModel):
     email: str | None = None
     password: str | None = None
+    force: bool = False
 
 
 @router.post("/login/begin")
 def login_begin(req: LoginReq):
+    # Guard against the classic footgun: re-logging in gives you a NEW BRAIN session and CANCELS the
+    # current one, so any running simulation instantly starts failing with 401 "Incorrect
+    # authentication credentials". Refuse while a task is running unless the caller forces it.
+    if not req.force:
+        from app.core.jobs import jobs
+        running = [j for j in jobs.list_recent(200) if j.get("status") == "running"]
+        if running:
+            kinds = ", ".join(sorted({str(j.get("kind", "task")) for j in running}))
+            return {"error": f"A background task is running ({len(running)}: {kinds}). Re-logging in now "
+                             "starts a fresh BRAIN session and cancels this one, so the running task would "
+                             "fail with authentication errors. Wait for it to finish (or stop it), then log "
+                             "in. Use “Log in anyway” only if you accept losing the running task.",
+                    "job_running": len(running)}
     return sm.begin_login(req.email, req.password)
 
 

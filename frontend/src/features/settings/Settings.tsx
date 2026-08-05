@@ -114,10 +114,16 @@ export function Settings() {
     localStorage.setItem("ace2-tag", tag); localStorage.setItem("ace2-winnertag", winnerTag);
     toast("Tags saved — used when you simulate.");
   }
-  async function beginLogin() {
+  async function beginLogin(force = false): Promise<void> {
     setLoginMsg("contacting BRAIN…"); setBioUrl("");
-    const r = await api.post<any>("/settings/login/begin", { email: email || null, password: pass || null });
-    if (r.error) { setLoginMsg(""); return toastErr(r.error); }
+    const r = await api.post<any>("/settings/login/begin", { email: email || null, password: pass || null, force });
+    // A task is running — re-login would cancel the BRAIN session and fail it. Confirm before forcing.
+    if (r.job_running && !force) {
+      setLoginMsg("");
+      if (window.confirm(`${r.error}\n\nLog in anyway and lose the running task?`)) await beginLogin(true);
+      return;
+    }
+    if (r.error) { setLoginMsg(""); toastErr(r.error); return; }
     const url = r.url || "";
     if (url) setBioUrl(url);   // always surface a clickable link as a fallback
     if (r.state === "biometrics" && url) {
@@ -199,7 +205,7 @@ export function Settings() {
           <label className="fld"><span>Password</span><input type="password" value={pass} onChange={(e) => setPass(e.target.value)} /></label>
         </div>
         <div className="dx-filters" style={{ marginTop: 8 }}>
-          <button className="btn sm" onClick={beginLogin}>Begin login</button>
+          <button className="btn sm" onClick={() => beginLogin()}>Begin login</button>
           <button className="btn ghost sm" onClick={completeLogin}>Finish login</button>
         </div>
         {loginMsg ? <div className="mut" style={{ fontSize: 12, marginTop: 6, wordBreak: "break-all" }}>{loginMsg}</div> : null}
