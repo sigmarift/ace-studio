@@ -1,9 +1,10 @@
 """Geographic access gate — restrict the app to a single country (Kenya by default).
 
-On launch the app asks a couple of free IP-geolocation services for the caller's country. If a
-country is DETERMINED and it isn't the allowed one, the app refuses to start. If none of the
-services can be reached (a genuine outage), it fails OPEN so a legitimate user in the allowed
-country isn't locked out by a transient network problem — flip ACE_GEO_FAIL_OPEN=0 to fail closed.
+On launch the app asks a few free IP-geolocation services for the caller's country. If a country
+is DETERMINED and it isn't the allowed one, the app refuses to start. If NONE of the services can
+be reached — i.e. there is no working internet connection — it FAILS CLOSED and refuses to start
+too (you can't verify the region offline, and the app needs the network for BRAIN anyway). Set
+ACE_GEO_FAIL_OPEN=1 to allow running when the region can't be verified.
 
 HONEST LIMITATION: this is client-side and easily bypassed (a VPN to the allowed country defeats
 it, and the .exe can be patched). It deters casual sharing outside the country, not a determined
@@ -17,7 +18,8 @@ import os
 import urllib.request
 
 ALLOWED = os.environ.get("ACE_GEO_ALLOW", "KE").upper()
-_FAIL_OPEN = os.environ.get("ACE_GEO_FAIL_OPEN", "1") != "0"
+# Fail CLOSED by default: if the region can't be verified (no internet), the app does NOT start.
+_FAIL_OPEN = os.environ.get("ACE_GEO_FAIL_OPEN", "0") != "0"
 _TIMEOUT = float(os.environ.get("ACE_GEO_TIMEOUT", "5"))
 
 # (url, how-to-read-the-response)
@@ -54,9 +56,10 @@ def enforce_region() -> None:
     cc = detect_country()
     if cc is None:
         if _FAIL_OPEN:
-            print("[geo] could not verify your location; continuing (set ACE_GEO_FAIL_OPEN=0 to block).")
+            print("[geo] could not verify your location; continuing (ACE_GEO_FAIL_OPEN=1).")
             return
-        print("\n  ACE Studio could not verify your location and is configured to require it. Exiting.\n")
+        print("\n  ACE Studio needs an internet connection to start — it verifies your region on launch.")
+        print("  No connection could be reached, so the app will not start. Connect and try again.\n")
         raise SystemExit(4)
     if cc != ALLOWED:
         print(f"\n  ACE Studio is licensed for use in {ALLOWED} only.")
