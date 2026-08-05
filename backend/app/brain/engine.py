@@ -177,6 +177,18 @@ def valid_combo(instrument_type: str, region: str, delay, universe: str):
     return region, delay, universe
 
 
+def valid_neutralizations(instrument_type: str, region: str) -> set:
+    """The neutralizations BRAIN actually offers for this instrument+region. Empty set means
+    'unknown' (options not loaded) — the caller should then NOT filter. Used to drop a stale choice
+    like COUNTRY on USA before it becomes an alpha config BRAIN would reject."""
+    try:
+        recs = [r for r in get_options().get("records", [])
+                if r["instrument"] == instrument_type and r["region"] == region]
+    except Exception:
+        return set()
+    return {str(n) for r in recs for n in r.get("neutralizations", [])}
+
+
 # ── operators (cached) ───────────────────────────────────────────────────────────────
 
 def operators_df():

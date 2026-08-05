@@ -69,6 +69,28 @@ def normalize_test_period(v) -> str:
     return f"P{y}Y{mo}M{d}D"
 
 
+def _valid_neuts(instrument: str, region: str, neutralizations: list, progress=None) -> list:
+    """Drop any neutralization the region/instrument doesn't offer (e.g. a stale COUNTRY choice on
+    USA) so it never becomes an alpha config BRAIN rejects with a 400. If none survive, fall back to
+    a valid one; if the option set is unknown, leave the list untouched."""
+    try:
+        valid = engine.valid_neutralizations(instrument, region)
+    except Exception:
+        valid = set()
+    if not valid:
+        return neutralizations
+    kept = [n for n in neutralizations if n in valid]
+    dropped = [n for n in neutralizations if n not in valid]
+    if dropped and progress:
+        try:
+            progress(log=f"skipping neutralization(s) not available for {region}: {', '.join(sorted(set(dropped)))}")
+        except Exception:
+            pass
+    if kept:
+        return kept
+    return ["INDUSTRY"] if "INDUSTRY" in valid else [sorted(valid)[0]]
+
+
 def gate_thresholds(delay: int) -> dict:
     """Delay-0 alphas are judged far more strictly on Sharpe (and Fitness)."""
     if int(delay) == 0:
@@ -123,10 +145,11 @@ def run_simulation(*, expressions, region, delay, universes, neutralizations, de
                    test_period, pasteurization, unit_handling, nan_handling, max_trade, visualization,
                    concurrency, limit_of_multi, max_turnover, min_sharpe, min_fitness, max_corr,
                    tag, winner_tag, winner_color, tag_winners_above,
-                   check_submission, get_pnl, get_stats, progress, should_cancel) -> dict:
+                   check_submission, get_pnl, get_stats, progress, should_cancel, instrument="EQUITY") -> dict:
     import multiprocessing
     s = engine.require_session()
     test_period = normalize_test_period(test_period)
+    neutralizations = _valid_neuts(instrument, region, neutralizations, progress)
     exprs = [e.strip() for e in expressions if e.strip()]
     if not exprs:
         raise RuntimeError("No expressions to simulate.")

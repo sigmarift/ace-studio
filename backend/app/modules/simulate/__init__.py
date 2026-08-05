@@ -26,6 +26,7 @@ class SimReq(BaseModel):
     expressions: list[str]
     region: str = "USA"
     delay: int = 1
+    instrument: str = "EQUITY"
     universes: list[str] = ["TOP3000"]
     neutralizations: list[str] = ["INDUSTRY"]
     decay: int = 4
@@ -64,7 +65,7 @@ def run(req: SimReq):
 
     def task(progress, should_cancel):
         return service.run_simulation(
-            expressions=req.expressions, region=req.region, delay=req.delay,
+            expressions=req.expressions, region=req.region, delay=req.delay, instrument=req.instrument,
             universes=req.universes or ["TOP3000"], neutralizations=req.neutralizations or ["INDUSTRY"],
             decay=req.decay, truncation=req.truncation, test_period=req.test_period,
             pasteurization=req.pasteurization, unit_handling=req.unit_handling, nan_handling=req.nan_handling,

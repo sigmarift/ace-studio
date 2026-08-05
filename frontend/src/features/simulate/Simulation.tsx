@@ -83,6 +83,17 @@ export function Simulation() {
     });
   }, [R.ctx.region]);
 
+  // Same for neutralizations: a persisted choice like COUNTRY carries over when you switch to a
+  // region that doesn't offer it (e.g. USA), and BRAIN then rejects the whole batch with a 400.
+  // Drop any neutralization not offered by the current region/instrument so it can NEVER be sent.
+  useEffect(() => {
+    if (!neutOpts.length) return;                 // options not loaded yet — don't wipe the choice
+    setNeuts((prev) => {
+      const keep = prev.filter((n) => neutOpts.includes(n));
+      return keep.length ? keep : [neutOpts.includes("INDUSTRY") ? "INDUSTRY" : neutOpts[0]];
+    });
+  }, [neutOpts]);
+
   // Reconnect to a job that's still running (survives navigation + reload).
   useEffect(() => {
     if (jobId) { setBusy(true); poll(jobId); }
@@ -130,7 +141,7 @@ export function Simulation() {
     localStorage.setItem("ace2-tag", tag); localStorage.setItem("ace2-winnertag", winnerTag);
     setBusy(true); setRes(null); setProg({ done: 0, total: 0, msg: "starting…" });
     const start = await api.post<{ job_id: string; error?: string }>("/simulate/run", {
-      expressions: list, region: R.ctx.region, delay: R.ctx.delay, universes: unis, neutralizations: neuts,
+      expressions: list, region: R.ctx.region, delay: R.ctx.delay, instrument: R.ctx.instrument, universes: unis, neutralizations: neuts,
       decay, truncation: trunc, test_period: testPeriod, concurrency: conc, limit_of_multi: multi,
       pasteurization: pasteur, nan_handling: nanH, max_trade: maxTrade, unit_handling: "VERIFY",
       min_sharpe: gate.sharpe, min_fitness: gate.fitness,
