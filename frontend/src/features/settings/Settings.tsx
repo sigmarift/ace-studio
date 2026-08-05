@@ -26,6 +26,7 @@ export function Settings() {
   const [email, setEmail] = useState("");
   const [pass, setPass] = useState("");
   const [loginMsg, setLoginMsg] = useState("");
+  const [bioUrl, setBioUrl] = useState("");
   const [pruneSharpe, setPruneSharpe] = useState(0.5);
   const [pruneFit, setPruneFit] = useState(0.5);
   const [upd, setUpd] = useState<any>(null);
@@ -114,20 +115,26 @@ export function Settings() {
     toast("Tags saved — used when you simulate.");
   }
   async function beginLogin() {
-    setLoginMsg("contacting BRAIN…");
+    setLoginMsg("contacting BRAIN…"); setBioUrl("");
     const r = await api.post<any>("/settings/login/begin", { email: email || null, password: pass || null });
     if (r.error) { setLoginMsg(""); return toastErr(r.error); }
-    if (r.state === "biometrics" && r.url) {
-      window.open(r.url, "_blank", "noopener");   // pop the biometrics page automatically
-      setLoginMsg("Biometrics opened in a new tab — complete it there, then click Finish login.");
+    const url = r.url || "";
+    if (url) setBioUrl(url);   // always surface a clickable link as a fallback
+    if (r.state === "biometrics" && url) {
+      const w = window.open(url, "_blank", "noopener");   // try to open the biometrics page for them
+      setLoginMsg(w
+        ? "Biometrics opened in a new tab — complete it there, then click Finish login."
+        : "Couldn't open the tab automatically (popup blocked). Click “Open biometrics page” below, complete it, then Finish login.");
     } else {
-      setLoginMsg(r.message || r.url || "Open the biometrics link in your browser, then click Finish login.");
+      setLoginMsg(r.message || (url
+        ? "Click “Open biometrics page” below, complete it, then Finish login."
+        : "Open the biometrics link in your browser, then click Finish login."));
     }
   }
   async function completeLogin() {
     const r = await api.post<any>("/settings/login/complete");
     if (r.error) return toastErr(r.error);
-    setLoginMsg("Login complete."); toast("Logged in.");
+    setLoginMsg("Login complete."); setBioUrl(""); toast("Logged in.");
   }
 
   return (
@@ -196,6 +203,9 @@ export function Settings() {
           <button className="btn ghost sm" onClick={completeLogin}>Finish login</button>
         </div>
         {loginMsg ? <div className="mut" style={{ fontSize: 12, marginTop: 6, wordBreak: "break-all" }}>{loginMsg}</div> : null}
+        {bioUrl ? <div style={{ marginTop: 8 }}>
+          <a className="btn sm" href={bioUrl} target="_blank" rel="noopener noreferrer">Open biometrics page →</a>
+        </div> : null}
 
         <div className="dx-head" style={{ marginTop: 14 }}><b>Your tags</b></div>
         <div className="mut" style={{ fontSize: 12, marginBottom: 8 }}>Applied when you simulate — nothing is hardcoded.</div>
