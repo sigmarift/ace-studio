@@ -55,7 +55,33 @@ class SingleSession(requests.Session):
     def __init__(self, *args, **kwargs):
         if not self._initialized:
             super(SingleSession, self).__init__(*args, **kwargs)
+            self._install_retries()
             self._initialized = True
+
+    def _install_retries(self):
+        """Auto-retry with EXPONENTIAL BACKOFF when the connection to WorldQuant drops or BRAIN
+        returns a transient error (429/5xx), honouring any Retry-After header. So a network blip
+        recovers on its own instead of failing the whole call — like resilient notebook usage.
+        Backoff: 0, 1.5, 3, 6, 12s. connect-retries are always safe (the request never left);
+        read is kept low so a POST whose reply was lost isn't blindly repeated."""
+        try:
+            from requests.adapters import HTTPAdapter
+            try:
+                from urllib3.util.retry import Retry
+            except Exception:  # pragma: no cover
+                from requests.packages.urllib3.util.retry import Retry
+            kw = dict(total=6, connect=5, read=2, status=3, backoff_factor=1.5,
+                      status_forcelist=(429, 500, 502, 503, 504),
+                      respect_retry_after_header=True, raise_on_status=False)
+            try:
+                retry = Retry(allowed_methods=frozenset(["GET", "POST", "PUT", "PATCH", "DELETE"]), **kw)
+            except TypeError:  # older urllib3
+                retry = Retry(method_whitelist=frozenset(["GET", "POST", "PUT", "PATCH", "DELETE"]), **kw)
+            adapter = HTTPAdapter(max_retries=retry)
+            self.mount("https://", adapter)
+            self.mount("http://", adapter)
+        except Exception:  # never let retry setup break session creation
+            pass
 
     def get_relogin_lock(self):
         return self._relogin_lock

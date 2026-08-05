@@ -21,6 +21,5 @@ ENABLED = [
     "regions",
     "operators",
     "tier",
-    "credits",
     "update",
 ]

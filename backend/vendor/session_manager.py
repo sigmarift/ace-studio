@@ -56,6 +56,10 @@ MIN_REMAINING_SECONDS = int(os.environ.get("ACE_MIN_REMAINING_SECONDS", "600"))
 PROBE_RETRIES = int(os.environ.get("ACE_PROBE_RETRIES", "3"))
 PROBE_BACKOFF = float(os.environ.get("ACE_PROBE_BACKOFF", "3.0"))
 PROBE_TIMEOUT = float(os.environ.get("ACE_PROBE_TIMEOUT", "30.0"))
+# How long a VALID probe result is trusted before we ask BRAIN again. Between probes the UI's
+# status polling computes the remaining time LOCALLY from the stored expiry (like reusing a
+# session in a notebook), so /session/status polls no longer hit BRAIN on every tick.
+PROBE_TTL = float(os.environ.get("ACE_PROBE_TTL", "300.0"))
 
 # Probe states
 VALID = "VALID"        # authenticated; seconds-remaining is meaningful
@@ -125,6 +129,28 @@ def _probe(s) -> tuple[str, int]:
         time.sleep(PROBE_BACKOFF * (attempt + 1))
 
     return (UNKNOWN, 0)
+
+
+def _cached_probe(s) -> tuple[str, int]:
+    """Like _probe, but reuses a recent VALID result so the UI polling /session/status every 30s
+    does NOT re-hit BRAIN's /authentication endpoint each time. Between probes the remaining time
+    is computed locally from the stored expiry — exactly how a notebook reuses one session. We
+    re-probe only when there is no cached result, it's older than PROBE_TTL, or time is running low."""
+    now = time.time()
+    exp = _state.get("expiry_epoch")
+    last = _state.get("last_probe_ts", 0.0)
+    if _state.get("last_state") == VALID and exp is not None:
+        remaining = int(exp - now)
+        if remaining > 90 and (now - last) < PROBE_TTL:
+            return (VALID, remaining)            # served locally — no BRAIN request
+    state, remaining = _probe(s)
+    _state["last_probe_ts"] = now
+    _state["last_state"] = state
+    if state == VALID:
+        _state["expiry_epoch"] = now + remaining
+    elif state == EXPIRED:
+        _state["expiry_epoch"] = None
+    return (state, remaining)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -244,7 +270,7 @@ def status_line() -> str:
     s = _state["session"] or _load_pkl()
     if s is None:
         return "Session: none (login required)"
-    state, remaining = _probe(s)
+    state, remaining = _cached_probe(s)
     if state == VALID:
         return f"Session: valid, {format_time(remaining)} remaining"
     if state == UNKNOWN:
@@ -259,14 +285,16 @@ def ui_session() -> dict:
     s = _state["session"] or _load_pkl()
     if s is None:
         return {"ok": False, "state": "none", "remaining": 0}
-    state, remaining = _probe(s)
+    state, remaining = _cached_probe(s)
     if state == VALID:
         _state["session"] = s
         _state["last_remaining"] = remaining
         return {"ok": True, "state": "valid", "remaining": remaining}
     if state == UNKNOWN:
         _state["session"] = s
-        return {"ok": True, "state": "unknown", "remaining": _state.get("last_remaining", 0)}
+        exp = _state.get("expiry_epoch")
+        rem = max(0, int(exp - time.time())) if exp else _state.get("last_remaining", 0)
+        return {"ok": True, "state": "unknown", "remaining": rem}
     return {"ok": False, "state": "expired", "remaining": 0}
 
 

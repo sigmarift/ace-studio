@@ -34,6 +34,14 @@ def _set_window_title() -> None:
 
 def main() -> None:
     _set_window_title()
+    # Geographic access gate — refuse to run outside the licensed country. Runs BEFORE the heavy
+    # app import so a blocked region exits fast.
+    try:
+        from app.geo import enforce_region
+        enforce_region()
+    except SystemExit:
+        time.sleep(6)   # let the user read the message before the console closes
+        raise
     from app.main import app  # noqa: E402  — pulls in the whole backend + vendored engine
     import uvicorn
 
