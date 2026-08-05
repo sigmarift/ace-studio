@@ -86,7 +86,6 @@ def run_pyinstaller() -> Path:
         f"--paths={BACKEND}", f"--paths={VENDOR}",
         # bundled assets (unpacked under _internal / sys._MEIPASS at runtime)
         f"--add-data={REPO / 'frontend' / 'dist'}{SEP}frontend/dist",
-        f"--add-data={BACKEND / 'app' / 'credits' / 'data.dat'}{SEP}app/credits",
         # whole backend + the SDKs (data files + dynamic submodules PyInstaller can miss)
         "--collect-submodules=app",
         "--collect-submodules=uvicorn",
