@@ -28,6 +28,8 @@ class GenReq(BaseModel):
     repair_rounds: int = 2
     region_note: str = ""
     raw_prompt: bool = False              # send `prompt` to the LLM as-is (a master prompt)
+    economic_review: bool = True          # LLM 'does this make economic sense?' gate before results
+    economic_min: int = 3                 # keep expressions scored >= this (1-5)
 
 
 @router.post("/run")
@@ -41,7 +43,8 @@ def run(req: GenReq):
             instrument=req.instrument, universe=req.universe, dataset_names=req.dataset_names,
             fields=req.fields, categories=req.categories, max_operators=req.max_operators,
             n=req.n, repair_rounds=req.repair_rounds, region_note=req.region_note,
-            raw_prompt=req.raw_prompt, progress=progress)
+            raw_prompt=req.raw_prompt, economic_review=req.economic_review,
+            economic_min=req.economic_min, progress=progress)
 
     return {"job_id": jobs.submit("generate", task)}
 

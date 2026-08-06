@@ -14,6 +14,7 @@ export function Generation() {
   const nav = useNavigate();
   const { toast, toastErr } = useToast();
   const [mode, setMode] = usePersistentState<"single" | "multi">("gen:mode", "single");
+  const [econ, setEcon] = usePersistentState("gen:econ", true);   // economic-sense filter
   const [prompt, setPrompt] = usePersistentState("gen:prompt", "");
   const [maxOps, setMaxOps] = usePersistentState("gen:maxops", 4);
   const [n, setN] = usePersistentState("gen:n", 12);
@@ -81,7 +82,7 @@ export function Generation() {
     const start = await api.post<{ job_id: string; error?: string }>("/generate/run", {
       mode, prompt, region: R.ctx.region, delay: R.ctx.delay, instrument: R.ctx.instrument,
       universe: R.ctx.universe, dataset_names: dsNames, fields: fieldPayload(),
-      categories: fieldCategory, max_operators: maxOps, n,
+      categories: fieldCategory, max_operators: maxOps, n, economic_review: econ,
     });
     if (start.error || !start.job_id) { setBusy(false); return toastErr(start.error || "Could not start."); }
     setJobId(start.job_id); poll(start.job_id);
@@ -97,6 +98,8 @@ export function Generation() {
         <div className="dx-filters" style={{ marginBottom: 8 }}>
           <span className={"pill" + (mode === "single" ? " on" : "")} onClick={() => setMode("single")}>Single Field (Deep Extraction)</span>
           <span className={"pill" + (mode === "multi" ? " on" : "")} onClick={() => setMode("multi")}>Multi Field (≤2 Categories)</span>
+          <span className={"pill" + (econ ? " on" : "")} onClick={() => setEcon((v) => !v)}
+            title="Before showing results, an LLM reviews each expression against what its datafields actually measure and drops ones with no economic sense — so you don't waste simulations. Reasons are shown under Rejected.">Economic-sense filter{econ ? " ✓" : ""}</span>
         </div>
         {mode === "multi" && nCats > 2 &&
           <div className="mut" style={{ fontSize: 12, color: "var(--warn)", marginBottom: 8 }}>

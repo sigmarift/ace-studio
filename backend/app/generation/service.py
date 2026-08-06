@@ -255,14 +255,40 @@ def record_usage(region: str, operators: list, fields: list) -> None:
 
 # ── prompts ──────────────────────────────────────────────────────────────────────────
 
+def _field_nature(f: dict) -> str:
+    """A coarse DATA-NATURE label inferred from the field's type + description so the model can pick
+    operators that fit what the field actually measures (continuous / ratio / count / event / group /
+    vector). Heuristic — cheap, deterministic, and the FULL description is shown alongside so the LLM
+    can refine the judgement itself."""
+    if str(f.get("type", "MATRIX")).upper() == "VECTOR":
+        return "vector"
+    d = (str(f.get("description", "")) + " " + str(f.get("id", ""))).lower()
+
+    def has(*ws):
+        return any(w in d for w in ws)
+
+    if has("flag", "indicator", "dummy", "binary", "1 if", "0 or 1", "event", "announc", "rating",
+           "recommendation", "upgrade", "downgrade", "buy/sell", "action", "surprise", "beat", "miss"):
+        return "event"
+    if has("number of", "count", "# of", "days since", "days to", "days from", "quarters", "how many"):
+        return "count"
+    if has("ratio", "percent", "%", "yield", "margin", "growth", " rate", "per share", "return", "score"):
+        return "ratio"
+    if has("sector", "industry", "country", "currency", "exchange", "classification", "grouping"):
+        return "group"
+    return "continuous"
+
+
 def _field_summary(fields: list, categories: dict, max_fields: int = 80) -> str:
     lines = []
     for f in fields[:max_fields]:
         t = str(f.get("type", "MATRIX")).upper()
-        desc = str(f.get("description", ""))[:70]
+        nature = _field_nature(f)
+        # FULL description (whitespace-normalised) — the model must read what each field means.
+        desc = " ".join(str(f.get("description", "")).split()) or "(no description)"
         cat = categories.get(f["id"], "")
         ds = f.get("dataset_id", "")
-        tag = f"[{'VECTOR' if t == 'VECTOR' else 'MATRIX'}{('|' + cat) if cat else ''}{('|ds:' + ds) if ds else ''}]"
+        tag = f"[{'VECTOR' if t == 'VECTOR' else 'MATRIX'}|{nature}{('|' + cat) if cat else ''}{('|ds:' + ds) if ds else ''}]"
         lines.append(f"  {tag} {f['id']}: {desc}")
     return "\n".join(lines) or "(no fields)"
 
@@ -331,6 +357,17 @@ _COMMON_RULES = (
     "  bare values: ts_rank(x, 20), group_zscore(x, industry). A group is one of industry,\n"
     "  subindustry, sector, market, country, exchange, currency — NEVER a number.\n"
     "- Use ONLY the datafields listed below — NEVER invent, rename, or assume any other field.\n"
+    "- READ EACH FIELD'S DESCRIPTION and match operators to its DATA NATURE (shown in the tag as\n"
+    "  [TYPE|nature|…]); do NOT apply operators at random:\n"
+    "    • continuous / ratio (prices, valuations, margins, yields, returns): cross-sectional rank/\n"
+    "      zscore/scale, time-series momentum/reversal/regression, group-relative neutralisation.\n"
+    "    • count (\"number of…\", \"days since…\"): decay/ts_sum/ts_mean/ts_delta and ranks; avoid tiny windows.\n"
+    "    • event / flag / sparse (announcements, ratings, surprises, 0/1 indicators): EVENT operators —\n"
+    "      ts_count, hump, days_from_last_change, kth_element, ts_decay_linear, or use them to GATE another\n"
+    "      signal (if_else/trade_when). NEVER push a sparse 0/1 field straight into ts_zscore/ts_rank as if\n"
+    "      it were continuous — that has no economic meaning.\n"
+    "    • group (sector/industry/country/…): use ONLY as the group argument of a group_* operator.\n"
+    "  Every expression must express a COHERENT economic idea for what its fields MEASURE.\n"
     "- FIELD TYPE MATTERS. A field tagged [VECTOR] holds many values per instrument and MUST be\n"
     "  reduced to a scalar by wrapping it in a vec_* operator (vec_avg, vec_sum, vec_max, vec_min,\n"
     "  vec_stddev, vec_norm, …) BEFORE any other operator touches it — e.g. ts_rank(vec_avg(f), 60),\n"
@@ -475,11 +512,78 @@ def _static_master_prompt(*, raw, region, delay, instrument, n) -> str:
     )
 
 
+# ── economic-sense critic ────────────────────────────────────────────────────────────
+
+def _economic_review(expressions, fields, region, delay, instrument, chain, min_score=3, progress=None):
+    """LLM 'does this make economic sense?' gate. Judges each candidate against what its datafields
+    MEASURE (not just syntax) and drops the ones with no coherent, testable rationale — so simulation
+    quota isn't spent on nonsense. One call for the whole batch. FAILS OPEN (keeps everything) on any
+    error or if it would drop the entire batch, so a critic hiccup never throws away a good generation.
+    Works identically for single- and multi-field output. Returns (kept, [(expr, reason), …])."""
+    exprs = [e for e in expressions if e]
+    if not exprs or not chain:
+        return list(exprs), []
+    field_ids = {f["id"] for f in fields}
+    fmap = {f["id"]: f for f in fields}
+    used = set()
+    for e in exprs:
+        used |= set(_fields_in(e, field_ids))
+    desc_lines = []
+    for fid in sorted(used):
+        f = fmap.get(fid)
+        if f:
+            d = " ".join(str(f.get("description", "")).split()) or "(no description)"
+            desc_lines.append(f"  {fid} ({_field_nature(f)}): {d}")
+    numbered = "\n".join(f"{i + 1}. {e}" for i, e in enumerate(exprs))
+    meta = (
+        "You are a STRICT WorldQuant BRAIN alpha reviewer. For EACH candidate expression below, judge "
+        "whether it expresses a COHERENT, TESTABLE economic idea GIVEN WHAT ITS DATAFIELDS MEASURE — not "
+        "merely whether it is syntactically valid.\n"
+        "DROP when: an operator does not fit the field's data nature (e.g. ts_zscore/ts_rank on a sparse "
+        "0/1 event field), fields are combined with no plausible thesis, the maths is degenerate/identity, "
+        "or the idea is incoherent. KEEP genuinely sensible, testable ideas.\n"
+        f"Region {region}, delay {delay}, {instrument}.\n"
+        "=== DATAFIELDS (id (nature): description) ===\n" + ("\n".join(desc_lines) or "(none)") + "\n"
+        "=== CANDIDATES (review each, IN ORDER) ===\n" + numbered + "\n"
+        f"Return ONLY a JSON array of EXACTLY {len(exprs)} strings, one per candidate IN THE SAME ORDER, "
+        'each EXACTLY: "KEEP|<score 1-5>|<one concise reason>" or "DROP|<score 1-5>|<reason>".'
+    )
+    if progress:
+        try:
+            progress(message=f"reviewing economic sense of {len(exprs)}…")
+        except Exception:
+            pass
+    try:
+        res = L.MultiLLM(chain).generate_list(meta, n=len(exprs))
+        verdicts = [str(x) for x in (res.expressions or [])]
+    except Exception:
+        return list(exprs), []
+    if len(verdicts) != len(exprs):
+        return list(exprs), []
+    kept, dropped = [], []
+    for e, v in zip(exprs, verdicts):
+        parts = [p.strip() for p in v.split("|", 2)]
+        decision = (parts[0].upper() if parts else "KEEP")
+        try:
+            m = re.search(r"\d", parts[1]) if len(parts) > 1 else None
+            score = int(m.group()) if m else 5
+        except Exception:
+            score = 5
+        reason = parts[2] if len(parts) > 2 else ""
+        if decision.startswith("DROP") or score < min_score:
+            dropped.append((e, reason or "weak economic rationale"))
+        else:
+            kept.append(e)
+    if not kept:
+        return list(exprs), []               # never wipe the whole batch on the critic's say-so
+    return kept, dropped
+
+
 # ── run ──────────────────────────────────────────────────────────────────────────────
 
 def run_generation(*, mode, prompt, region, delay, instrument, universe, dataset_names,
                    fields, categories, max_operators, n, repair_rounds, region_note, progress,
-                   raw_prompt=False) -> dict:
+                   raw_prompt=False, economic_review=True, economic_min=3) -> dict:
     chain = L.default_chain(keymgr.get_preferred())
     if not chain:
         raise RuntimeError("No LLM providers set up. Add an API key in Settings.")
@@ -533,6 +637,16 @@ def run_generation(*, mode, prompt, region, delay, instrument, universe, dataset
                 rejected.append((e, [type("I", (), {"code": "NEEDS_MULTIPLE_FIELDS"})()]))
                 continue
             kept.append(e)
+        valid = kept
+
+    # Economic-sense gate (SINGLE and MULTI alike): drop candidates that don't make economic sense
+    # given what their fields measure, so simulation quota is never spent on nonsense. The reason is
+    # surfaced in 'rejected' so the user sees WHY (and can turn the gate off).
+    if economic_review and valid:
+        kept, dropped = _economic_review(valid, fields, region, delay, instrument, chain,
+                                         min_score=economic_min, progress=progress)
+        for e, reason in dropped:
+            rejected.append((e, [type("I", (), {"code": f"no economic sense: {reason}"[:140]})()]))
         valid = kept
 
     # Diversity credit + report.
