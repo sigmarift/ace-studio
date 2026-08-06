@@ -31,6 +31,7 @@ export function Simulation() {
   const [checkSub, setCheckSub] = usePersistentState("sim:checksub", false);
   const [rangeFrom, setRangeFrom] = usePersistentState("sim:rangefrom", 1);
   const [rangeTo, setRangeTo] = usePersistentState("sim:rangeto", 0);   // 0 = to the end
+  const [rnd, setRnd] = usePersistentState("sim:rnd", false);           // randomize configs before range
   // engine settings — every one is toggleable and persisted
   const [pasteur, setPasteur] = usePersistentState("sim:pasteur", "ON");
   const [nanH, setNanH] = usePersistentState("sim:nan", "OFF");
@@ -105,10 +106,8 @@ export function Simulation() {
   const flip = (v: string, on: string, off: string) => (v === on ? off : on);
 
   const allExprs = expr.split("\n").map((s) => s.trim()).filter(Boolean);
-  // Simulate only a slice (1-based, inclusive); rangeTo 0 means "to the end".
-  const from = Math.max(1, rangeFrom);
-  const to = rangeTo > 0 ? rangeTo : allExprs.length;
-  const exprs = allExprs.slice(from - 1, to);
+  const exprs = allExprs;   // range now applies at the CONFIG level (backend), not to expressions
+  const totalConfigs = allExprs.length * Math.max(1, unis.length) * Math.max(1, neuts.length);
 
   async function poll(id: string) {
     let s: any = {};
@@ -138,14 +137,16 @@ export function Simulation() {
     const list = override && override.length ? override : exprs;
     if (!list.length) return toast("Add expressions (from Generation, or paste).", "warn");
     if (!unis.length || !neuts.length) return toast("Pick at least one universe and neutralization.", "warn");
-    // Quota estimate: expressions × universes × neutralizations. Warn before a big run.
+    // Quota estimate: configs = expr × universes × neutralizations, then the config range/randomize.
     const total = list.length * unis.length * neuts.length;
-    if (total > 300 && !window.confirm(`This will run about ${total} simulations (${list.length} expr × ${unis.length} universe(s) × ${neuts.length} neutralization(s)). That can take a while and use BRAIN quota. Continue?`)) return;
+    const eff = Math.max(0, (rangeTo > 0 ? Math.min(rangeTo, total) : total) - Math.max(0, rangeFrom - 1));
+    if (eff > 300 && !window.confirm(`This will run about ${eff} simulations (of ${total} configs${rnd ? ", randomized" : ""}). That can take a while and use BRAIN quota. Continue?`)) return;
     localStorage.setItem("ace2-tag", tag); localStorage.setItem("ace2-winnertag", winnerTag);
     setBusy(true); setRes(null); setProg({ done: 0, total: 0, msg: "starting…" });
     const start = await api.post<{ job_id: string; error?: string }>("/simulate/run", {
       expressions: list, region: R.ctx.region, delay: R.ctx.delay, instrument: R.ctx.instrument, universes: unis, neutralizations: neuts,
       decay, truncation: trunc, test_period: testPeriod, concurrency: conc, limit_of_multi: multi,
+      randomize: rnd, range_from: rangeFrom, range_to: rangeTo,
       pasteurization: pasteur, nan_handling: nanH, max_trade: maxTrade, unit_handling: "VERIFY",
       min_sharpe: gate.sharpe, min_fitness: gate.fitness,
       max_turnover: gate.max_turnover, max_corr: gate.max_corr, tag, winner_tag: winnerTag,
@@ -283,11 +284,16 @@ export function Simulation() {
             title="Runs BRAIN's submission checks so self/prod/powerpool correlations join the gate. Slower.">Correlation & Submission Checks</span>
         </div>
 
-        <div className="section" style={{ fontSize: 11, color: "var(--mut)", textTransform: "uppercase", letterSpacing: ".5px", marginTop: 10 }}>Simulate A Range (Of {allExprs.length})</div>
+        <div className="section" style={{ fontSize: 11, color: "var(--mut)", textTransform: "uppercase", letterSpacing: ".5px", marginTop: 10 }}>
+          Simulate A Range Of Configs (Of {totalConfigs} = {allExprs.length} expr × {unis.length} univ × {neuts.length} neut)</div>
         <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr auto", gap: 8, alignItems: "end" }}>
           <label className="fld"><span>From (1-based)</span><NumberInput min={1} fallback={1} value={rangeFrom} onChange={setRangeFrom} /></label>
           <label className="fld"><span>To (0 = end)</span><NumberInput min={0} fallback={0} value={rangeTo} onChange={setRangeTo} /></label>
           <button className="btn ghost sm" onClick={() => { setRangeFrom(1); setRangeTo(0); }}>All</button>
+        </div>
+        <div className="dx-filters" style={{ marginTop: 6 }}>
+          <span className={"pill" + (rnd ? " on" : "")} onClick={() => setRnd((v) => !v)}
+            title="Shuffle ALL configs (expr × universe × neutralization) before applying the range — so the range is a RANDOM sample of the whole config space, not the first N in order.">Randomize configs{rnd ? " ✓" : ""}</span>
         </div>
 
         <div style={{ display: "flex", gap: 8, marginTop: 10 }}>

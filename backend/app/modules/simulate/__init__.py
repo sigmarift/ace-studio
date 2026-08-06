@@ -53,6 +53,10 @@ class SimReq(BaseModel):
     check_submission: bool = False
     get_pnl: bool = False
     get_stats: bool = False
+    # Config-level sampling: randomize ALL configs (expr×universe×neutralization) then take a range.
+    randomize: bool = False
+    range_from: int = 1
+    range_to: int = 0        # 0 = to the end
 
 
 @router.post("/run")
@@ -74,6 +78,7 @@ def run(req: SimReq):
             min_fitness=min_fitness, max_corr=req.max_corr, tag=req.tag, winner_tag=req.winner_tag,
             winner_color=req.winner_color, tag_winners_above=req.tag_winners_above,
             check_submission=req.check_submission, get_pnl=req.get_pnl, get_stats=req.get_stats,
+            randomize=req.randomize, range_from=req.range_from, range_to=req.range_to,
             progress=progress, should_cancel=should_cancel)
 
     return {"job_id": jobs.submit("simulate", task)}

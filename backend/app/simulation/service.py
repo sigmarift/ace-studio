@@ -157,7 +157,8 @@ def run_simulation(*, expressions, region, delay, universes, neutralizations, de
                    test_period, pasteurization, unit_handling, nan_handling, max_trade, visualization,
                    concurrency, limit_of_multi, max_turnover, min_sharpe, min_fitness, max_corr,
                    tag, winner_tag, winner_color, tag_winners_above,
-                   check_submission, get_pnl, get_stats, progress, should_cancel, instrument="EQUITY") -> dict:
+                   check_submission, get_pnl, get_stats, progress, should_cancel, instrument="EQUITY",
+                   randomize=False, range_from=1, range_to=0) -> dict:
     import multiprocessing
     s = engine.require_session()
     test_period = normalize_test_period(test_period)
@@ -180,6 +181,22 @@ def run_simulation(*, expressions, region, delay, universes, neutralizations, de
                            max_trade=max_trade, visualization=visualization)
         for expr in exprs for u in universes for n in neutralizations
     ]
+    # Randomize ALL configs (expr × universe × neutralization) FIRST, then take the requested range,
+    # so a range is a RANDOM SAMPLE of the whole config space rather than the first N in order.
+    if randomize:
+        import random
+        random.shuffle(alpha_list)
+    lo = max(1, int(range_from or 1)) - 1
+    hi = int(range_to) if (range_to and int(range_to) > 0) else len(alpha_list)
+    if lo > 0 or hi < len(alpha_list):
+        before = len(alpha_list)
+        alpha_list = alpha_list[lo:hi]
+        try:
+            progress(log=f"config range: {len(alpha_list)} of {before} configs (positions {lo + 1}–{hi}{' , randomized' if randomize else ''})")
+        except Exception:
+            pass
+    if not alpha_list:
+        raise RuntimeError("The selected config range is empty — widen From/To.")
     conc = max(1, min(8, concurrency))
     multi = max(2, min(10, limit_of_multi))
     batches = [alpha_list[i:i + multi] for i in range(0, len(alpha_list), multi)]
