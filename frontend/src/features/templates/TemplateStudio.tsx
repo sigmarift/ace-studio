@@ -44,6 +44,9 @@ export function TemplateStudio() {
   const [ops, setOps] = useState<Op[]>([]);
   const [busy, setBusy] = useState(false);       // Preview & validate
   const [busyS, setBusyS] = useState(false);     // Suggest from data
+  const [busyP, setBusyP] = useState(false);     // LLM field picks
+  const [picks, setPicks] = usePersistentState<any[]>("tpl:picks", []);
+  const [pickN, setPickN] = usePersistentState("tpl:pickn", 6);
   // Datasets to retry with, set when a near-miss result is reused as a template.
   const [retryDs, setRetryDs] = useState<string[]>(() => { try { return JSON.parse(localStorage.getItem("ace2:tpl:retry") || "[]"); } catch { return []; } });
   const taRef = useRef<HTMLTextAreaElement>(null);
@@ -149,6 +152,30 @@ export function TemplateStudio() {
     toast(`${d.report.valid} valid of ${d.report.total} expansions.`);
   }
 
+  async function pickFields() {
+    if (!selFields.length) return toast("Select some datafields first — the LLM picks from them.", "warn");
+    setBusyP(true); setPicks([]);
+    const start = await api.post<any>("/generate/fields/suggest", {
+      region: R.ctx.region, delay: R.ctx.delay, instrument: R.ctx.instrument, universe: R.ctx.universe,
+      dataset_names: R.datasets.filter((d) => R.selDatasets.includes(d.id)).map((d) => d.name || d.id),
+      fields: selFields.map((f) => ({ id: f.id, type: f.type, description: f.description, dataset_id: f.dataset_id })),
+      categories: fieldCats, max_operators: maxOps, n: pickN, multi_field: multi,
+    });
+    if (start.error || !start.job_id) { setBusyP(false); return toastErr(start.error || "Could not start."); }
+    let s: any = {};
+    for (; ;) { s = await api.get(`/generate/jobs/${start.job_id}`); if (s.status !== "running") break; await new Promise((r) => setTimeout(r, 1400)); }
+    setBusyP(false);
+    if (s.status !== "done") return toastErr(s.error || s.status);
+    const p = s.result?.picks || [];
+    setPicks(p);
+    toast(p.length ? `${p.length} field ideas via ${s.result.provider} — pick the ones to use.` : "No field ideas returned.", p.length ? "ok" : "warn");
+  }
+  function usePick(p: any) {
+    if (p.fields?.length) R.setSelFields([...new Set([...R.selFields, ...p.fields])]);
+    if (p.template) setTmpl(p.template);
+    toast(`Using ${(p.fields || []).join(", ")} — template loaded. Preview to expand.`, "ok");
+  }
+
   async function suggest() {
     if (!selFields.length) return toast("Select datafields first.", "warn");
     setBusyS(true);
@@ -247,11 +274,31 @@ export function TemplateStudio() {
           </div>
 
           <div className="dx-filters" style={{ marginTop: 12 }}>
-            <button className="btn" onClick={expand} disabled={busy || busyS}>
+            <button className="btn" onClick={expand} disabled={busy || busyS || busyP}>
               {busy ? <><span className="spin" /> Expanding…</> : "Preview & Validate"}</button>
-            <button className="btn ghost" onClick={suggest} disabled={busy || busyS}>
+            <button className="btn ghost" onClick={suggest} disabled={busy || busyS || busyP}>
               {busyS ? <><span className="spin" /> Suggesting…</> : "✦ Suggest From Data"}</button>
           </div>
+
+          {/* LLM picks the datafields (from their descriptions) + a template, to shrink the search. */}
+          <div className="dx-filters" style={{ marginTop: 10, alignItems: "center", gap: 8 }}>
+            <button className="btn ghost sm" onClick={pickFields} disabled={busy || busyS || busyP}
+              title="The LLM reads your selected fields' descriptions and proposes concrete field + template ideas that make economic sense — pick the ones to use.">
+              {busyP ? <><span className="spin" /> Choosing…</> : "🎯 Let the LLM pick fields"}</button>
+            <label className="fld" style={{ width: 64 }}><span>How many</span>
+              <NumberInput min={1} max={20} fallback={6} value={pickN} onChange={setPickN} /></label>
+          </div>
+          {picks.length ? <div style={{ marginTop: 6 }}>
+            {picks.map((p, i) => (
+              <div key={i} style={{ border: "1px solid var(--line)", borderRadius: 8, padding: "8px 10px", marginBottom: 6 }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                  <b style={{ fontSize: 12 }}>{(p.fields || []).join(" + ")}</b>
+                  <button className="btn sm" style={{ marginLeft: "auto" }} onClick={() => usePick(p)}>Use</button>
+                </div>
+                <code style={{ display: "block", fontSize: 12, marginTop: 3, wordBreak: "break-all" }}>{p.template}</code>
+                {p.reason ? <div className="mut" style={{ fontSize: 11, marginTop: 2 }}>{p.reason}</div> : null}
+              </div>))}
+          </div> : null}
         </div>
       </div>
 

@@ -135,6 +135,34 @@ def templates_suggest(req: TemplateSuggestReq):
     return {"job_id": jobs.submit("templates", task)}
 
 
+@router.post("/fields/suggest")
+def fields_suggest(req: TemplateSuggestReq):
+    """LLM reads the field descriptions and proposes concrete field+template picks to select."""
+    def task(progress, should_cancel):
+        return service.suggest_field_picks(region=req.region, delay=req.delay, instrument=req.instrument,
+                                           universe=req.universe, dataset_names=req.dataset_names,
+                                           fields=req.fields, categories=req.categories,
+                                           max_operators=req.max_operators, n=req.n,
+                                           multi_field=req.multi_field, progress=progress)
+    return {"job_id": jobs.submit("field-picks", task)}
+
+
+class ExplainReq(BaseModel):
+    expression: str
+    fields: list[dict] = []
+    region: str = "USA"
+    delay: int = 1
+    instrument: str = "EQUITY"
+
+
+@router.post("/explain")
+def explain(req: ExplainReq):
+    if not req.expression.strip():
+        raise HTTPException(400, "No expression to explain.")
+    return service.explain_expression(expression=req.expression, fields=req.fields,
+                                      region=req.region, delay=req.delay, instrument=req.instrument)
+
+
 @router.get("/operators")
 def operators():
     try:

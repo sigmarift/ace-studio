@@ -138,6 +138,9 @@ export function Simulation() {
     const list = override && override.length ? override : exprs;
     if (!list.length) return toast("Add expressions (from Generation, or paste).", "warn");
     if (!unis.length || !neuts.length) return toast("Pick at least one universe and neutralization.", "warn");
+    // Quota estimate: expressions × universes × neutralizations. Warn before a big run.
+    const total = list.length * unis.length * neuts.length;
+    if (total > 300 && !window.confirm(`This will run about ${total} simulations (${list.length} expr × ${unis.length} universe(s) × ${neuts.length} neutralization(s)). That can take a while and use BRAIN quota. Continue?`)) return;
     localStorage.setItem("ace2-tag", tag); localStorage.setItem("ace2-winnertag", winnerTag);
     setBusy(true); setRes(null); setProg({ done: 0, total: 0, msg: "starting…" });
     const start = await api.post<{ job_id: string; error?: string }>("/simulate/run", {

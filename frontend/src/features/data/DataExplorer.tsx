@@ -13,6 +13,19 @@ const intOr = (v: any, d: number) => { const n = parseInt(v, 10); return Number.
 // doesn't reliably encode it) — better no tag than a wrong one.
 const catOf = (d: Dataset) => d.category_id || d.category_name || "";
 
+// Coarse data-nature label (mirrors the backend heuristic) so you can see at a glance whether a
+// field is continuous/ratio/count/event/group/vector — and pick operators that fit it.
+function fieldNature(f: any): string {
+  if (String(f.type).toUpperCase() === "VECTOR") return "vector";
+  const d = ((f.description || "") + " " + (f.id || "")).toLowerCase();
+  const has = (...ws: string[]) => ws.some((w) => d.includes(w));
+  if (has("flag", "indicator", "dummy", "binary", "1 if", "event", "announc", "rating", "recommendation", "upgrade", "downgrade", "surprise", "beat", "miss")) return "event";
+  if (has("number of", "count", "# of", "days since", "days to", "days from", "quarters", "how many")) return "count";
+  if (has("ratio", "percent", "%", "yield", "margin", "growth", " rate", "per share", "return", "score")) return "ratio";
+  if (has("sector", "industry", "country", "currency", "exchange", "classification", "grouping")) return "group";
+  return "continuous";
+}
+
 export function DataExplorer() {
   const R = useResearch();
   const nav = useNavigate();
@@ -300,8 +313,10 @@ export function DataExplorer() {
                     return <tr key={f.id}>
                       <td><input type="checkbox" checked={R.selFields.includes(f.id)} onChange={() => toggleField(f.id)} /></td>
                       <td><code>{f.id}</code><div className="mut sub">{(f.description || "").slice(0, 50)}</div></td>
-                      <td><span className={"badge " + (t === "VECTOR" ? "vec" : "mat")}>{t}</span>{f.is_virgin ? <span className="badge virgin">virgin</span> : null}</td>
-                      <td>{f.alphaCount ?? "—"}</td>
+                      <td><span className={"badge " + (t === "VECTOR" ? "vec" : "mat")}>{t}</span>
+                        <span className="badge" style={{ marginLeft: 4, opacity: 0.85 }} title="Data nature — pick operators that fit it">{fieldNature(f)}</span>
+                        {f.is_virgin ? <span className="badge virgin">virgin</span> : null}</td>
+                      <td>{f.alphaCount ?? "—"}{(f as any).coverage != null ? <div className="mut sub">{Math.round((Number((f as any).coverage) || 0) * 100)}% cov</div> : null}</td>
                     </tr>;
                   })}</tbody></table>}
           </div>

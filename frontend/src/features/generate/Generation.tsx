@@ -15,6 +15,8 @@ export function Generation() {
   const { toast, toastErr } = useToast();
   const [mode, setMode] = usePersistentState<"single" | "multi">("gen:mode", "single");
   const [econ, setEcon] = usePersistentState("gen:econ", true);   // economic-sense filter
+  const [expl, setExpl] = useState<Record<number, string>>({});   // per-expression explanation
+  const [explBusy, setExplBusy] = useState<number | null>(null);
   const [prompt, setPrompt] = usePersistentState("gen:prompt", "");
   const [maxOps, setMaxOps] = usePersistentState("gen:maxops", 4);
   const [n, setN] = usePersistentState("gen:n", 12);
@@ -73,6 +75,16 @@ export function Generation() {
     setRewriteBusy(false);
     if (s.status !== "done") return toastErr(s.error || s.status);
     if (s.result?.prompt) { setPrompt(s.result.prompt); toast("Rewrote into a rich instruction — the datasets & operators are added automatically at generation.", "ok"); }
+  }
+
+  async function explainOne(i: number, e: string) {
+    if (expl[i]) { setExpl((m) => { const c = { ...m }; delete c[i]; return c; }); return; }  // toggle off
+    setExplBusy(i);
+    const r = await api.post<any>("/generate/explain", {
+      expression: e, fields: fieldPayload(), region: R.ctx.region, delay: R.ctx.delay, instrument: R.ctx.instrument });
+    setExplBusy(null);
+    if (r.error) return toastErr(r.error);
+    setExpl((m) => ({ ...m, [i]: r.explanation || "(no explanation)" }));
   }
 
   async function run() {
@@ -157,7 +169,14 @@ export function Generation() {
         <div className="panel-scroll">
           {!valid.length && !rejected.length ? <div className="empty">Pick fields, choose a mode, and Generate. Single-field extracts signal from one field every way; multi-field combines up to two categories.</div> :
             <>
-              {valid.map((e, i) => <code key={i} style={{ display: "block", padding: "6px 8px", borderBottom: "1px solid var(--line)" }}>{e}</code>)}
+              {valid.map((e, i) => <div key={i} style={{ borderBottom: "1px solid var(--line)", padding: "6px 8px" }}>
+                <div style={{ display: "flex", alignItems: "flex-start", gap: 8 }}>
+                  <code style={{ flex: 1, wordBreak: "break-all" }}>{e}</code>
+                  <button className="btn ghost sm" style={{ flex: "0 0 auto" }} onClick={() => explainOne(i, e)} disabled={explBusy === i}
+                    title="Explain the economic idea of this alpha">{explBusy === i ? <span className="spin" /> : (expl[i] ? "Hide" : "Explain")}</button>
+                </div>
+                {expl[i] ? <div className="mut" style={{ fontSize: 12, lineHeight: 1.5, marginTop: 4 }}>{expl[i]}</div> : null}
+              </div>)}
               {rejected.length > 0 && <>
                 <div className="dx-head" style={{ marginTop: 10 }}><span className="mut">Rejected ({rejected.length})</span></div>
                 {rejected.slice(0, 8).map((r, i) => (

@@ -236,6 +236,43 @@ def _diversity_hint(region: str, available_ops: list) -> str:
     return ("\n=== DIVERSITY (personal to you) ===\n" + " ".join(parts) + "\n") if parts else ""
 
 
+def winners_hint(region: str, field_ids: set | None = None, limit: int = 50) -> str:
+    """A light 'what has WORKED for you' signal: the operators (and any currently-selected fields)
+    that show up most in your strong, gate-passing alphas — so generation can favour them while the
+    diversity hint keeps it from repeating itself. Empty until you have simulation history."""
+    try:
+        from app.db.base import SessionLocal
+        from app.db import models as M
+        with SessionLocal() as db:
+            rows = db.scalars(
+                select(M.SimResult)
+                .where(M.SimResult.region == region, M.SimResult.passed_gate == True,  # noqa: E712
+                       M.SimResult.fitness.isnot(None))
+                .order_by(func.abs(M.SimResult.fitness).desc())
+                .limit(limit)).all()
+    except Exception:
+        return ""
+    ops: dict = {}
+    flds: dict = {}
+    for r in rows:
+        e = r.expression or ""
+        for o in set(_operators_in(e)):
+            ops[o] = ops.get(o, 0) + 1
+        if field_ids:
+            for f in set(_fields_in(e, field_ids)):
+                flds[f] = flds.get(f, 0) + 1
+    top_ops = [o for o, _ in sorted(ops.items(), key=lambda x: -x[1])[:8]]
+    top_flds = [f for f, _ in sorted(flds.items(), key=lambda x: -x[1])[:6]]
+    if not top_ops and not top_flds:
+        return ""
+    parts = []
+    if top_ops:
+        parts.append("operators that have produced strong alphas for you: " + ", ".join(top_ops))
+    if top_flds:
+        parts.append("selected fields that have worked: " + ", ".join(top_flds))
+    return "\n=== WHAT HAS WORKED FOR YOU (favour these, but stay diverse) ===\n" + "; ".join(parts) + ".\n"
+
+
 def record_usage(region: str, operators: list, fields: list) -> None:
     """Credit this batch so the diversity engine keeps pushing the user outward. Called at
     generation time as a proxy for 'explored'; simulation results will later refine it."""
@@ -425,6 +462,7 @@ def build_prompt(*, mode, prompt, region, delay, instrument, universe, dataset_n
              + _coverage_rule(fields, n)
              + "Return ONLY a JSON array of expression strings.")
     div = _diversity_hint(region, op_names)
+    win = winners_hint(region, {f["id"] for f in fields if f.get("id")})
     guide = ""
     if mode == "multi":
         from app.knowledge import categories as cats
@@ -435,7 +473,7 @@ def build_prompt(*, mode, prompt, region, delay, instrument, universe, dataset_n
     except Exception:
         op_examples = ""
     return (f"{head}{task}=== AVAILABLE OPERATORS ===\n{op_summary}\n\n{op_examples}"
-            f"=== DATAFIELDS (type|category tagged) ===\n{_field_summary(fields, categories)}\n\n{guide}{rules}{div}")
+            f"=== DATAFIELDS (type|category tagged) ===\n{_field_summary(fields, categories)}\n\n{guide}{rules}{div}{win}")
 
 
 def rewrite_master_prompt(*, raw, region, delay, instrument, universe, dataset_names, fields,
@@ -746,6 +784,87 @@ def expand_templates(templates: list, field_ids: list, fields: list, vec_ops: li
     valid = sum(1 for x in results if x["ok"])
     return {"expressions": exprs, "results": results,
             "report": {"total": len(exprs), "valid": valid, "rejected": len(exprs) - valid}}
+
+
+def explain_expression(*, expression, fields, region, delay, instrument) -> dict:
+    """Plain-English economic rationale for ONE expression, grounded in its fields' meanings."""
+    chain = L.default_chain(keymgr.get_preferred())
+    if not chain:
+        raise RuntimeError("No LLM providers set up. Add an API key in Settings.")
+    field_ids = {f["id"] for f in fields if f.get("id")}
+    fmap = {f["id"]: f for f in fields}
+    desc = []
+    for fid in sorted(set(_fields_in(expression, field_ids))):
+        f = fmap.get(fid)
+        if f:
+            d = " ".join(str(f.get("description", "")).split()) or "(no description)"
+            desc.append(f"  {fid} ({_field_nature(f)}): {d}")
+    meta = (
+        f"Explain this WorldQuant BRAIN FastExpr alpha to a researcher in plain English (region {region}, "
+        f"delay {delay}, {instrument}): what economic signal it captures, why it might predict returns, how "
+        "the operators transform the data, and its main risk/weakness. Be concrete, 4-6 sentences.\n"
+        "=== DATAFIELDS USED ===\n" + ("\n".join(desc) or "(none named)") + "\n"
+        "=== EXPRESSION ===\n" + str(expression) + "\n"
+        "Return ONLY a JSON array containing EXACTLY ONE string: the explanation."
+    )
+    try:
+        res = L.MultiLLM(chain).generate_list(meta, n=1)
+        text = (res.expressions[0] if res.expressions else "").strip()
+    except Exception as e:  # noqa: BLE001
+        return {"error": f"Could not explain: {str(e).splitlines()[0][:160]}"}
+    return {"explanation": text or "(no explanation returned)", "provider": res.provider, "model": res.model}
+
+
+def suggest_field_picks(*, region, delay, instrument, universe, dataset_names, fields, categories,
+                        max_operators, n, multi_field, progress) -> dict:
+    """The LLM reads the fields' FULL descriptions + data nature and proposes N concrete,
+    economically-motivated field+template picks for the user to SELECT — so the search starts from
+    sensible combos, not a blind sweep. Each pick names the exact field id(s), a ready template, and
+    a one-line reason. Only picks whose fields actually exist are returned."""
+    chain = L.default_chain(keymgr.get_preferred())
+    if not chain:
+        raise RuntimeError("No LLM providers set up. Add an API key in Settings.")
+    n_ops = _clamp_ops(max_operators)
+    field_ids = {str(f.get("id")) for f in fields if f.get("id")}
+    slot = ("Each pick uses TWO fields — {field} and {field2} — that interact meaningfully (ratio, spread, "
+            "correlation, conditioning)." if multi_field
+            else "Each pick uses ONE field — {field} — extracted deeply.")
+    meta = (
+        "You are choosing WHICH datafields are worth testing and HOW, for a WorldQuant BRAIN researcher.\n"
+        f"Region {region}, delay {delay}, {instrument}. Datasets: {', '.join(dataset_names) or 'unspecified'}.\n"
+        f"From the datafields below, propose {n} DISTINCT, economically-motivated ideas. {slot} Use EXACTLY "
+        f"{n_ops} operators, MATCHED to each field's DATA NATURE (continuous/ratio -> rank/zscore/regression; "
+        "count -> decay/sums; event/flag -> ts_count/hump/days_from_last_change or as a gate; group -> group_* "
+        "only). Choose fields whose DESCRIPTION supports a real economic thesis; skip the rest.\n"
+        "=== DATAFIELDS (id (nature): description) ===\n" + _field_summary(fields, categories) + "\n"
+        f"Return ONLY a JSON array of EXACTLY {n} strings, each EXACTLY of the form:\n"
+        + ('"<field id>|<field2 id> | <template using {field} and {field2}> | <one-line rationale>".'
+           if multi_field else
+           '"<field id> | <template using {field}> | <one-line rationale>".')
+    )
+    progress(message=f"choosing {n} field ideas…")
+    res = L.MultiLLM(chain).generate_list(meta, n=n)
+    picks = []
+    for v in (res.expressions or []):
+        parts = [p.strip() for p in str(v).split("|")]
+        if multi_field:
+            if len(parts) < 3:
+                continue
+            f1, f2, tmpl = parts[0], parts[1], parts[2]
+            reason = parts[3] if len(parts) > 3 else ""
+            chosen = [f for f in (f1, f2) if f in field_ids]
+            if len(chosen) < 2 or "{field}" not in tmpl:
+                continue
+        else:
+            if len(parts) < 2:
+                continue
+            f1, tmpl = parts[0], parts[1]
+            reason = parts[2] if len(parts) > 2 else ""
+            chosen = [f1] if f1 in field_ids else []
+            if not chosen or "{field}" not in tmpl:
+                continue
+        picks.append({"fields": chosen, "template": tmpl, "reason": reason})
+    return {"picks": picks, "provider": res.provider, "model": res.model}
 
 
 def suggest_templates(*, region, delay, instrument, universe, dataset_names, fields, categories,

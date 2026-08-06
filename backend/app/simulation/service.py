@@ -69,6 +69,18 @@ def normalize_test_period(v) -> str:
     return f"P{y}Y{mo}M{d}D"
 
 
+def _dedup_expressions(exprs: list) -> tuple[list, int]:
+    """Drop near-duplicate expressions (identical after whitespace/case is normalized) so we don't
+    spend simulations on the same alpha twice within a batch. Order-preserving."""
+    seen, kept = set(), []
+    for e in exprs:
+        key = re.sub(r"\s+", "", str(e)).lower()
+        if key and key not in seen:
+            seen.add(key)
+            kept.append(e)
+    return kept, len(exprs) - len(kept)
+
+
 def _valid_neuts(instrument: str, region: str, neutralizations: list, progress=None) -> list:
     """Drop any neutralization the region/instrument doesn't offer (e.g. a stale COUNTRY choice on
     USA) so it never becomes an alpha config BRAIN rejects with a 400. If none survive, fall back to
@@ -151,6 +163,12 @@ def run_simulation(*, expressions, region, delay, universes, neutralizations, de
     test_period = normalize_test_period(test_period)
     neutralizations = _valid_neuts(instrument, region, neutralizations, progress)
     exprs = [e.strip() for e in expressions if e.strip()]
+    exprs, _pruned = _dedup_expressions(exprs)
+    if _pruned:
+        try:
+            progress(log=f"skipped {_pruned} duplicate expression(s)")
+        except Exception:
+            pass
     if not exprs:
         raise RuntimeError("No expressions to simulate.")
 
