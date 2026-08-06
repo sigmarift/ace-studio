@@ -826,6 +826,12 @@ def suggest_field_picks(*, region, delay, instrument, universe, dataset_names, f
         raise RuntimeError("No LLM providers set up. Add an API key in Settings.")
     n_ops = _clamp_ops(max_operators)
     field_ids = {str(f.get("id")) for f in fields if f.get("id")}
+    op_summary = operator_summary()
+    try:
+        from app.operators import service as opsvc
+        op_examples = opsvc.reference_block("REGULAR")
+    except Exception:
+        op_examples = ""
     slot = ("Each pick uses TWO fields — {field} and {field2} — that interact meaningfully (ratio, spread, "
             "correlation, conditioning)." if multi_field
             else "Each pick uses ONE field — {field} — extracted deeply.")
@@ -836,6 +842,10 @@ def suggest_field_picks(*, region, delay, instrument, universe, dataset_names, f
         f"{n_ops} operators, MATCHED to each field's DATA NATURE (continuous/ratio -> rank/zscore/regression; "
         "count -> decay/sums; event/flag -> ts_count/hump/days_from_last_change or as a gate; group -> group_* "
         "only). Choose fields whose DESCRIPTION supports a real economic thesis; skip the rest.\n"
+        "USE ONLY operators from the ATLAS below, with their EXACT signatures/arity — NEVER invent an operator "
+        "or guess a signature. Pass named parameters as keywords; windows/groups are positional; groups are "
+        "identifiers (industry/sector/…), never numbers. NEVER use bucket() or any vec_* operator.\n"
+        f"=== OPERATORS (use ONLY these) ===\n{op_summary}\n{op_examples}"
         "=== DATAFIELDS (id (nature): description) ===\n" + _field_summary(fields, categories) + "\n"
         f"Return ONLY a JSON array of EXACTLY {n} strings, each EXACTLY of the form:\n"
         + ('"<field id>|<field2 id> | <template using {field} and {field2}> | <one-line rationale>".'
