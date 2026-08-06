@@ -38,6 +38,7 @@ class RunReq(BaseModel):
     # single (default) | multi_single_dataset | multi_two_categories — multi only when chosen
     mode: str = "single"
     max_operators: int = 6
+    economic_review: bool = True          # drop hypotheses whose expression makes no economic sense
 
 
 @router.post("/run")
@@ -53,7 +54,8 @@ def run(req: RunReq):
             category=req.category, region=req.region, delay=req.delay, instrument=req.instrument,
             dataset_names=req.dataset_names, fields=req.fields, categories=req.categories, goal=req.goal,
             paper_text=req.paper_text, paper_is_community=req.paper_is_community,
-            mode=req.mode, max_operators=req.max_operators, n=req.n, progress=progress)
+            mode=req.mode, max_operators=req.max_operators, n=req.n,
+            economic_review=req.economic_review, progress=progress)
         sid = service.save_session({**req.model_dump(), **out})
         out["session_id"] = sid
         return out

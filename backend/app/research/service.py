@@ -33,15 +33,10 @@ def providers() -> dict:
 
 
 def _field_summary(fields: list, categories: dict | None = None, max_fields: int = 40) -> str:
-    categories = categories or {}
-    lines = []
-    for f in fields[:max_fields]:
-        t = str(f.get("type", "MATRIX")).upper()
-        desc = str(f.get("description", ""))[:70]
-        cat = categories.get(f.get("id"), "")
-        tag = ("VECTOR" if t == "VECTOR" else "MATRIX") + (("|" + cat) if cat else "")
-        lines.append(f"  [{tag}] {f.get('id')}: {desc}")
-    return "\n".join(lines) or "(no fields provided)"
+    # Reuse Generation's grounded summary: FULL descriptions + a data-nature tag (continuous/ratio/
+    # count/event/group/vector), so hypotheses are formed from what each field actually measures.
+    from app.generation import service as gen
+    return gen._field_summary(fields, categories or {}, max_fields=max_fields)
 
 
 def _generalisation_rule(categories: dict) -> str:
@@ -189,7 +184,8 @@ def suggest_goal(*, region, delay, instrument, dataset_names, fields, categories
 
 
 def run_research(*, category, region, delay, instrument, dataset_names, fields, categories, goal,
-                 paper_text, paper_is_community, mode, max_operators, n, progress) -> dict:
+                 paper_text, paper_is_community, mode, max_operators, n, progress,
+                 economic_review=True) -> dict:
     chain = L.default_chain(keymgr.get_preferred())
     if not chain:
         raise RuntimeError("No LLM providers set up. Add an API key in Settings "
@@ -234,6 +230,19 @@ def run_research(*, category, region, delay, instrument, dataset_names, fields, 
             h["expression_issues"] = issues
         else:
             expressions.append(e)
+
+    # Economic-sense gate (same critic as Generation): drop candidate expressions that don't make
+    # economic sense for what their fields MEASURE, and mark the hypothesis with the reason.
+    if economic_review and expressions:
+        kept, dropped = gen._economic_review(expressions, fields, region, delay, instrument, chain, progress=progress)
+        if dropped:
+            reasons = {e: reason for e, reason in dropped}
+            expressions = kept
+            for h in hypotheses:
+                he = (h.get("expression") or "").strip()
+                if he in reasons:
+                    h["expression_valid"] = False
+                    h["expression_issues"] = (h.get("expression_issues") or []) + [f"no economic sense: {reasons[he]}"[:140]]
 
     progress(message=f"{len(expressions)} valid of {len(hypotheses)} hypotheses via {res.provider}")
     return {"hypotheses": hypotheses, "expressions": expressions,

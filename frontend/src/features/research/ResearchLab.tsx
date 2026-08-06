@@ -32,6 +32,7 @@ export function ResearchLab() {
   const [goalBusy, setGoalBusy] = useState(false);
   const [n, setN] = usePersistentState("research:n", 6);
   const [mode, setMode] = usePersistentState("research:mode", "single");
+  const [econ, setEcon] = usePersistentState("research:econ", true);   // economic-sense filter
   const [maxOps, setMaxOps] = usePersistentState("research:maxops", 6);
   const [paperText, setPaperText] = usePersistentState("research:paperText", "");
   const [paperName, setPaperName] = usePersistentState("research:paperName", "");
@@ -95,7 +96,7 @@ export function ResearchLab() {
       category, region: R.ctx.region, delay: R.ctx.delay, instrument: R.ctx.instrument,
       dataset_names: dsNames, fields: selFields.map((f) => ({ id: f.id, type: f.type, description: f.description })),
       categories, goal, paper_text: paperText, paper_name: paperName, paper_is_community: community,
-      mode, max_operators: maxOps, n,
+      mode, max_operators: maxOps, n, economic_review: econ,
     });
     if (start.error || !start.job_id) { setBusy(false); return toastErr(start.error || "Could not start."); }
     setJobId(start.job_id);
@@ -166,6 +167,10 @@ export function ResearchLab() {
               {MODES.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
             </select></label>
           <div className="mut" style={{ fontSize: 11, marginTop: 3 }}>{MODES.find((m) => m.id === mode)?.hint}</div>
+          <div className="dx-filters" style={{ marginTop: 8 }}>
+            <span className={"pill" + (econ ? " on" : "")} onClick={() => setEcon((v) => !v)}
+              title="An LLM reviews each hypothesis's candidate expression against what its datafields measure and drops the ones with no economic sense.">Economic-sense filter{econ ? " ✓" : ""}</span>
+          </div>
 
           <label className="fld" style={{ marginTop: 10 }}>
             <span style={{ display: "flex", alignItems: "center" }}>Goal (Optional — More Detail Yields More Complex Hypotheses)
