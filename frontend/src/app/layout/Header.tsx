@@ -1,4 +1,6 @@
+import { useEffect, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
+import { api } from "../../lib/api";
 import { useResearch } from "../../lib/store";
 import { useTheme } from "../../lib/useTheme";
 import { HeaderJobs } from "../HeaderJobs";
@@ -11,12 +13,28 @@ export function Header({ nav }: { nav: NavGroup[] }) {
   const { theme, setTheme } = useTheme();
   const current = nav.flatMap((g) => g.items).find((it) => it.path === pathname)?.label ?? "ACE Studio";
 
+  // Surface an available update in the header (installed builds only); re-check hourly.
+  const [upd, setUpd] = useState<{ available?: boolean; latest?: string }>({});
+  useEffect(() => {
+    const check = () => api.get<any>("/update/check").then((d) => { if (d && d.available) setUpd({ available: true, latest: d.latest }); }).catch(() => {});
+    check();
+    const t = window.setInterval(check, 3600000);
+    return () => window.clearInterval(t);
+  }, []);
+
   return (
     <header className="header">
       <span className="title">{current}</span>
       <div className="spacer" />
       {/* Live research context (edit it on the Data Explorer). */}
       <span className="ctx-chip">{ctx.region} · {ctx.universe} · <b>D{ctx.delay}</b> · {ctx.instrument}</span>
+      {upd.available ? (
+        <button className="ctx-chip" onClick={() => nav2("/settings")}
+          title="A new version is available — open Settings → Updates to install it"
+          style={{ cursor: "pointer", borderColor: "var(--acc)", color: "var(--acc)" }}>
+          ⬆ Update {upd.latest}
+        </button>
+      ) : null}
       <HeaderJobs />
       <button className="icon-btn" onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
         title={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"} aria-label="Toggle theme">

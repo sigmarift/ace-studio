@@ -281,12 +281,14 @@ export function TemplateStudio() {
           </div>
 
           {/* LLM picks the datafields (from their descriptions) + a template, to shrink the search. */}
-          <div className="dx-filters" style={{ marginTop: 10, alignItems: "center", gap: 8 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 10, marginTop: 10, flexWrap: "wrap" }}>
             <button className="btn ghost sm" onClick={pickFields} disabled={busy || busyS || busyP}
               title="The LLM reads your selected fields' descriptions and proposes concrete field + template ideas that make economic sense — pick the ones to use.">
               {busyP ? <><span className="spin" /> Choosing…</> : "🎯 Let the LLM pick fields"}</button>
-            <label className="fld" style={{ width: 64 }}><span>How many</span>
-              <NumberInput min={1} max={20} fallback={6} value={pickN} onChange={setPickN} /></label>
+            <span className="mut" style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12 }}>
+              how many
+              <span style={{ width: 60 }}><NumberInput min={1} max={20} fallback={6} value={pickN} onChange={setPickN} /></span>
+            </span>
           </div>
           {picks.length ? <div style={{ marginTop: 6 }}>
             {picks.map((p, i) => (
