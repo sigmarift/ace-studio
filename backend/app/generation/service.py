@@ -844,27 +844,51 @@ def suggest_field_picks(*, region, delay, instrument, universe, dataset_names, f
     )
     progress(message=f"choosing {n} field ideas…")
     res = L.MultiLLM(chain).generate_list(meta, n=n)
+
+    import re
+    lo = {fid.lower(): fid for fid in field_ids}   # case-insensitive lookup -> canonical id
+
+    def _canon(x):
+        x = str(x).strip().strip("`\"' ").strip()
+        return lo.get(x.lower())
+
+    def _placeholderize(tmpl, f1, f2=None):
+        # If the model wrote the CONCRETE expression (real field ids) instead of {field}/{field2},
+        # turn it back into a template so it's usable.
+        if f1 and "{field}" not in tmpl:
+            tmpl = re.sub(r"(?<![\w.])" + re.escape(f1) + r"(?![\w.])", "{field}", tmpl, flags=re.IGNORECASE)
+        if f2 and "{field2}" not in tmpl:
+            tmpl = re.sub(r"(?<![\w.])" + re.escape(f2) + r"(?![\w.])", "{field2}", tmpl, flags=re.IGNORECASE)
+        return tmpl
+
     picks = []
     for v in (res.expressions or []):
         parts = [p.strip() for p in str(v).split("|")]
         if multi_field:
             if len(parts) < 3:
                 continue
-            f1, f2, tmpl = parts[0], parts[1], parts[2]
+            f1, f2, tmpl = _canon(parts[0]), _canon(parts[1]), parts[2]
             reason = parts[3] if len(parts) > 3 else ""
-            chosen = [f for f in (f1, f2) if f in field_ids]
-            if len(chosen) < 2 or "{field}" not in tmpl:
+            if not f1 or not f2:
                 continue
+            tmpl = _placeholderize(tmpl, f1, f2)
+            if "{field}" not in tmpl or "{field2}" not in tmpl:
+                continue
+            chosen = [f1, f2]
         else:
             if len(parts) < 2:
                 continue
-            f1, tmpl = parts[0], parts[1]
+            f1, tmpl = _canon(parts[0]), parts[1]
             reason = parts[2] if len(parts) > 2 else ""
-            chosen = [f1] if f1 in field_ids else []
-            if not chosen or "{field}" not in tmpl:
+            if not f1:
                 continue
+            tmpl = _placeholderize(tmpl, f1)
+            if "{field}" not in tmpl:
+                continue
+            chosen = [f1]
         picks.append({"fields": chosen, "template": tmpl, "reason": reason})
-    return {"picks": picks, "provider": res.provider, "model": res.model}
+    return {"picks": picks, "provider": res.provider, "model": res.model,
+            "raw": [] if picks else [str(x)[:160] for x in (res.expressions or [])[:4]]}
 
 
 def suggest_templates(*, region, delay, instrument, universe, dataset_names, fields, categories,
