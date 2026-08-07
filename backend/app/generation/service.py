@@ -986,11 +986,38 @@ def sandbox_validate(expr: str) -> dict:
 _TEMPLATIZE_SKIP = _GROUP_IDENTS | {"true", "false", "nan", "inf", "none"}
 
 
+def _strip_vec_wrappers(s: str) -> str:
+    """Unwrap any vec_*( … ) → its inner expression. A template must NOT carry vec_* operators —
+    VECTOR fields get re-wrapped with the user's chosen vec op at EXPANSION time, so leaving one in
+    the template double-wraps. Balanced-paren unwrap, repeated until none remain."""
+    import re as _re
+    pat = _re.compile(r"vec_[A-Za-z0-9_]+\s*\(", _re.IGNORECASE)
+    while True:
+        m = pat.search(s)
+        if not m:
+            return s
+        start, open_i = m.start(), m.end() - 1
+        depth, close = 0, -1
+        for i in range(open_i, len(s)):
+            if s[i] == "(":
+                depth += 1
+            elif s[i] == ")":
+                depth -= 1
+                if depth == 0:
+                    close = i
+                    break
+        if close == -1:
+            return s
+        s = s[:start] + s[open_i + 1:close] + s[close + 1:]
+
+
 def templatize(expr: str) -> dict:
     """Turn a concrete expression back into a TEMPLATE: replace each datafield with {field}/
     {field2}/… placeholders, and map each field to its dataset (from the knowledge DB) so the user
-    knows which dataset to retry with. Operators, group identifiers and numbers are left alone."""
+    knows which dataset to retry with. Operators, group identifiers and numbers are left alone.
+    vec_* wrappers are stripped (re-applied at expansion time)."""
     import re as _re
+    expr = _strip_vec_wrappers(str(expr))
     try:
         ast = V.parse(expr)
     except Exception:

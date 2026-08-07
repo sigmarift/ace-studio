@@ -10,6 +10,33 @@ import "./templates.css";
 interface Op { name: string; params: string[]; }
 const lines = (s: string) => s.split("\n").map((x) => x.trim()).filter(Boolean);
 
+// Fuzzy match: every letter of the query appears IN ORDER in the operator name (underscores in
+// both are ignored), so "tsrnk" or "trank" both find "ts_rank".
+function subseq(needle: string, hay: string): boolean {
+  const n = needle.replace(/_/g, ""), h = hay.replace(/_/g, "");
+  let i = 0;
+  for (const c of h) if (i < n.length && c === n[i]) i++;
+  return i === n.length;
+}
+
+// Unwrap vec_*( … ) → its inner expression (templates must not carry vec_*; it's re-applied at
+// expansion). Balanced-paren, repeated until none remain.
+function stripVec(s: string): string {
+  const re = /vec_[a-z0-9_]+\s*\(/i;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(s))) {
+    const start = m.index, open = m.index + m[0].length - 1;
+    let depth = 0, close = -1;
+    for (let i = open; i < s.length; i++) {
+      if (s[i] === "(") depth++;
+      else if (s[i] === ")") { depth--; if (depth === 0) { close = i; break; } }
+    }
+    if (close === -1) break;
+    s = s.slice(0, start) + s.slice(open + 1, close) + s.slice(close + 1);
+  }
+  return s;
+}
+
 // The starting example switches with the mode so the placeholders always match: one {field}
 // for single-field, {field} + {field2} for multi-field.
 const SINGLE_EX = "group_zscore(ts_rank({field}, 60), subindustry)";
@@ -83,14 +110,18 @@ export function TemplateStudio() {
     return { bad, total: ls.length, detail };
   }, [tmpl]);
 
-  // Rank matches: exact-prefix first (shortest first), then operators that merely contain it.
+  // Rank matches: exact-prefix, then contains, then FUZZY subsequence (letters in order, underscores
+  // ignored) — so you never need to type the operator exactly to get suggestions.
   function computeMatches(token: string): Op[] {
     const t = token.toLowerCase();
     const pre = ops.filter((o) => o.name.toLowerCase().startsWith(t));
     const mid = ops.filter((o) => !o.name.toLowerCase().startsWith(t) && o.name.toLowerCase().includes(t));
+    const seen = new Set([...pre, ...mid].map((o) => o.name));
+    const fuzzy = ops.filter((o) => !seen.has(o.name) && subseq(t, o.name.toLowerCase()));
     pre.sort((a, b) => a.name.length - b.name.length || a.name.localeCompare(b.name));
     mid.sort((a, b) => a.name.localeCompare(b.name));
-    return [...pre, ...mid].slice(0, 40);
+    fuzzy.sort((a, b) => a.name.length - b.name.length || a.name.localeCompare(b.name));
+    return [...pre, ...mid, ...fuzzy].slice(0, 40);
   }
 
   // After any edit / caret move, recompute the token under the caret and the suggestion list.
@@ -106,10 +137,12 @@ export function TemplateStudio() {
 
   function insertOp(op: Op) {
     const ta = taRef.current; if (!ta) return;
-    const ins = op.name + "(";
+    // Insert `op({field})` and place the caret right after {field} (before the ")"), so you can add
+    // more args (e.g. a window) — accepting a suggestion adds the placeholder, not just the bracket.
+    const ins = op.name + "({field})";
     const v = tmpl.slice(0, ac.start) + ins + tmpl.slice(ac.end);
     setTmpl(v);
-    const caret = ac.start + ins.length;
+    const caret = ac.start + op.name.length + 1 + "{field}".length;   // just before ")"
     setAc((a) => ({ ...a, open: false }));
     requestAnimationFrame(() => { ta.focus(); ta.selectionStart = ta.selectionEnd = caret; });
   }
@@ -172,8 +205,15 @@ export function TemplateStudio() {
   }
   function usePick(p: any) {
     if (p.fields?.length) R.setSelFields([...new Set([...R.selFields, ...p.fields])]);
-    if (p.template) setTmpl(p.template);
-    toast(`Using ${(p.fields || []).join(", ")} — template loaded. Preview to expand.`, "ok");
+    if (p.template) {
+      const t = stripVec(p.template);   // never carry a vec_* into the template box
+      setTmpl((cur) => {
+        // Append below what's there (unless it's empty or the untouched starter example).
+        const keep = cur && cur.trim() && cur.trim() !== SINGLE_EX && cur.trim() !== MULTI_EX;
+        return (keep ? cur.replace(/\s+$/, "") + "\n" : "") + t;
+      });
+    }
+    toast(`Added ${(p.fields || []).join(", ")} — template appended. Preview to expand.`, "ok");
   }
 
   async function suggest() {

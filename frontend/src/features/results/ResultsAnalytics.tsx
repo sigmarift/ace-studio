@@ -100,13 +100,21 @@ export function ResultsAnalytics() {
   // Studio, with the retry dataset(s) noted so the user knows which data to select.
   async function reuse(r: Row) {
     setBusyReuse(r.alpha_id || r.expr);
-    const d = await api.post<any>("/generate/templatize", { expression: r.expr });
+    const d = await api.post<any>("/generate/templatize", { expression: r.expr });   // backend strips vec_*
     setBusyReuse("");
     if (d.error) return toastErr(d.error);
-    localStorage.setItem("ace2:tpl:text", JSON.stringify(d.template));
-    localStorage.setItem("ace2:tpl:multi", JSON.stringify(!!d.multi));
-    localStorage.setItem("ace2:tpl:retry", JSON.stringify(d.datasets || []));
-    toast(d.datasets?.length ? `Template ready — retry with dataset(s): ${d.datasets.join(", ")}.` : "Template ready in Template Studio.", "ok");
+    // Negative Sharpe → the NEGATED alpha is the winner: load the template negated.
+    const neg = needsNeg(r);
+    let tmpl: string = neg ? `-(${d.template})` : d.template;
+    // Append BELOW any existing template (stack multiple reuses), replacing only an untouched example.
+    const EX = ["group_zscore(ts_rank({field}, 60), subindustry)", "group_zscore(ts_regression({field}, {field2}, 120), subindustry)"];
+    const prev = (() => { try { return String(JSON.parse(localStorage.getItem("ace2:tpl:text") || '""')); } catch { return ""; } })();
+    const keep = prev.trim() && !EX.includes(prev.trim());
+    localStorage.setItem("ace2:tpl:text", JSON.stringify(keep ? prev.replace(/\s+$/, "") + "\n" + tmpl : tmpl));
+    if (!keep) localStorage.setItem("ace2:tpl:multi", JSON.stringify(!!d.multi));
+    const prevDs = (() => { try { return JSON.parse(localStorage.getItem("ace2:tpl:retry") || "[]"); } catch { return []; } })();
+    localStorage.setItem("ace2:tpl:retry", JSON.stringify([...new Set([...prevDs, ...(d.datasets || [])])]));
+    toast(`Template appended${neg ? " (negated)" : ""}${d.datasets?.length ? ` — retry with: ${d.datasets.join(", ")}` : ""}.`, "ok");
     nav("/templates");
   }
   const [rate, setRate] = useState<{ passed: number; total: number; success_rate: number }>({ passed: 0, total: 0, success_rate: 0 });
