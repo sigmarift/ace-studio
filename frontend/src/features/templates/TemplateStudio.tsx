@@ -66,6 +66,8 @@ export function TemplateStudio() {
   const [maxOps, setMaxOps] = usePersistentState("tpl:maxops", 4);
   const [field2Src, setField2Src] = usePersistentState("tpl:field2src", "same");   // same | <datasetId> | custom
   const [customFields, setCustomFields] = usePersistentState("tpl:customfields", "");
+  const [maxCombos, setMaxCombos] = usePersistentState("tpl:maxcombos", 0);   // 0 = all combinations
+  const [maxFields, setMaxFields] = usePersistentState("tpl:maxfields", 0);   // 0 = use every selected field
   const [out, setOut] = usePersistentState<any | null>("tpl:out", null);
 
   const [ops, setOps] = useState<Op[]>([]);
@@ -172,12 +174,18 @@ export function TemplateStudio() {
   async function expand() {
     if (!selFields.length) return toast("Select datafields in the Data Explorer first.", "warn");
     if (syntax.bad) return toast(`Fix the template first — ${syntax.detail[0]}.`, "warn");
+    // "Fields to use" (0 = all) trims the {field} pool at the source, so the user controls how big
+    // the sweep gets. When {field2} is the same selected fields, it follows the same trim.
+    const lim = (arr: string[]) => (maxFields > 0 ? arr.slice(0, maxFields) : arr);
+    const fieldIds = lim(selFields.map((f) => f.id));
+    const f2 = field2Src === "same" ? lim(field2Ids) : field2Ids;
     setBusy(true);
     const d = await api.post<any>("/generate/templates/expand", {
-      templates: lines(tmpl), field_ids: selFields.map((f) => f.id),
-      field2_ids: multi ? field2Ids : [],
+      templates: lines(tmpl), field_ids: fieldIds,
+      field2_ids: multi ? f2 : [],
       fields: allFieldsPayload, vec_ops: vecOps,
       max_operators: maxOps, multi_field: multi,
+      max_combos: maxCombos,   // 0 = all possible combinations
     });
     setBusy(false);
     if (d.error) return toastErr(d.error);
@@ -288,8 +296,14 @@ export function TemplateStudio() {
                 <span className={"pill" + (multi ? " on" : "")} onClick={() => !multi && toggleMulti()}>Multi {"{field}"} + {"{field2}"}</span>
               </div>
             </div>
-            <label className="fld" style={{ width: 88 }}><span>Max Ops</span>
-              <NumberInput min={1} fallback={4} value={maxOps} onChange={setMaxOps} /></label>
+            <div style={{ display: "flex", gap: 10 }}>
+              <label className="fld" style={{ width: 88 }}><span>Max Ops</span>
+                <NumberInput min={1} fallback={4} value={maxOps} onChange={setMaxOps} /></label>
+              <label className="fld" style={{ width: 100 }}
+                title="How many of your selected fields to feed into the sweep. 0 = use them all.">
+                <span>Fields to use</span>
+                <NumberInput min={0} fallback={0} value={maxFields} onChange={setMaxFields} placeholder="all" /></label>
+            </div>
 
             {multi ? <div style={{ gridColumn: "1 / -1" }}>
               <label className="fld"><span>{"{field2}"} source</span>
@@ -301,7 +315,15 @@ export function TemplateStudio() {
               {field2Src === "custom" ?
                 <label className="fld" style={{ marginTop: 6 }}><span>Your field ids (comma / space separated)</span>
                   <input value={customFields} onChange={(e) => setCustomFields(e.target.value)} placeholder="anl4_xxx, fnd6_yyy" /></label> : null}
-              <div className="mut" style={{ fontSize: 11, marginTop: 4 }}>{"{field}"} uses your selected fields · {"{field2}"} draws from {field2Ids.length} field(s).</div>
+              <label className="fld" style={{ marginTop: 6, width: 160 }}
+                title="Cap the number of {field}×{field2} combinations produced. 0 = every possible combination.">
+                <span>Max combinations</span>
+                <NumberInput min={0} fallback={0} value={maxCombos} onChange={setMaxCombos} placeholder="all" /></label>
+              <div className="mut" style={{ fontSize: 11, marginTop: 4 }}>
+                {"{field}"} uses {maxFields > 0 ? `the first ${maxFields} of ` : ""}your selected fields ·
+                {" "}{"{field2}"} draws from {(field2Src === "same" && maxFields > 0 ? Math.min(maxFields, field2Ids.length) : field2Ids.length)} field(s) ·
+                {" "}{maxCombos > 0 ? `capped at ${maxCombos} combos` : "all possible combinations"}.
+              </div>
             </div> : null}
           </div>
 

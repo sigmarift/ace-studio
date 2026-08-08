@@ -101,7 +101,7 @@ class TemplateExpandReq(BaseModel):
     vec_ops: list[str] = ["vec_avg", "vec_max", "vec_min", "vec_norm"]
     max_operators: int = 4
     multi_field: bool = False
-    max_combos: int = 60
+    max_combos: int = 0          # 0 = all possible combinations (bounded by a safety ceiling)
 
 
 @router.post("/templates/expand")

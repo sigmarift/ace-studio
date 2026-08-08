@@ -747,7 +747,11 @@ def expand_templates(templates: list, field_ids: list, fields: list, vec_ops: li
         return pool2 if name == "field2" else field_ids
 
     exprs, seen = [], set()
-    cap = max(1, min(int(max_combos or 60), 1000))
+    # max_combos <= 0 means "all possible combinations" (bounded only by a safety ceiling so a
+    # pathological pool can't build hundreds of thousands of strings). A positive value caps it.
+    CEIL = 20000
+    mc = int(max_combos or 0)
+    cap = CEIL if mc <= 0 else max(1, min(mc, CEIL))
     for t in [x for x in templates if x.strip()]:
         names = sorted({n for n, _ in _SLOT_RE.findall(t)})
         if not names:
