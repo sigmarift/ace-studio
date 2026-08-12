@@ -166,8 +166,12 @@ def operator_issues(expr: str, specs: dict) -> list:
                     issues.append(("KEYWORD_REQUIRED",
                                    f"{nm}: pass its keyword parameter(s) by name (e.g. {sorted(spec['keywords'])[0]}=…), "
                                    "not positionally"))
+                # A kwarg is only "unknown" if its name matches NO declared parameter — positional
+                # or keyword. BRAIN lets you pass a positionally-declared param by name (e.g.
+                # kth_element(x, d, k=5)), so accept any real parameter name here.
+                valid_names = spec.get("names") or spec["keywords"]
                 for kw in kw_args:
-                    if getattr(kw, "name", None) and kw.name not in spec["keywords"]:
+                    if getattr(kw, "name", None) and kw.name not in valid_names:
                         issues.append(("UNKNOWN_KWARG", f"{nm}: '{kw.name}=' is not a parameter of this operator"))
             low = nm.lower()
             if low == "densify" and pos_args:

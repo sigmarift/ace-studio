@@ -35,6 +35,14 @@ CURATED = {
     "group_neutralize": ("group_neutralize(x, industry)", "Group is an identifier, not a number."),
     "trade_when": ("trade_when(condition, alpha, -1)", "Gate an alpha on a boolean condition; -1 holds the previous value."),
     "ts_decay_linear": ("ts_decay_linear(x, 20, dense=false)", "dense is a keyword argument."),
+    "kth_element": ("kth_element(close, 20, k=5)", "k is a KEYWORD argument (kth_element(x, d, k=…)), never positional."),
+}
+
+# Params BRAIN accepts ONLY as keywords, even though its raw signature lists them WITHOUT a default
+# (so the signature parser would otherwise call them positional). Forced to keyword everywhere — in
+# the seeded reference AND in the validator — so `k=5` is required and a positional `k` is rejected.
+KEYWORD_ONLY_PARAMS: dict[str, set[str]] = {
+    "kth_element": {"k"},
 }
 
 
@@ -132,6 +140,11 @@ def seed() -> dict:
                 defn = re.sub(pattern, replacement, defn, flags=re.IGNORECASE)
 
             params = _parse_definition(defn)
+            # Force keyword-only params (e.g. kth_element's k) to keyword, so the stored reference,
+            # the LLM prompts and the validator all agree it is never positional.
+            for p in params:
+                if p.get("name") in KEYWORD_ONLY_PARAMS.get(name, set()):
+                    p["kind"] = "keyword"
             # Curated examples/notes are REGULAR-operator specific — don't apply them to a
             # same-named SELECTION/COMBO operator.
             cur = CURATED.get(name, (None, None)) if scope == "REGULAR" else (None, None)
@@ -190,11 +203,16 @@ def param_spec_map() -> dict:
     out = {}
     for r in rows:
         params = json.loads(r.params_json or "[]")
-        pos = sum(1 for p in params if p.get("kind") == "positional")
-        kws = {p.get("name") for p in params if p.get("kind") == "keyword"}
+        # Every declared parameter name — positional OR keyword. BRAIN accepts a positionally
+        # declared param passed BY NAME too, so `names` decides whether a kwarg is real.
+        names = {p.get("name") for p in params if p.get("name")}
+        # Keyword-only overrides are forced in-code so they hold even before a re-seed.
+        ko = KEYWORD_ONLY_PARAMS.get(r.name, set()) & names
+        kws = {p.get("name") for p in params if p.get("kind") == "keyword"} | ko
+        pos = sum(1 for p in params if p.get("kind") == "positional" and p.get("name") not in kws)
         # Only enforce when the signature actually declared keyword params (else too strict).
         if kws:
-            out[r.name] = {"positional": pos, "keywords": kws}
+            out[r.name] = {"positional": pos, "keywords": kws, "names": names}
     return out
 
 
