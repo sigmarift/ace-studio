@@ -770,10 +770,24 @@ def expand_templates(templates: list, field_ids: list, fields: list, vec_ops: li
                         seen.add(e); exprs.append(e)
         else:
             pools = [pool_for(nm) for nm in names]
-            n = 0
+            # Build every valid combo (no slot reuses another slot's field — so {field} != {field2}),
+            # then REORDER so a small cap still spans many distinct {field} values. Plain product()
+            # fixes {field} to the first field and burns the whole cap pairing it with every
+            # {field2} before advancing; instead we round-robin by the {field} slot — one pairing
+            # from each {field} value in rotation — so the sample goes DEEP across fields.
+            groups: dict = {}
             for combo in product(*pools):
-                if len(set(combo)) == 1:
+                if len(set(combo)) != len(combo):   # any two slots the same field -> skip
                     continue
+                groups.setdefault(combo[0], []).append(combo)
+            ordered, depth = [], 0
+            while any(depth < len(g) for g in groups.values()):
+                for g in groups.values():
+                    if depth < len(g):
+                        ordered.append(g[depth])
+                depth += 1
+            n = 0
+            for combo in ordered:
                 mapping = {names[i]: variants(combo[i])[0] for i in range(len(names))}
                 e = _SLOT_RE.sub(lambda m: mapping[m.group(1)], t)
                 if e not in seen:
