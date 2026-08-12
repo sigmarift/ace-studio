@@ -139,12 +139,12 @@ export function TemplateStudio() {
 
   function insertOp(op: Op) {
     const ta = taRef.current; if (!ta) return;
-    // Insert `op({field})` and place the caret right after {field} (before the ")"), so you can add
-    // more args (e.g. a window) — accepting a suggestion adds the placeholder, not just the bracket.
-    const ins = op.name + "({field})";
+    // Insert `op()` and drop the caret INSIDE the parens — you type the field/args yourself; the
+    // suggestion no longer fills in a {field} placeholder for you.
+    const ins = op.name + "()";
     const v = tmpl.slice(0, ac.start) + ins + tmpl.slice(ac.end);
     setTmpl(v);
-    const caret = ac.start + op.name.length + 1 + "{field}".length;   // just before ")"
+    const caret = ac.start + op.name.length + 1;   // just after "("
     setAc((a) => ({ ...a, open: false }));
     requestAnimationFrame(() => { ta.focus(); ta.selectionStart = ta.selectionEnd = caret; });
   }
