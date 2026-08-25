@@ -52,7 +52,7 @@ export function PromptLibrary() {
 
   return (
     <div className="dx-split" style={{ flex: 1, minHeight: 0 }}>
-      <div className="panel" style={{ padding: 14, maxWidth: 340 }}>
+      <div className="panel" style={{ padding: 14 }}>
         <div className="dx-head"><b>Prompts</b><span className="mut">{prompts.length}</span>
           <button className="btn ghost sm" style={{ marginLeft: "auto" }} onClick={load}>Refresh</button>
           <button className="btn ghost sm" onClick={exportAll} title="Download all prompts + research sessions">Export</button>
@@ -71,6 +71,10 @@ export function PromptLibrary() {
                   <span className="badge" style={{ background: "var(--acc-weak)", color: "var(--acc)" }}>{p.scope}</span>
                   {p.category ? " " + p.category : ""} {p.region ? "· " + p.region : ""}
                 </div>
+                {p.datasets?.length ? <div className="dx-filters wrap" style={{ marginTop: 4, gap: 3 }}>
+                  {p.datasets.slice(0, 6).map((d) => <span key={d} className="chip" style={{ fontSize: 10, padding: "1px 7px" }}><code>{d}</code></span>)}
+                  {p.datasets.length > 6 ? <span className="mut" style={{ fontSize: 10 }}>+{p.datasets.length - 6}</span> : null}
+                </div> : null}
               </div>))}
         </div>
       </div>
@@ -80,13 +84,17 @@ export function PromptLibrary() {
           {sel ? <span className="mut">#{sel.id}</span> : null}
           {sel ? <>
             <button className="btn sm" style={{ marginLeft: "auto" }}
-              onClick={() => { localStorage.setItem("ace2:gen:prompt", JSON.stringify(sel.body)); localStorage.setItem("ace2:gen:reqds", JSON.stringify(sel.datasets || [])); toast("Loaded into Generation."); nav("/generate"); }}>Open In Generation →</button>
+              onClick={() => { localStorage.setItem("ace2:gen:prompt", JSON.stringify(sel.body)); localStorage.setItem("ace2:gen:reqds", JSON.stringify(sel.datasets || [])); localStorage.setItem("ace2:lab:stage", JSON.stringify("generate")); toast("Loaded into Alpha Lab."); nav("/generate"); }}>Open In Alpha Lab →</button>
             <button className="btn ghost sm" onClick={() => { navigator.clipboard?.writeText(sel.body); toast("Copied."); }}>Copy</button>
             <button className="btn ghost sm" style={{ color: "var(--bad)" }} onClick={() => del(sel)}>Delete</button>
           </> : null}
         </div>
+        {sel?.datasets?.length ? <div className="dx-filters wrap" style={{ marginBottom: 8 }}>
+          <span className="mut" style={{ fontSize: 11 }}>Datasets to fetch:</span>
+          {sel.datasets.map((d) => <span key={d} className="chip" style={{ fontSize: 11 }}><code>{d}</code></span>)}
+        </div> : null}
         <div className="panel-scroll">
-          {!sel ? <div className="empty">Select a prompt to view it.</div> :
+          {!sel ? <div className="empty">Select a prompt to view it. Prompts carry their dataset knowledge, so opening one in Alpha Lab restores which data to fetch — for single- or multi-field alphas alike.</div> :
             <pre style={{ whiteSpace: "pre-wrap", fontSize: 12.5, margin: 0, lineHeight: 1.6 }}>{sel.body}</pre>}
         </div>
       </div>

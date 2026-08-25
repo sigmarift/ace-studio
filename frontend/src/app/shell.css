@@ -79,22 +79,35 @@
   display: grid; place-items: center; color: var(--acc-fg); font-size: 15px;
 }
 .sidebar-brand .sub { color: var(--acc); }
-.sidebar-nav { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: 2px; }
+.sidebar-nav { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: 1px; }
 .nav-group-label {
-  font-size: 10px; text-transform: uppercase; letter-spacing: .7px;
-  color: var(--mut); margin: 12px 8px 4px;
+  font-size: 9.5px; text-transform: uppercase; letter-spacing: 1px;
+  color: var(--mut-2); margin: 14px 10px 5px; font-weight: 600;
 }
+.sidebar-nav > div:first-child .nav-group-label { margin-top: 4px; }
 .nav-link {
-  display: flex; align-items: center; gap: 10px;
-  padding: 7px 10px; border-radius: 9px; color: var(--mut);
-  cursor: pointer; transition: background var(--tap), color var(--tap); font-size: 13px;
+  position: relative;
+  display: flex; align-items: center; gap: 11px;
+  padding: 8px 11px; border-radius: 8px; color: var(--mut);
+  cursor: pointer; font-size: 13px; font-weight: 500;
+  border: 1px solid transparent;
+  transition: background var(--tap), color var(--tap), border-color var(--tap);
 }
+.nav-link svg { flex: none; opacity: .8; transition: opacity var(--tap); }
 .nav-link:hover { background: var(--faint); color: var(--fg); }
-.nav-link.active { background: var(--surface); color: var(--fg); box-shadow: var(--shadow); }
-.nav-link.soon { opacity: .55; }
+.nav-link:hover svg { opacity: 1; }
+/* active: amber wash + hairline + a short accent bar on the left edge */
+.nav-link.active { background: var(--acc-weak); color: var(--acc); border-color: var(--acc-line); font-weight: 600; }
+.nav-link.active svg { opacity: 1; }
+.nav-link.active::before {
+  content: ""; position: absolute; left: -1px; top: 50%; transform: translateY(-50%);
+  width: 3px; height: 16px; border-radius: 0 3px 3px 0; background: var(--acc);
+}
+.sidebar.collapsed .nav-link.active::before { display: none; }
+.nav-link.soon { opacity: .5; }
 .nav-link .soon-dot {
   margin-left: auto; font-size: 9px; color: var(--acc);
-  border: 1px solid var(--acc-weak); border-radius: 10px; padding: 0 5px;
+  border: 1px solid var(--acc-line); border-radius: 10px; padding: 0 5px;
 }
 .sidebar-foot {
   border: 1px solid var(--line); border-radius: 10px;

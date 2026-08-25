@@ -64,6 +64,7 @@ export function Generation() {
   const [gJob, setGJob] = usePersistentState<string>("gen:job", "");
   const [busy, setBusy] = useState(false);
   const [rewriteBusy, setRewriteBusy] = useState(false);
+  const [saveBusy, setSaveBusy] = useState(false);
   const [expl, setExpl] = useState<Record<number, string>>({});
   const [explBusy, setExplBusy] = useState<number | null>(null);
   const [libPrompts, setLibPrompts] = useState<{ id: number; name: string; body: string; datasets?: string[] }[]>([]);
@@ -223,6 +224,24 @@ export function Generation() {
     setExpl((m) => ({ ...m, [i]: r.explanation || "(no explanation)" }));
   }
 
+  // Save the current instruction as a reusable Prompt Library entry, carrying its dataset knowledge
+  // (the selected fields' datasets) and single/multi field mode, so it can be reopened later.
+  async function saveToLibrary() {
+    if (!prompt.trim()) return toast("Nothing to save — compose or write an instruction first.", "warn");
+    setSaveBusy(true);
+    const dsIds = [...new Set(selFields.map((f) => (f as any).dataset_id).filter(Boolean))] as string[];
+    const start = await api.post<any>("/research/push", {
+      scope: "generate", category: mode === "multi" ? "multi-field" : "single-field",
+      region: R.ctx.region, body: prompt, dataset_names: dsIds, compose: false, source: "research",
+    });
+    if (start.error || !start.job_id) { setSaveBusy(false); return toastErr(start.error || "Could not save."); }
+    let s: any = {}; for (; ;) { s = await api.get(`/research/jobs/${start.job_id}`); if (s.status !== "running") break; await new Promise((r) => setTimeout(r, 1200)); }
+    setSaveBusy(false);
+    if (s.status !== "done") return toastErr(s.error || s.status);
+    const r = s.result || {};
+    toast(r.duplicate ? `Already in the Library as “${r.name}”.` : `Saved to Library as “${r.name}” (#${r.prompt_id}) with ${dsIds.length} dataset(s).`, "ok");
+  }
+
   async function runGen() {
     if (!selFields.length) return toast("Select datafields in the Data Explorer first.", "warn");
     if (missingDs.length) return toast(`Fetch the required dataset(s) first: ${missingDs.join(", ")}.`, "warn");
@@ -349,7 +368,9 @@ export function Generation() {
                 <button className="btn ghost sm" onClick={autoRewrite} disabled={rewriteBusy || busy}
                   title="Compose a rich, self-contained master prompt from whatever's here (or from scratch) — no ideation needed.">
                   {rewriteBusy ? <><span className="spin" /> Composing…</> : "✦ Compose Complex Prompt"}</button>
-                <span className="mut" style={{ fontSize: 11 }}>datasets & operators added automatically</span>
+                <button className="btn ghost sm" onClick={saveToLibrary} disabled={saveBusy || !prompt.trim()}
+                  title="Save this instruction to the Prompt Library with its dataset knowledge, reusable later.">
+                  {saveBusy ? <><span className="spin" /> Saving…</> : "＋ Save to Library"}</button>
               </div>
 
               <div style={{ display: "flex", gap: 8, alignItems: "end", marginTop: 10 }}>

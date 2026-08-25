@@ -75,11 +75,11 @@ export function StrategyLab() {
   return (
     <div className="dx-split" style={{ flex: 1, minHeight: 0 }}>
       {/* setup */}
-      <div className="panel" style={{ padding: 14, maxWidth: 320 }}>
+      <div className="panel" style={{ padding: 14 }}>
         <div className="dx-head"><b>Strategy Lab</b>
           <span className="mut">{selFields.length} field(s) · {nCats} cat · {R.ctx.region} D{R.ctx.delay}</span></div>
         <div className="mut" style={{ fontSize: 12, lineHeight: 1.5, marginBottom: 10 }}>
-          Semantic + AI analysis of your selected datafields — a hypothesis and the exact operators for each,
+          AI Analysis of your selected datafields — a hypothesis and the exact operators for each,
           composed into a prompt that uses <b>only</b> those fields and operators.
         </div>
 
