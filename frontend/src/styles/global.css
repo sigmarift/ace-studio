@@ -12,8 +12,9 @@ html, body, #root {
 }
 
 body {
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-  background: radial-gradient(1200px 600px at 20% -10%, #1a2130 0%, var(--bg) 55%);
+  font-family: var(--sans);
+  /* theme-aware corner glow (was a hardcoded dark tint that bled into light mode) */
+  background: radial-gradient(1200px 600px at 18% -12%, var(--bg-glow) 0%, var(--bg) 58%);
   color: var(--fg);
   font-size: 13.5px;
   line-height: 1.45;
@@ -27,10 +28,13 @@ body {
 a { color: var(--acc); text-decoration: none; }
 a:hover { color: var(--acc-2); }
 
-code, pre {
-  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+code, pre, .mono {
+  font-family: var(--mono);
   font-size: 12px;
+  font-variant-ligatures: none;
 }
+/* Numeric columns line up (turnover, sharpe, counts, ids). */
+table, .tabular { font-variant-numeric: tabular-nums; }
 
 button { font-family: inherit; }
 
@@ -38,12 +42,12 @@ button { font-family: inherit; }
 
 /* Thin, fully transparent-track scrollbars. The thumb is a faint translucent overlay that
    only firms up on hover, so scrolling never adds a solid gutter to a panel. */
-* { scrollbar-width: thin; scrollbar-color: rgba(255, 255, 255, .16) transparent; }
+* { scrollbar-width: thin; scrollbar-color: var(--line-2) transparent; }
 *::-webkit-scrollbar { width: 8px; height: 8px; background: transparent; }
 *::-webkit-scrollbar-track { background: transparent; }
 *::-webkit-scrollbar-corner { background: transparent; }
-*::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, .14); border-radius: 20px; }
-*::-webkit-scrollbar-thumb:hover { background: rgba(255, 255, 255, .30); }
+*::-webkit-scrollbar-thumb { background: var(--line-2); border-radius: 20px; }
+*::-webkit-scrollbar-thumb:hover { background: var(--mut); }
 
 /* ── shared primitives ─────────────────────────────────────────────────────────── */
 .panel {
