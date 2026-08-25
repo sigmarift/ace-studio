@@ -2,14 +2,14 @@
 REM ============================================================================
 REM  package_for_sharing.bat  —  build a clean, shareable ACE Studio v2 zip.
 REM
-REM  KEEPS   : the launcher + auto-update files (run.bat, _update.ps1,
-REM            update_url.txt, update_token.txt) and all source (backend\, frontend\, docs\).
+REM  KEEPS   : the launchers + auto-update files (run.bat, run.sh, _update.ps1,
+REM            update_url.txt, update_token.txt), the in-app support config
+REM            (support_url.txt, support_token.txt), and all source (backend\, frontend\, docs\).
 REM  DROPS   : anything personal or rebuildable —
 REM              data\            your database, licence, caches, saved prompts
 REM              session.pkl      your authenticated BRAIN session
 REM              ace.log          run logs (may contain expressions / alpha ids)
 REM              .env             any local secrets/overrides
-REM              support_token.txt
 REM              .claude          your local Claude Code config + memory (never shared)
 REM              secrets          any secrets folder that happens to sit in the tree
 REM              backend\.venv, frontend\node_modules, frontend\dist, __pycache__, .git
@@ -38,7 +38,7 @@ REM   /XD  exclude directories   /XF exclude files
 REM Excluding "%CD%\data" by full path drops only the top-level data\ folder.
 robocopy "." "%OUTDIR%" /E ^
   /XD ".git" ".claude" "secrets" ".venv" "node_modules" "__pycache__" ".ipynb_checkpoints" "dist" "%CD%\data" ^
-  /XF "session.pkl" "ace.log" "support_token.txt" ".env" "*.pyc" >nul
+  /XF "session.pkl" "ace.log" ".env" "*.pyc" >nul
 if errorlevel 8 (
   echo [error] robocopy failed while copying files. Nothing was zipped.
   pause
