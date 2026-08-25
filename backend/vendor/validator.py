@@ -362,9 +362,15 @@ def _parse_signature(name: str, definition: str) -> OpSig:
         p = raw.strip()
         if not p:
             continue
-        if "..." in p or p.endswith("*"):
+        # Varargs marker: BRAIN writes it as a run of 2+ dots ('..' or '...') or a trailing '*'.
+        # It appears either as its own token after a comma ('max(x, y, ..)') or glued to the last
+        # param without a comma ('min(x, y ..)'). Strip it; if a real param name remains, keep it.
+        m = re.search(r"(?:\.{2,}|\*)\s*$", p)
+        if m:
             varargs = True
-            continue
+            p = p[:m.start()].strip()
+            if not p:
+                continue
         head = re.split(r"[=:]", p, 1)[0]
         head = re.sub(r"[\[\]<>]", " ", head).strip()
         pname = head.split()[-1].lower() if head.split() else ""
