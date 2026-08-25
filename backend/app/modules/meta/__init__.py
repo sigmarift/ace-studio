@@ -23,13 +23,14 @@ NAV = [
     {"group": "Research", "items": [
         {"id": "data", "path": "/data", "label": "Data Explorer", "icon": "database", "ready": True},
         {"id": "knowledge", "path": "/knowledge", "label": "Knowledge Graph", "icon": "share", "ready": True},
-        {"id": "research", "path": "/research", "label": "Research Lab", "icon": "flask", "ready": True},
         {"id": "strategies", "path": "/strategies", "label": "Strategy Atlas", "icon": "compass", "ready": True},
         {"id": "prompts", "path": "/prompts", "label": "Prompt Library", "icon": "bookmark", "ready": True},
     ]},
     {"group": "Build", "items": [
         {"id": "templates", "path": "/templates", "label": "Template Studio", "icon": "layout", "ready": True},
-        {"id": "generate", "path": "/generate", "label": "Generation", "icon": "sparkles", "ready": True},
+        # Research Lab merged into this unified workspace: hypotheses/papers -> composed instruction
+        # -> validated alphas, all in one screen.
+        {"id": "generate", "path": "/generate", "label": "Alpha Lab", "icon": "flask", "ready": True},
     ]},
     {"group": "Run", "items": [
         {"id": "simulate", "path": "/simulate", "label": "Simulation", "icon": "play", "ready": True},

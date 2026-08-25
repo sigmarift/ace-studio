@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { api } from "../../lib/api";
 import { useResearch } from "../../lib/store";
@@ -6,62 +6,174 @@ import { usePersistentState } from "../../lib/persist";
 import { NumberInput } from "../../lib/NumberInput";
 import { useToast } from "../../lib/toast";
 
-// Generation v2: deep single-field extraction or ≤2-category multi-field, both LLM-driven,
-// validated/repaired server-side, and steered by the personal diversity engine. Setup and
-// results persist across navigation and reloads; a running job reconnects.
+// Alpha Lab — the unified research→generation workspace (Research Lab merged in). One screen:
+// ① IDEATE turns a goal / research paper into structured, validated hypotheses; a click folds
+// them into ② GENERATE's instruction, which produces validated, deduped alpha expressions. No
+// hopping between screens. All setup + results persist across navigation and reloads; running
+// jobs reconnect.
+
+interface Hyp {
+  idea: string; mechanism: string; sign: string; horizon: string; expression: string;
+  confidence?: number; expression_valid?: boolean; expression_issues?: string[];
+}
+
+const RESEARCH_MODES: { id: string; label: string; hint: string }[] = [
+  { id: "single", label: "Single Field", hint: "One datafield per idea" },
+  { id: "multi_single_dataset", label: "Multi · One Dataset", hint: "Combine fields from the same dataset" },
+  { id: "multi_two_categories", label: "Multi · Two Categories", hint: "Combine fields from at most two categories" },
+];
+
 export function Generation() {
   const R = useResearch();
   const nav = useNavigate();
   const { toast, toastErr } = useToast();
-  const [mode, setMode] = usePersistentState<"single" | "multi">("gen:mode", "single");
-  const [econ, setEcon] = usePersistentState("gen:econ", true);   // economic-sense filter
-  const [expl, setExpl] = useState<Record<number, string>>({});   // per-expression explanation
-  const [explBusy, setExplBusy] = useState<number | null>(null);
-  const [prompt, setPrompt] = usePersistentState("gen:prompt", "");
+
+  // which half of the setup panel is showing, and which output tab is active
+  const [stage, setStage] = usePersistentState<"ideate" | "generate">("lab:stage", "generate");
+  const [otab, setOtab] = usePersistentState<"hyps" | "expr">("lab:otab", "expr");
+
+  // shared knobs (mean the same thing to both halves)
+  const [econ, setEcon] = usePersistentState("gen:econ", true);
   const [maxOps, setMaxOps] = usePersistentState("gen:maxops", 4);
+
+  // ── ideate (research) state ────────────────────────────────────────────────
+  const [providers, setProviders] = useState<{ available: string[]; used: string[] }>({ available: [], used: [] });
+  const [goal, setGoal] = usePersistentState("research:goal", "");
+  const [goalBusy, setGoalBusy] = useState(false);
+  const [rMode, setRMode] = usePersistentState("research:mode", "single");
+  const [hypN, setHypN] = usePersistentState("research:n", 6);
+  const [paperText, setPaperText] = usePersistentState("research:paperText", "");
+  const [paperName, setPaperName] = usePersistentState("research:paperName", "");
+  const [pages, setPages] = usePersistentState("research:pages", "");
+  const [community, setCommunity] = usePersistentState("research:community", false);
+  const [hyps, setHyps] = usePersistentState<Hyp[]>("research:hyps", []);
+  const [rJob, setRJob] = usePersistentState<string>("research:job", "");
+  const [rBusy, setRBusy] = useState(false);
+  const [sortConf, setSortConf] = usePersistentState("research:sortconf", false);
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  // ── generate state ─────────────────────────────────────────────────────────
+  const [mode, setMode] = usePersistentState<"single" | "multi">("gen:mode", "single");
+  const [prompt, setPrompt] = usePersistentState("gen:prompt", "");
   const [n, setN] = usePersistentState("gen:n", 12);
   const [valid, setValid] = usePersistentState<string[]>("gen:valid", []);
   const [rejected, setRejected] = usePersistentState<{ expr: string; issues: string[] }[]>("gen:rejected", []);
   const [meta, setMeta] = usePersistentState<{ provider?: string; used?: string[]; fields?: string[] }>("gen:meta", {});
-  const [seen, setSeen] = usePersistentState<string[]>("gen:seen", []);   // dedup across runs
-  const [jobId, setJobId] = usePersistentState<string>("gen:job", "");
+  const [seen, setSeen] = usePersistentState<string[]>("gen:seen", []);
+  const [gJob, setGJob] = usePersistentState<string>("gen:job", "");
   const [busy, setBusy] = useState(false);
   const [rewriteBusy, setRewriteBusy] = useState(false);
+  const [expl, setExpl] = useState<Record<number, string>>({});
+  const [explBusy, setExplBusy] = useState<number | null>(null);
   const [libPrompts, setLibPrompts] = useState<{ id: number; name: string; body: string; datasets?: string[] }[]>([]);
   const [reqDatasets, setReqDatasets] = usePersistentState<string[]>("gen:reqds", []);
 
-  useEffect(() => { api.get<any>("/generate/prompts?scope=generate").then((d) => setLibPrompts(d.prompts || [])); }, []);
-  // Reconnect a running generation job on return / reload.
-  useEffect(() => { if (jobId) { setBusy(true); poll(jobId); } /* eslint-disable-next-line */ }, []);
+  useEffect(() => {
+    api.get<any>("/generate/prompts?scope=generate").then((d) => setLibPrompts(d.prompts || []));
+    api.get<any>("/research/providers").then(setProviders).catch(() => {});
+  }, []);
+  // Reconnect running jobs on return / reload.
+  useEffect(() => { if (gJob) { setBusy(true); pollGen(gJob); } if (rJob) { setRBusy(true); pollResearch(rJob); } /* eslint-disable-next-line */ }, []);
 
-  async function poll(id: string) {
-    let s: any = {};
-    for (; ;) { s = await api.get(`/generate/jobs/${id}`); if (s.error && s.status === undefined) break; if (s.status !== "running") break; await new Promise((r) => setTimeout(r, 1400)); }
-    setBusy(false); setJobId("");
-    if (s.status !== "done") { if (s.error) toastErr(s.error); return; }
-    const r = s.result || {};
-    // Dedup against everything generated before — only keep genuinely new expressions.
-    const all: string[] = r.valid || [];
-    const fresh = all.filter((e) => !seen.includes(e));
-    const dups = all.length - fresh.length;
-    setValid(fresh); setRejected(r.rejected || []);
-    setSeen([...new Set([...seen, ...all])].slice(-2000));
-    setMeta({ provider: r.provider, used: r.operators_used, fields: r.fields_used });
-    toast(`${fresh.length} new via ${r.provider}${dups ? ` · ${dups} duplicate(s) skipped` : ""} · ${r.operators_used?.length || 0} operators.`);
-  }
-
+  // ── shared derived context ─────────────────────────────────────────────────
   const selFields = R.fields.filter((f) => R.selFields.includes(f.id));
   const dsById = Object.fromEntries(R.datasets.map((d) => [d.id, d]));
   const fieldCategory: Record<string, string> = {};
   selFields.forEach((f) => { const c = f.dataset_id && dsById[f.dataset_id]?.category_id; if (c) fieldCategory[f.id] = c; });
   const dsNames = R.datasets.filter((d) => R.selDatasets.includes(d.id)).map((d) => d.name || d.id);
   const nCats = new Set(Object.values(fieldCategory)).size;
-
-  // Which datasets (by id) a saved strategy prompt needs but that aren't fetched yet.
+  const category = [...new Set(Object.values(fieldCategory))].join(", ");
   const fetchedIds = R.datasets.map((d) => d.id.toLowerCase());
   const missingDs = reqDatasets.filter((d) => !fetchedIds.includes(d.toLowerCase()));
-
   const fieldPayload = () => selFields.map((f) => ({ id: f.id, type: f.type, description: f.description, dataset_id: f.dataset_id }));
+
+  // ── ideate (research) actions ──────────────────────────────────────────────
+  async function uploadPaper(file: File) {
+    if (community && !pages.trim())
+      return toast("For a WorldQuant community paper, enter the page range that describes the datasets/fields.", "warn");
+    const fd = new FormData(); fd.append("file", file); fd.append("pages", pages);
+    toast("Reading PDF…");
+    const d = await api.upload<{ text: string; chars: number; name: string }>("/research/paper", fd);
+    if (d.error) return toastErr(d.error);
+    setPaperText(d.text); setPaperName(d.name);
+    toast(`Loaded ${d.chars.toLocaleString()} chars from ${d.name}.`);
+  }
+  function removePaper() { setPaperText(""); setPaperName(""); setPages(""); toast("Removed the uploaded paper."); }
+
+  async function autoGoal() {
+    if (!providers.available.length) return toast("No AI provider set up. Add a key in Settings.", "warn");
+    if (!selFields.length && !paperText.trim()) return toast("Select some datafields (or upload a paper) first.", "warn");
+    setGoalBusy(true);
+    const d = await api.post<any>("/research/goal", {
+      region: R.ctx.region, delay: R.ctx.delay, instrument: R.ctx.instrument,
+      dataset_names: dsNames, fields: selFields.map((f) => ({ id: f.id, type: f.type, description: f.description })),
+      categories: fieldCategory, paper_text: paperText,
+    });
+    setGoalBusy(false);
+    if (d.error) return toastErr(d.error);
+    if (d.goal) { setGoal(d.goal); toast("Goal drafted — edit as you like.", "ok"); }
+    else toast("Couldn't generate a goal.", "warn");
+  }
+
+  async function pollResearch(id: string) {
+    let s: any = {};
+    for (; ;) { s = await api.get(`/research/jobs/${id}`); if (s.error && s.status === undefined) break; if (s.status !== "running") break; await new Promise((r) => setTimeout(r, 1400)); }
+    setRBusy(false); setRJob("");
+    if (s.status !== "done") { if (s.error) toastErr(s.error); return; }
+    const r = s.result || {};
+    setHyps(r.hypotheses || []);
+    setOtab("hyps");
+    const nValid = (r.expressions || []).length;
+    toast(`${(r.hypotheses || []).length} hypotheses (${nValid} with valid expressions) via ${r.provider}.`);
+  }
+
+  async function runResearch() {
+    if (!providers.available.length) return toast("No AI provider set up. Add a key in Settings.", "warn");
+    if (!selFields.length) return toast("Select datafields in the Data Explorer first.", "warn");
+    if (community && paperText && !pages.trim()) return toast("A community paper needs its page range specified.", "warn");
+    setRBusy(true); setHyps([]);
+    const start = await api.post<{ job_id: string; error?: string }>("/research/run", {
+      category, region: R.ctx.region, delay: R.ctx.delay, instrument: R.ctx.instrument,
+      dataset_names: dsNames, fields: selFields.map((f) => ({ id: f.id, type: f.type, description: f.description })),
+      categories: fieldCategory, goal, paper_text: paperText, paper_name: paperName, paper_is_community: community,
+      mode: rMode, max_operators: maxOps, n: hypN, economic_review: econ,
+    });
+    if (start.error || !start.job_id) { setRBusy(false); return toastErr(start.error || "Could not start."); }
+    setRJob(start.job_id); pollResearch(start.job_id);
+  }
+
+  // Compose the usable hypotheses into GENERATE's instruction, in place — no navigation.
+  function foldIntoInstruction() {
+    const usable = hyps.filter((h) => h.expression && h.expression_valid !== false);
+    if (!usable.length) return toast("No hypothesis has a valid expression to fold yet.", "warn");
+    const body =
+      "Build alphas that TEST each of the researched hypotheses below. Focus on the HYPOTHESIS " +
+      "(the economic mechanism) — the example expression only ILLUSTRATES the idea and is NOT a field " +
+      "restriction. Use whichever of the selected datafields best express each hypothesis, drawing on " +
+      "ALL of them across the batch where they fit.\n\n" +
+      usable.map((h, i) => `${i + 1}. ${h.idea} — ${h.mechanism} (sign ${h.sign}, ~${h.horizon}d). Illustrative form: ${h.expression}`).join("\n");
+    setPrompt((cur) => (cur.trim() ? cur.replace(/\s+$/, "") + "\n\n" : "") + body);
+    setReqDatasets([]);   // research is grounded in the selected fields already
+    setStage("generate");
+    toast(`Folded ${usable.length} hypotheses into the instruction — tune and Generate.`, "ok");
+  }
+
+  // ── generate actions ───────────────────────────────────────────────────────
+  async function pollGen(id: string) {
+    let s: any = {};
+    for (; ;) { s = await api.get(`/generate/jobs/${id}`); if (s.error && s.status === undefined) break; if (s.status !== "running") break; await new Promise((r) => setTimeout(r, 1400)); }
+    setBusy(false); setGJob("");
+    if (s.status !== "done") { if (s.error) toastErr(s.error); return; }
+    const r = s.result || {};
+    const all: string[] = r.valid || [];
+    const fresh = all.filter((e) => !seen.includes(e));
+    const dups = all.length - fresh.length;
+    setValid(fresh); setRejected(r.rejected || []);
+    setSeen([...new Set([...seen, ...all])].slice(-2000));
+    setMeta({ provider: r.provider, used: r.operators_used, fields: r.fields_used });
+    setOtab("expr");
+    toast(`${fresh.length} new via ${r.provider}${dups ? ` · ${dups} duplicate(s) skipped` : ""} · ${r.operators_used?.length || 0} operators.`);
+  }
 
   async function autoRewrite() {
     if (!selFields.length) return toast("Select datafields in the Data Explorer first.", "warn");
@@ -74,11 +186,11 @@ export function Generation() {
     let s: any = {}; for (; ;) { s = await api.get(`/generate/jobs/${start.job_id}`); if (s.status !== "running") break; await new Promise((r) => setTimeout(r, 1400)); }
     setRewriteBusy(false);
     if (s.status !== "done") return toastErr(s.error || s.status);
-    if (s.result?.prompt) { setPrompt(s.result.prompt); toast("Rewrote into a rich instruction — the datasets & operators are added automatically at generation.", "ok"); }
+    if (s.result?.prompt) { setPrompt(s.result.prompt); toast("Rewrote into a rich instruction — datasets & operators are added at generation.", "ok"); }
   }
 
   async function explainOne(i: number, e: string) {
-    if (expl[i]) { setExpl((m) => { const c = { ...m }; delete c[i]; return c; }); return; }  // toggle off
+    if (expl[i]) { setExpl((m) => { const c = { ...m }; delete c[i]; return c; }); return; }
     setExplBusy(i);
     const r = await api.post<any>("/generate/explain", {
       expression: e, fields: fieldPayload(), region: R.ctx.region, delay: R.ctx.delay, instrument: R.ctx.instrument });
@@ -87,7 +199,7 @@ export function Generation() {
     setExpl((m) => ({ ...m, [i]: r.explanation || "(no explanation)" }));
   }
 
-  async function run() {
+  async function runGen() {
     if (!selFields.length) return toast("Select datafields in the Data Explorer first.", "warn");
     if (missingDs.length) return toast(`Fetch the required dataset(s) first: ${missingDs.join(", ")}.`, "warn");
     setBusy(true); setValid([]); setRejected([]);
@@ -97,93 +209,192 @@ export function Generation() {
       categories: fieldCategory, max_operators: maxOps, n, economic_review: econ,
     });
     if (start.error || !start.job_id) { setBusy(false); return toastErr(start.error || "Could not start."); }
-    setJobId(start.job_id); poll(start.job_id);
+    setGJob(start.job_id); pollGen(start.job_id);
   }
+
+  const ctxLine = `${selFields.length} field(s) · ${nCats} categor${nCats === 1 ? "y" : "ies"} · ${R.ctx.region} D${R.ctx.delay}`;
 
   return (
     <div className="dx-split" style={{ flex: 1, minHeight: 0 }}>
-      {/* setup */}
+      {/* ── setup ── */}
       <div className="panel" style={{ padding: 14 }}>
-        <div className="dx-head"><b>Generation</b>
-          <span className="mut">{selFields.length} field(s) · {nCats} categor{nCats === 1 ? "y" : "ies"} · {R.ctx.region} D{R.ctx.delay}</span></div>
-
-        <div className="dx-filters" style={{ marginBottom: 8 }}>
-          <span className={"pill" + (mode === "single" ? " on" : "")} onClick={() => setMode("single")}>Single Field (Deep Extraction)</span>
-          <span className={"pill" + (mode === "multi" ? " on" : "")} onClick={() => setMode("multi")}>Multi Field (≤2 Categories)</span>
-          <span className={"pill" + (econ ? " on" : "")} onClick={() => setEcon((v) => !v)}
-            title="Before showing results, an LLM reviews each expression against what its datafields actually measure and drops ones with no economic sense — so you don't waste simulations. Reasons are shown under Rejected.">Economic-sense filter{econ ? " ✓" : ""}</span>
-        </div>
-        {mode === "multi" && nCats > 2 &&
-          <div className="mut" style={{ fontSize: 12, color: "var(--warn)", marginBottom: 8 }}>
-            {nCats} categories selected — expressions will be restricted to at most 2 per expression.</div>}
-
-        <label className="fld"><span>Instruction (Optional — Research Lab Pushes Land Here)</span>
-          <textarea value={prompt} onChange={(e) => setPrompt(e.target.value)} style={{ minHeight: 90 }}
-            placeholder="Describe the economic ideas to explore, or leave blank for grounded auto-generation." /></label>
-
-        {libPrompts.length > 0 &&
-          <div className="dx-filters wrap" style={{ marginTop: 8 }}>
-            <span className="mut" style={{ fontSize: 11 }}>From Library:</span>
-            {libPrompts.slice(0, 8).map((p) => <span key={p.id} className="pill" title={p.name}
-              onClick={() => { setPrompt(p.body); setReqDatasets(p.datasets || []); toast(`Loaded “${p.name}” (#${p.id}).`); }}>
-              {p.name.length > 22 ? p.name.slice(0, 22) + "…" : p.name} <span className="mut">#{p.id}</span></span>)}
-          </div>}
-        {missingDs.length ? <div className="mut" style={{ fontSize: 12, color: "var(--warn)", marginTop: 8 }}>
-          ⚠ This strategy needs data you haven't fetched: <b>{missingDs.join(", ")}</b>. Fetch it in the Data Explorer and select its fields before generating.
-        </div> : null}
-
-        <div className="dx-filters" style={{ marginTop: 8 }}>
-          <button className="btn ghost sm" onClick={autoRewrite} disabled={rewriteBusy || busy}>
-            {rewriteBusy ? <><span className="spin" /> Rewriting…</> : "✦ Auto-Rewrite Instruction"}</button>
-          <span className="mut" style={{ fontSize: 11 }}>datasets & operators are added automatically</span>
+        <div className="dx-head">
+          <b>Alpha Lab</b>
+          <span className="mut">{ctxLine}</span>
+          {(rBusy || busy) ? <span className="badge ok" style={{ marginLeft: "auto" }}>{rBusy ? "researching" : "generating"}</span> : null}
         </div>
 
-        <div style={{ display: "flex", gap: 8, alignItems: "end", marginTop: 10 }}>
-          <label className="fld" style={{ width: 84 }}><span>Max Ops</span>
-            <NumberInput min={1} max={12} fallback={4} value={maxOps} onChange={setMaxOps} /></label>
-          <label className="fld" style={{ width: 84 }}><span>Count</span>
-            <NumberInput min={1} fallback={12} value={n} onChange={setN} /></label>
-          <button className="btn" onClick={run} disabled={busy} style={{ flex: 1 }}>
-            {busy ? <><span className="spin" /> generating…</> : "✦ Generate"}</button>
+        {/* stage switch */}
+        <div className="seg" style={{ margin: "2px 0 12px" }}>
+          <button className={"seg-btn" + (stage === "ideate" ? " on" : "")} onClick={() => setStage("ideate")}>① Ideate</button>
+          <button className={"seg-btn" + (stage === "generate" ? " on" : "")} onClick={() => setStage("generate")}>② Generate</button>
         </div>
-        {meta.used?.length ? <div className="mut" style={{ fontSize: 11, marginTop: 8 }}>operators this batch: {meta.used.join(", ")}</div> : null}
+
+        <div className="panel-scroll" style={{ paddingRight: 2 }}>
+          {stage === "ideate" ? (
+            <>
+              <div className="mut" style={{ fontSize: 11, marginBottom: 8 }}>
+                {providers.available.length ? `AI via ${providers.used.join(", ") || providers.available.join(", ")}` : "No AI key — add one in Settings"}
+                {category ? ` · ${category}` : ""}
+              </div>
+
+              <label className="fld"><span>Field combination</span>
+                <select value={rMode} onChange={(e) => setRMode(e.target.value)}>
+                  {RESEARCH_MODES.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
+                </select></label>
+              <div className="mut" style={{ fontSize: 11, marginTop: 3 }}>{RESEARCH_MODES.find((m) => m.id === rMode)?.hint}</div>
+
+              <label className="fld" style={{ marginTop: 10 }}>
+                <span style={{ display: "flex", alignItems: "center" }}>Goal (optional — more detail → richer hypotheses)
+                  <button className="btn ghost sm" style={{ marginLeft: "auto" }} onClick={autoGoal} disabled={goalBusy}
+                    title="Let AI draft a goal from your selected data (or the uploaded paper)">
+                    {goalBusy ? <span className="spin" /> : "✦ Auto"}</button></span>
+                <textarea value={goal} onChange={(e) => setGoal(e.target.value)} style={{ minHeight: 46 }}
+                  placeholder="e.g. short-horizon reaction to negative news in liquid names" /></label>
+
+              <div className="dx-head" style={{ marginTop: 12 }}><b>Research paper</b>
+                <span className="mut">optional — extract a mechanism to adapt</span></div>
+              <div className="dx-filters" style={{ marginBottom: 6 }}>
+                <span className={"pill" + (community ? " on" : "")} onClick={() => setCommunity((v) => !v)}
+                  title="A WorldQuant community paper must be mapped to specific suggested datasets/fields and a page range.">
+                  WorldQuant Community Paper</span>
+              </div>
+              <div style={{ display: "flex", gap: 8, alignItems: "end" }}>
+                <label className="fld" style={{ width: 130 }}><span>Pages{community ? " (required)" : " (e.g. 1-3,5)"}</span>
+                  <input value={pages} onChange={(e) => setPages(e.target.value)} placeholder={community ? "required" : "whole doc"} /></label>
+                <button className="btn ghost sm" onClick={() => fileRef.current?.click()}>Upload PDF</button>
+                <input ref={fileRef} type="file" accept="application/pdf" style={{ display: "none" }}
+                  onChange={(e) => { const f = e.target.files?.[0]; if (f) uploadPaper(f); }} />
+                {paperName ? <span className="badge ok">{paperName}</span> : null}
+                {(paperName || paperText) ? <button className="btn ghost sm" onClick={removePaper} title="Remove the uploaded paper">✕</button> : null}
+              </div>
+              <textarea value={paperText} onChange={(e) => setPaperText(e.target.value)} style={{ minHeight: 46, marginTop: 8 }}
+                placeholder="…or paste the relevant excerpt here" />
+
+              <div style={{ display: "flex", gap: 8, alignItems: "end", marginTop: 12 }}>
+                <label className="fld" style={{ width: 90 }}><span>Hypotheses</span>
+                  <NumberInput min={1} fallback={6} value={hypN} onChange={setHypN} /></label>
+                <label className="fld" style={{ width: 84 }}><span>Max Ops</span>
+                  <NumberInput min={1} max={12} fallback={6} value={maxOps} onChange={setMaxOps} /></label>
+                <span className={"pill" + (econ ? " on" : "")} onClick={() => setEcon((v) => !v)}
+                  title="An LLM drops hypotheses/expressions with no economic sense.">econ{econ ? " ✓" : ""}</span>
+                <button className="btn" onClick={runResearch} disabled={rBusy} style={{ flex: 1 }}>
+                  {rBusy ? <><span className="spin" /> Researching…</> : "✦ Run Research"}</button>
+              </div>
+              {hyps.length ? <div className="mut" style={{ fontSize: 11, marginTop: 8 }}>
+                {hyps.length} hypotheses ready — see the <b>Hypotheses</b> tab, then Fold into the instruction.</div> : null}
+            </>
+          ) : (
+            <>
+              <div className="dx-filters" style={{ marginBottom: 8 }}>
+                <span className={"pill" + (mode === "single" ? " on" : "")} onClick={() => setMode("single")}>Single Field (Deep)</span>
+                <span className={"pill" + (mode === "multi" ? " on" : "")} onClick={() => setMode("multi")}>Multi Field (≤2 Categories)</span>
+                <span className={"pill" + (econ ? " on" : "")} onClick={() => setEcon((v) => !v)}
+                  title="Before showing results, an LLM drops expressions with no economic sense so you don't waste simulations.">econ{econ ? " ✓" : ""}</span>
+              </div>
+              {mode === "multi" && nCats > 2 &&
+                <div className="mut" style={{ fontSize: 12, color: "var(--warn)", marginBottom: 8 }}>
+                  {nCats} categories selected — expressions restricted to at most 2 per expression.</div>}
+
+              <label className="fld"><span>Instruction (optional — fold hypotheses in, or write your own)</span>
+                <textarea value={prompt} onChange={(e) => setPrompt(e.target.value)} style={{ minHeight: 96 }}
+                  placeholder="Describe the economic ideas to explore, or leave blank for grounded auto-generation." /></label>
+
+              {libPrompts.length > 0 &&
+                <div className="dx-filters wrap" style={{ marginTop: 8 }}>
+                  <span className="mut" style={{ fontSize: 11 }}>From Library:</span>
+                  {libPrompts.slice(0, 8).map((p) => <span key={p.id} className="pill" title={p.name}
+                    onClick={() => { setPrompt(p.body); setReqDatasets(p.datasets || []); toast(`Loaded “${p.name}” (#${p.id}).`); }}>
+                    {p.name.length > 20 ? p.name.slice(0, 20) + "…" : p.name} <span className="mut">#{p.id}</span></span>)}
+                </div>}
+              {missingDs.length ? <div className="mut" style={{ fontSize: 12, color: "var(--warn)", marginTop: 8 }}>
+                ⚠ This strategy needs data you haven't fetched: <b>{missingDs.join(", ")}</b>. Fetch it in the Data Explorer and select its fields first.
+              </div> : null}
+
+              <div className="dx-filters" style={{ marginTop: 8 }}>
+                <button className="btn ghost sm" onClick={autoRewrite} disabled={rewriteBusy || busy}>
+                  {rewriteBusy ? <><span className="spin" /> Rewriting…</> : "✦ Auto-Rewrite Instruction"}</button>
+                <span className="mut" style={{ fontSize: 11 }}>datasets & operators added automatically</span>
+              </div>
+
+              <div style={{ display: "flex", gap: 8, alignItems: "end", marginTop: 10 }}>
+                <label className="fld" style={{ width: 84 }}><span>Max Ops</span>
+                  <NumberInput min={1} max={12} fallback={4} value={maxOps} onChange={setMaxOps} /></label>
+                <label className="fld" style={{ width: 84 }}><span>Count</span>
+                  <NumberInput min={1} fallback={12} value={n} onChange={setN} /></label>
+                <button className="btn" onClick={runGen} disabled={busy} style={{ flex: 1 }}>
+                  {busy ? <><span className="spin" /> generating…</> : "✦ Generate"}</button>
+              </div>
+              {meta.used?.length ? <div className="mut" style={{ fontSize: 11, marginTop: 8 }}>operators this batch: {meta.used.join(", ")}</div> : null}
+            </>
+          )}
+        </div>
       </div>
 
-      {/* results */}
+      {/* ── output ── */}
       <div className="panel" style={{ padding: 14 }}>
-        <div className="dx-head"><b>Expressions</b>
-          {valid.length ? <span className="mut">{valid.length} valid · {rejected.length} rejected</span> : null}
-          {valid.length ? <button className="btn sm" style={{ marginLeft: "auto" }}
-            onClick={() => { R.setPending(valid); nav("/simulate"); }}>Send {valid.length} To Simulate →</button> : null}
-          {valid.length ? <button className="btn ghost sm"
-            onClick={() => { navigator.clipboard?.writeText(valid.join("\n")); toast("Copied."); }}>Copy</button> : null}
-        </div>
-        {(meta.used?.length || meta.fields?.length) ? (
-          <div className="dx-filters wrap" style={{ marginBottom: 6, fontSize: 11 }}>
-            <span className="badge" style={{ background: "var(--acc-weak)", color: "var(--acc)" }}>{meta.used?.length || 0} operators</span>
-            <span className="badge" style={{ background: "var(--acc-weak)", color: "var(--acc)" }}>{meta.fields?.length || 0} fields</span>
-            <span className="badge" style={{ background: "var(--faint)", color: "var(--mut)" }}>{seen.length} seen total</span>
-            <span className="mut" title={meta.used?.join(", ")}>{(meta.used || []).slice(0, 10).join(", ")}{(meta.used?.length || 0) > 10 ? "…" : ""}</span>
+        <div className="dx-head">
+          <div className="seg">
+            <button className={"seg-btn" + (otab === "hyps" ? " on" : "")} onClick={() => setOtab("hyps")}>Hypotheses{hyps.length ? ` ${hyps.length}` : ""}</button>
+            <button className={"seg-btn" + (otab === "expr" ? " on" : "")} onClick={() => setOtab("expr")}>Expressions{valid.length ? ` ${valid.length}` : ""}</button>
           </div>
-        ) : null}
+          {otab === "hyps" && hyps.length ? <>
+            <span className={"pill sm" + (sortConf ? " on" : "")} style={{ marginLeft: "auto" }} onClick={() => setSortConf((v) => !v)} title="Sort by AI confidence">★ sort</span>
+            <button className="btn sm" onClick={foldIntoInstruction} title="Compose the valid hypotheses into the Generate instruction">Fold → Instruction</button>
+          </> : null}
+          {otab === "expr" && valid.length ? <>
+            <span className="mut" style={{ marginLeft: "auto" }}>{valid.length} valid · {rejected.length} rejected</span>
+            <button className="btn ghost sm" onClick={() => { navigator.clipboard?.writeText(valid.join("\n")); toast("Copied."); }}>Copy</button>
+            <button className="btn sm" onClick={() => { R.setPending(valid); nav("/simulate"); }}>Send {valid.length} →</button>
+          </> : null}
+        </div>
+
         <div className="panel-scroll">
-          {!valid.length && !rejected.length ? <div className="empty">Pick fields, choose a mode, and Generate. Single-field extracts signal from one field every way; multi-field combines up to two categories.</div> :
-            <>
-              {valid.map((e, i) => <div key={i} style={{ borderBottom: "1px solid var(--line)", padding: "6px 8px" }}>
-                <div style={{ display: "flex", alignItems: "flex-start", gap: 8 }}>
-                  <code style={{ flex: 1, wordBreak: "break-all" }}>{e}</code>
-                  <button className="btn ghost sm" style={{ flex: "0 0 auto" }} onClick={() => explainOne(i, e)} disabled={explBusy === i}
-                    title="Explain the economic idea of this alpha">{explBusy === i ? <span className="spin" /> : (expl[i] ? "Hide" : "Explain")}</button>
-                </div>
-                {expl[i] ? <div className="mut" style={{ fontSize: 12, lineHeight: 1.5, marginTop: 4 }}>{expl[i]}</div> : null}
-              </div>)}
-              {rejected.length > 0 && <>
-                <div className="dx-head" style={{ marginTop: 10 }}><span className="mut">Rejected ({rejected.length})</span></div>
-                {rejected.slice(0, 8).map((r, i) => (
-                  <div key={i} style={{ padding: "4px 8px", fontSize: 12 }}>
-                    <code className="mut">{r.expr.slice(0, 60)}</code> <span style={{ color: "var(--bad)" }}>{r.issues.join(", ")}</span></div>))}
-              </>}
-            </>}
+          {otab === "hyps" ? (
+            !hyps.length ? <div className="empty">Set up ① Ideate and Run Research. Hypotheses are grounded in your selected fields and region, validated for field type & vector wrapping, then folded into the Generate instruction.</div> :
+              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                {(sortConf ? [...hyps].sort((a, b) => (b.confidence || 0) - (a.confidence || 0)) : hyps).map((h, i) => (
+                  <div key={i} className="panel" style={{ padding: "10px 12px", boxShadow: "none" }}>
+                    <div style={{ fontWeight: 600 }}>{i + 1}. {h.idea}</div>
+                    <div className="mut" style={{ fontSize: 12, marginTop: 3 }}>{h.mechanism}</div>
+                    <div className="dx-filters" style={{ marginTop: 6, marginBottom: 4 }}>
+                      {h.confidence ? <span className="badge" style={{ background: "var(--ok-weak)", color: "var(--ok)" }}>{"★".repeat(h.confidence)} {h.confidence}/5</span> : null}
+                      {h.sign ? <span className="badge" style={{ background: "var(--acc-weak)", color: "var(--acc)" }}>sign {h.sign}</span> : null}
+                      {h.horizon ? <span className="badge" style={{ background: "var(--faint)", color: "var(--mut)" }}>~{h.horizon}d</span> : null}
+                      {h.expression ? (h.expression_valid === false
+                        ? <span className="badge bad" title={(h.expression_issues || []).join(", ")}>invalid expr</span>
+                        : <span className="badge ok">valid</span>) : null}
+                    </div>
+                    {h.expression ? <code style={{ display: "block", background: "var(--surface-2)", padding: "6px 8px", borderRadius: 6 }}>{h.expression}</code> : null}
+                  </div>
+                ))}
+              </div>
+          ) : (
+            !valid.length && !rejected.length ? <div className="empty">Fold hypotheses into the instruction (or write your own) in ② Generate, then Generate. Single-field extracts signal from one field every way; multi-field combines up to two categories.</div> :
+              <>
+                {(meta.used?.length || meta.fields?.length) ? (
+                  <div className="dx-filters wrap" style={{ marginBottom: 6, fontSize: 11 }}>
+                    <span className="badge" style={{ background: "var(--acc-weak)", color: "var(--acc)" }}>{meta.used?.length || 0} operators</span>
+                    <span className="badge" style={{ background: "var(--acc-weak)", color: "var(--acc)" }}>{meta.fields?.length || 0} fields</span>
+                    <span className="badge" style={{ background: "var(--faint)", color: "var(--mut)" }}>{seen.length} seen total</span>
+                  </div>
+                ) : null}
+                {valid.map((e, i) => <div key={i} style={{ borderBottom: "1px solid var(--line)", padding: "6px 8px" }}>
+                  <div style={{ display: "flex", alignItems: "flex-start", gap: 8 }}>
+                    <code style={{ flex: 1, wordBreak: "break-all" }}>{e}</code>
+                    <button className="btn ghost sm" style={{ flex: "0 0 auto" }} onClick={() => explainOne(i, e)} disabled={explBusy === i}
+                      title="Explain the economic idea of this alpha">{explBusy === i ? <span className="spin" /> : (expl[i] ? "Hide" : "Explain")}</button>
+                  </div>
+                  {expl[i] ? <div className="mut" style={{ fontSize: 12, lineHeight: 1.5, marginTop: 4 }}>{expl[i]}</div> : null}
+                </div>)}
+                {rejected.length > 0 && <>
+                  <div className="dx-head" style={{ marginTop: 10 }}><span className="mut">Rejected ({rejected.length})</span></div>
+                  {rejected.slice(0, 8).map((r, i) => (
+                    <div key={i} style={{ padding: "4px 8px", fontSize: 12 }}>
+                      <code className="mut">{r.expr.slice(0, 60)}</code> <span style={{ color: "var(--bad)" }}>{r.issues.join(", ")}</span></div>))}
+                </>}
+              </>
+          )}
         </div>
       </div>
     </div>

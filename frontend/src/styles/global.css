@@ -115,6 +115,16 @@ select { cursor: pointer; }
 .pill:hover { color: var(--fg); }
 .pill.on { background: var(--acc); color: var(--acc-fg); border-color: transparent; }
 
+/* segmented control — the stage switch / output tabs */
+.seg { display: inline-flex; background: var(--faint); border: 1px solid var(--line); border-radius: 9px; padding: 2px; gap: 2px; }
+.seg-btn {
+  appearance: none; border: none; background: transparent; color: var(--mut);
+  font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; white-space: nowrap;
+  padding: 4px 12px; border-radius: 7px; transition: background var(--tap), color var(--tap);
+}
+.seg-btn:hover { color: var(--fg); }
+.seg-btn.on { background: var(--acc); color: var(--acc-fg); }
+
 table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
 th, td { text-align: left; padding: 6px 9px; border-bottom: 1px solid var(--line); }
 th { color: var(--mut); font-weight: 600; font-size: 10px; text-transform: uppercase; letter-spacing: .5px;
