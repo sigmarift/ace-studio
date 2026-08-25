@@ -3,13 +3,18 @@ import { icon } from "../../lib/icons";
 import { useSession } from "../../lib/session";
 import { usePersistentState } from "../../lib/persist";
 import { Wordmark } from "../../lib/Logo";
-import type { NavGroup } from "../types";
+import { HEADER_NAV_PATHS, type NavGroup } from "../types";
 
 // The sidebar collapses to an icon-only rail. The toggle sits at the TOP of the rail when
 // collapsed, and at the TOP-RIGHT of the full sidebar when open — never in the header.
 export function Sidebar({ nav }: { nav: NavGroup[] }) {
   const { s: sess, openLogin } = useSession();
   const [collapsed, setCollapsed] = usePersistentState("ui:sidebar-collapsed", false);
+  // The core pipeline lives in the header rail now; the sidebar holds everything else. Drop the
+  // promoted paths and any group they empty out.
+  const sideNav = nav
+    .map((g) => ({ ...g, items: g.items.filter((it) => !HEADER_NAV_PATHS.includes(it.path)) }))
+    .filter((g) => g.items.length);
   // Session expiring within the hour: offer a one-click re-login (user-initiated; never automatic).
   const expiring = sess.ok && (sess.remaining ?? 0) > 0 && (sess.remaining ?? 0) < 3600;
 
@@ -30,7 +35,7 @@ export function Sidebar({ nav }: { nav: NavGroup[] }) {
       </div>
 
       <nav className="sidebar-nav">
-        {nav.map((g) => (
+        {sideNav.map((g) => (
           <div key={g.group}>
             {!collapsed ? <div className="nav-group-label">{g.group}</div> : null}
             {g.items.map((it) => (
