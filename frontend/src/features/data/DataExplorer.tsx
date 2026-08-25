@@ -48,7 +48,7 @@ export function DataExplorer() {
   const [valMin, setValMin] = useState(0);       // min valueScore
   // field panel state
   const [fQuery, setFQuery] = useState("");
-  const [fType, setFType] = useState<"ALL" | "VECTOR" | "MATRIX">("ALL");
+  const [fType, setFType] = useState<"ALL" | "VECTOR" | "MATRIX" | "GROUP">("ALL");
   const [fVirgin, setFVirgin] = useState(false);
   const [fPrefix, setFPrefix] = useState<string[]>([]);
   const [sampleN, setSampleN] = useState(50);
@@ -186,6 +186,7 @@ export function DataExplorer() {
   };
 
   const nSelV = R.fields.filter((f) => R.selFields.includes(f.id) && String(f.type).toUpperCase() === "VECTOR").length;
+  const nSelDs = new Set(R.fields.filter((f) => R.selFields.includes(f.id)).map((f) => (f as any).dataset_id).filter(Boolean)).size;
 
   return (
     <div className="dx">
@@ -223,15 +224,24 @@ export function DataExplorer() {
           <button className="btn" style={{ alignSelf: "end" }} onClick={fetchDatasets} disabled={busyDs}>
             {busyDs ? <span className="spin" /> : null} Fetch datasets
           </button>
-          {R.selFields.length && !R.flow.goal ? (
-            <div style={{ display: "flex", gap: 6, alignSelf: "end", marginLeft: "auto" }}>
-              <span className="mut" style={{ fontSize: 11, alignSelf: "center" }}>Next:</span>
-              <button className="btn ghost sm" onClick={() => nav("/research")}>Research Lab →</button>
-              <button className="btn ghost sm" onClick={() => nav("/generate")}>Generation →</button>
-            </div>
-          ) : null}
         </div>
       </div>
+
+      {/* Post-selection guidance: once fields are picked, tell the user what to do next with
+          buttons that route correctly. Hidden during a guided strategy flow (which has its own bar). */}
+      {R.selFields.length && !R.flow.goal ? (
+        <div className="panel dx-next">
+          <div className="dx-next-lead">
+            <b>{R.selFields.length} field{R.selFields.length === 1 ? "" : "s"} selected</b>
+            <span className="mut">{nSelDs} dataset{nSelDs === 1 ? "" : "s"} · {nSelV}V / {R.selFields.length - nSelV}M · {R.ctx.region} D{R.ctx.delay} — what next?</span>
+          </div>
+          <div className="dx-next-actions">
+            <button className="btn sm" onClick={() => nav("/generate")} title="Research hypotheses and generate alphas from these fields">✦ Alpha Lab →</button>
+            <button className="btn ghost sm" onClick={() => nav("/templates")} title="Hand-build {field} templates and expand them over these fields">⛭ Template Studio →</button>
+            <button className="btn ghost sm" onClick={() => nav("/strategies")} title="Explore strategy archetypes for these fields">🧭 Strategy Atlas →</button>
+          </div>
+        </div>
+      ) : null}
 
       <div className="dx-split">
         {/* datasets */}
@@ -285,7 +295,7 @@ export function DataExplorer() {
           </div>
           <div className="dx-filters">
             <input placeholder="filter id / description" value={fQuery} onChange={(e) => setFQuery(e.target.value)} style={{ flex: 1, minWidth: 90 }} />
-            {(["ALL", "VECTOR", "MATRIX"] as const).map((t) =>
+            {(["ALL", "VECTOR", "MATRIX", "GROUP"] as const).map((t) =>
               <span key={t} className={"pill" + (fType === t ? " on" : "")} onClick={() => setFType(t)}>{t.toLowerCase()}</span>)}
             <span className={"pill" + (fVirgin ? " on" : "")} onClick={() => setFVirgin((v) => !v)}>virgin</span>
           </div>
