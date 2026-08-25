@@ -77,6 +77,9 @@ export function App() {
                     );
                   })}
                   <Route path="/" element={<CommandCenter />} />
+                  {/* Off the sidebar but still reachable (Settings via the header gear; Success by link). */}
+                  <Route path="/settings" element={<Settings />} />
+                  <Route path="/tier" element={<SuccessDonation />} />
                   <Route path="*" element={<Placeholder title="Not found" ready={false} />} />
                 </Routes>
               </ErrorBoundary>

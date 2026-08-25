@@ -49,6 +49,7 @@ export function Generation() {
   const [hyps, setHyps] = usePersistentState<Hyp[]>("research:hyps", []);
   const [rJob, setRJob] = usePersistentState<string>("research:job", "");
   const [rBusy, setRBusy] = useState(false);
+  const [composing, setComposing] = useState(false);   // auto research→complex-prompt chain
   const [sortConf, setSortConf] = usePersistentState("research:sortconf", false);
   const fileRef = useRef<HTMLInputElement>(null);
 
@@ -121,10 +122,47 @@ export function Generation() {
     setRBusy(false); setRJob("");
     if (s.status !== "done") { if (s.error) toastErr(s.error); return; }
     const r = s.result || {};
-    setHyps(r.hypotheses || []);
+    const list: Hyp[] = r.hypotheses || [];
+    setHyps(list);
     setOtab("hyps");
     const nValid = (r.expressions || []).length;
-    toast(`${(r.hypotheses || []).length} hypotheses (${nValid} with valid expressions) via ${r.provider}.`);
+    toast(`${list.length} hypotheses (${nValid} with valid expressions) via ${r.provider} — composing prompt…`);
+    // Automatic: research → complex prompt → sitting in ② Generate, ready to run. No manual fold.
+    if (list.length) await composeFromHyps(list);
+  }
+
+  // Compose the hypotheses into a rich, self-contained MASTER prompt (LLM) and drop it into the
+  // Generate instruction — no navigation. Used automatically after research, and by the manual
+  // "Recompose" button.
+  async function composeFromHyps(list: Hyp[]) {
+    const usable = list.filter((h) => h.idea);
+    if (!usable.length) return;
+    const body =
+      "Build alphas that TEST each of the researched hypotheses below. Focus on the HYPOTHESIS " +
+      "(the economic mechanism) — any example expression only ILLUSTRATES the idea and is NOT a field " +
+      "restriction. Use whichever of the selected datafields best express each hypothesis, drawing on " +
+      "ALL of them across the batch where they fit.\n\n" +
+      usable.map((h, i) => `${i + 1}. ${h.idea} — ${h.mechanism} (sign ${h.sign || "?"}, ~${h.horizon || "?"}d).`
+        + (h.expression && h.expression_valid !== false ? ` Illustrative form: ${h.expression}` : "")).join("\n");
+    setComposing(true);
+    let master = body;
+    try {
+      const start = await api.post<any>("/generate/rewrite", {
+        prompt: body, region: R.ctx.region, delay: R.ctx.delay, instrument: R.ctx.instrument,
+        universe: R.ctx.universe, dataset_names: dsNames, fields: fieldPayload(),
+        categories: fieldCategory, max_operators: maxOps, n,
+      });
+      if (start.job_id) {
+        let s: any = {};
+        for (; ;) { s = await api.get(`/generate/jobs/${start.job_id}`); if (s.status !== "running") break; await new Promise((r) => setTimeout(r, 1400)); }
+        if (s.status === "done" && s.result?.prompt) master = s.result.prompt;
+      }
+    } catch { /* fall back to the plain composed body */ }
+    setComposing(false);
+    setPrompt(master);
+    setReqDatasets([]);   // research is grounded in the selected fields already
+    setStage("generate");
+    toast("Complex prompt composed from your research — review and Generate.", "ok");
   }
 
   async function runResearch() {
@@ -140,22 +178,6 @@ export function Generation() {
     });
     if (start.error || !start.job_id) { setRBusy(false); return toastErr(start.error || "Could not start."); }
     setRJob(start.job_id); pollResearch(start.job_id);
-  }
-
-  // Compose the usable hypotheses into GENERATE's instruction, in place — no navigation.
-  function foldIntoInstruction() {
-    const usable = hyps.filter((h) => h.expression && h.expression_valid !== false);
-    if (!usable.length) return toast("No hypothesis has a valid expression to fold yet.", "warn");
-    const body =
-      "Build alphas that TEST each of the researched hypotheses below. Focus on the HYPOTHESIS " +
-      "(the economic mechanism) — the example expression only ILLUSTRATES the idea and is NOT a field " +
-      "restriction. Use whichever of the selected datafields best express each hypothesis, drawing on " +
-      "ALL of them across the batch where they fit.\n\n" +
-      usable.map((h, i) => `${i + 1}. ${h.idea} — ${h.mechanism} (sign ${h.sign}, ~${h.horizon}d). Illustrative form: ${h.expression}`).join("\n");
-    setPrompt((cur) => (cur.trim() ? cur.replace(/\s+$/, "") + "\n\n" : "") + body);
-    setReqDatasets([]);   // research is grounded in the selected fields already
-    setStage("generate");
-    toast(`Folded ${usable.length} hypotheses into the instruction — tune and Generate.`, "ok");
   }
 
   // ── generate actions ───────────────────────────────────────────────────────
@@ -278,11 +300,14 @@ export function Generation() {
                   <NumberInput min={1} max={12} fallback={6} value={maxOps} onChange={setMaxOps} /></label>
                 <span className={"pill" + (econ ? " on" : "")} onClick={() => setEcon((v) => !v)}
                   title="An LLM drops hypotheses/expressions with no economic sense.">econ{econ ? " ✓" : ""}</span>
-                <button className="btn" onClick={runResearch} disabled={rBusy} style={{ flex: 1 }}>
-                  {rBusy ? <><span className="spin" /> Researching…</> : "✦ Run Research"}</button>
+                <button className="btn" onClick={runResearch} disabled={rBusy || composing} style={{ flex: 1 }}>
+                  {rBusy ? <><span className="spin" /> Researching…</> : composing ? <><span className="spin" /> Composing…</> : "✦ Run Research → Prompt"}</button>
               </div>
-              {hyps.length ? <div className="mut" style={{ fontSize: 11, marginTop: 8 }}>
-                {hyps.length} hypotheses ready — see the <b>Hypotheses</b> tab, then Fold into the instruction.</div> : null}
+              <div className="mut" style={{ fontSize: 11, marginTop: 8 }}>
+                {hyps.length
+                  ? <>{hyps.length} hypotheses generated → a complex prompt was composed into <b>② Generate</b>. Review and Generate.</>
+                  : <>Run Research and it will automatically compose a complex prompt into ② Generate — or skip straight to ② Generate and <b>Compose Complex Prompt</b> without ideation.</>}
+              </div>
             </>
           ) : (
             <>
@@ -312,8 +337,9 @@ export function Generation() {
               </div> : null}
 
               <div className="dx-filters" style={{ marginTop: 8 }}>
-                <button className="btn ghost sm" onClick={autoRewrite} disabled={rewriteBusy || busy}>
-                  {rewriteBusy ? <><span className="spin" /> Rewriting…</> : "✦ Auto-Rewrite Instruction"}</button>
+                <button className="btn ghost sm" onClick={autoRewrite} disabled={rewriteBusy || busy}
+                  title="Compose a rich, self-contained master prompt from whatever's here (or from scratch) — no ideation needed.">
+                  {rewriteBusy ? <><span className="spin" /> Composing…</> : "✦ Compose Complex Prompt"}</button>
                 <span className="mut" style={{ fontSize: 11 }}>datasets & operators added automatically</span>
               </div>
 
@@ -340,7 +366,9 @@ export function Generation() {
           </div>
           {otab === "hyps" && hyps.length ? <>
             <span className={"pill sm" + (sortConf ? " on" : "")} style={{ marginLeft: "auto" }} onClick={() => setSortConf((v) => !v)} title="Sort by AI confidence">★ sort</span>
-            <button className="btn sm" onClick={foldIntoInstruction} title="Compose the valid hypotheses into the Generate instruction">Fold → Instruction</button>
+            <button className="btn sm" onClick={() => composeFromHyps(hyps)} disabled={composing}
+              title="Re-compose these hypotheses into the Generate instruction">
+              {composing ? <><span className="spin" /> Composing…</> : "Recompose → Instruction"}</button>
           </> : null}
           {otab === "expr" && valid.length ? <>
             <span className="mut" style={{ marginLeft: "auto" }}>{valid.length} valid · {rejected.length} rejected</span>

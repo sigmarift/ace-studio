@@ -40,12 +40,10 @@ NAV = [
         {"id": "results", "path": "/results", "label": "Results & Analytics", "icon": "chart", "ready": True},
         {"id": "portfolio", "path": "/portfolio", "label": "Correlation & Portfolio", "icon": "grid2", "ready": True},
         {"id": "operators", "path": "/operators", "label": "Operator Atlas", "icon": "list", "ready": True},
-        {"id": "regions", "path": "/regions", "label": "Region & Universe Atlas", "icon": "globe", "ready": True},
+        {"id": "regions", "path": "/regions", "label": "R & U Atlas", "icon": "globe", "ready": True},
     ]},
-    {"group": "System", "items": [
-        {"id": "tier", "path": "/tier", "label": "Success", "icon": "heart", "ready": True},
-        {"id": "settings", "path": "/settings", "label": "Settings", "icon": "settings", "ready": True},
-    ]},
+    # Settings lives on the header (gear icon) and Success is reached from there — neither clutters
+    # the sidebar. Their routes still exist; they are just not sidebar entries.
 ]
 
 
