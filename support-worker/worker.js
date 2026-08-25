@@ -14,9 +14,11 @@ export default {
       return new Response("ace-support: ok", { status: 200 });
     }
 
-    // Auth: the app sends `Authorization: Bearer <SHARED_SECRET>`.
+    // Auth: the app sends `Authorization: Bearer <SHARED_SECRET>`. Trim BOTH sides so a trailing
+    // newline pasted into the Worker secret (a common mistake) doesn't cause a false 403.
     const provided = (request.headers.get("authorization") || "").replace(/^Bearer\s+/i, "").trim();
-    if (!env.SHARED_SECRET || provided !== env.SHARED_SECRET) {
+    const expected = (env.SHARED_SECRET || "").trim();
+    if (!expected || provided !== expected) {
       return new Response("forbidden", { status: 403 });
     }
 
