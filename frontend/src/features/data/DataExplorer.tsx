@@ -238,7 +238,7 @@ export function DataExplorer() {
           <div className="dx-next-actions">
             <button className="btn sm" onClick={() => nav("/generate")} title="Research hypotheses and generate alphas from these fields">✦ Alpha Lab →</button>
             <button className="btn ghost sm" onClick={() => nav("/templates")} title="Hand-build {field} templates and expand them over these fields">⛭ Template Studio →</button>
-            <button className="btn ghost sm" onClick={() => nav("/strategies")} title="Explore strategy archetypes for these fields">🧭 Strategy Atlas →</button>
+            <button className="btn ghost sm" onClick={() => nav("/strategies")} title="AI + semantic per-field hypotheses & operators for these fields">🧭 Strategy Lab →</button>
           </div>
         </div>
       ) : null}

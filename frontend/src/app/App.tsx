@@ -5,7 +5,6 @@ import { Sidebar } from "./layout/Sidebar";
 import { Header } from "./layout/Header";
 import { CommandCenter } from "../features/command/CommandCenter";
 import { DataExplorer } from "../features/data/DataExplorer";
-import { KnowledgeGraph } from "../features/knowledge/KnowledgeGraph";
 import { Generation } from "../features/generate/Generation";
 import { Simulation } from "../features/simulate/Simulation";
 import { ResultsAnalytics } from "../features/results/ResultsAnalytics";
@@ -14,7 +13,7 @@ import { PromptLibrary } from "../features/prompts/PromptLibrary";
 import { SuperAlpha } from "../features/super/SuperAlpha";
 import { OperatorAtlas } from "../features/operators/OperatorAtlas";
 import { Settings } from "../features/settings/Settings";
-import { StrategyAtlas } from "../features/strategy/StrategyAtlas";
+import { StrategyLab } from "../features/strategy/StrategyLab";
 import { RegionAtlas } from "../features/regions/RegionAtlas";
 import { SuccessDonation } from "../features/tier/SuccessDonation";
 import { TemplateStudio } from "../features/templates/TemplateStudio";
@@ -33,7 +32,6 @@ import "./shell.css";
 const SCREENS: Record<string, ComponentType> = {
   "/": CommandCenter,
   "/data": DataExplorer,
-  "/knowledge": KnowledgeGraph,
   "/generate": Generation,
   "/simulate": Simulation,
   "/results": ResultsAnalytics,
@@ -42,7 +40,7 @@ const SCREENS: Record<string, ComponentType> = {
   "/super": SuperAlpha,
   "/operators": OperatorAtlas,
   "/settings": Settings,
-  "/strategies": StrategyAtlas,
+  "/strategies": StrategyLab,
   "/regions": RegionAtlas,
   "/tier": SuccessDonation,
   "/templates": TemplateStudio,

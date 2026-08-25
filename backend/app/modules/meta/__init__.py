@@ -22,8 +22,9 @@ NAV = [
     ]},
     {"group": "Research", "items": [
         {"id": "data", "path": "/data", "label": "Data Explorer", "icon": "database", "ready": True},
-        {"id": "knowledge", "path": "/knowledge", "label": "Knowledge Graph", "icon": "share", "ready": True},
-        {"id": "strategies", "path": "/strategies", "label": "Strategy Atlas", "icon": "compass", "ready": True},
+        # Strategy Lab absorbs the old Knowledge Graph + Strategy Atlas: semantic + AI per-field
+        # hypotheses/operators, composed straight into Alpha Lab.
+        {"id": "strategies", "path": "/strategies", "label": "Strategy Lab", "icon": "share", "ready": True},
         {"id": "prompts", "path": "/prompts", "label": "Prompt Library", "icon": "bookmark", "ready": True},
     ]},
     {"group": "Build", "items": [

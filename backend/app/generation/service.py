@@ -472,9 +472,16 @@ _COMMON_RULES = (
 
 
 def build_prompt(*, mode, prompt, region, delay, instrument, universe, dataset_names,
-                 fields, categories, max_operators, n, region_note) -> str:
+                 fields, categories, max_operators, n, region_note, allowed_operators=None) -> str:
     ops = engine.operators_df()
     ops = ops[ops["scope"] == "REGULAR"] if ("scope" in ops.columns and (ops["scope"] == "REGULAR").any()) else ops
+    # Restrict to an allowed operator set (Strategy Lab constrains generation to the operators it
+    # suggested). Only narrow when the filter actually matches something, so a bad list can't empty it.
+    allow = {str(o).strip().lower() for o in (allowed_operators or []) if str(o).strip()}
+    if allow and "name" in ops.columns:
+        f = ops[ops["name"].astype(str).str.lower().isin(allow)]
+        if len(f):
+            ops = f
     op_summary = wqb_llm._build_operator_summary(ops)
     op_names = [str(x) for x in (ops["name"].tolist() if "name" in ops.columns else [])]
     head = (f"Generate EXACTLY {n} distinct WorldQuant FastExpr alpha expressions.\n"
@@ -493,6 +500,7 @@ def build_prompt(*, mode, prompt, region, delay, instrument, universe, dataset_n
              + _COMMON_RULES
              + _coverage_rule(fields, n)
              + _breadth_rule(len(op_names), len([f for f in fields if f.get("id")]), n, max_operators)
+             + (("- USE ONLY these operators (no others): " + ", ".join(op_names) + ".\n") if allow else "")
              + "Return ONLY a JSON array of expression strings.")
     div = _diversity_hint(region, op_names)
     win = winners_hint(region, {f["id"] for f in fields if f.get("id")})
@@ -661,7 +669,7 @@ def _economic_review(expressions, fields, region, delay, instrument, chain, min_
 
 def run_generation(*, mode, prompt, region, delay, instrument, universe, dataset_names,
                    fields, categories, max_operators, n, repair_rounds, region_note, progress,
-                   raw_prompt=False, economic_review=True, economic_min=3) -> dict:
+                   raw_prompt=False, economic_review=True, economic_min=3, allowed_operators=None) -> dict:
     chain = L.default_chain(keymgr.get_preferred())
     if not chain:
         raise RuntimeError("No LLM providers set up. Add an API key in Settings.")
@@ -676,7 +684,8 @@ def run_generation(*, mode, prompt, region, delay, instrument, universe, dataset
     else:
         full = build_prompt(mode=mode, prompt=prompt, region=region, delay=delay, instrument=instrument,
                             universe=universe, dataset_names=dataset_names, fields=fields,
-                            categories=categories, max_operators=max_operators, n=n, region_note=region_note)
+                            categories=categories, max_operators=max_operators, n=n, region_note=region_note,
+                            allowed_operators=allowed_operators)
     multi = L.MultiLLM(chain)
     out = L.generate_valid(multi, val, full, repair_rounds=repair_rounds)
 

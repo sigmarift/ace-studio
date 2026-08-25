@@ -68,6 +68,8 @@ export function Generation() {
   const [explBusy, setExplBusy] = useState<number | null>(null);
   const [libPrompts, setLibPrompts] = useState<{ id: number; name: string; body: string; datasets?: string[] }[]>([]);
   const [reqDatasets, setReqDatasets] = usePersistentState<string[]>("gen:reqds", []);
+  // Operator constraint handed over by Strategy Lab: generation may use ONLY these operators.
+  const [allowedOps, setAllowedOps] = usePersistentState<string[]>("gen:allowedops", []);
 
   useEffect(() => {
     api.get<any>("/generate/prompts?scope=generate").then((d) => setLibPrompts(d.prompts || []));
@@ -229,6 +231,7 @@ export function Generation() {
       mode, prompt, region: R.ctx.region, delay: R.ctx.delay, instrument: R.ctx.instrument,
       universe: R.ctx.universe, dataset_names: dsNames, fields: fieldPayload(),
       categories: fieldCategory, max_operators: maxOps, n, economic_review: econ,
+      allowed_operators: allowedOps,
     });
     if (start.error || !start.job_id) { setBusy(false); return toastErr(start.error || "Could not start."); }
     setGJob(start.job_id); pollGen(start.job_id);
@@ -320,6 +323,12 @@ export function Generation() {
               {mode === "multi" && nCats > 2 &&
                 <div className="mut" style={{ fontSize: 12, color: "var(--warn)", marginBottom: 8 }}>
                   {nCats} categories selected — expressions restricted to at most 2 per expression.</div>}
+              {allowedOps.length ? (
+                <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8, fontSize: 11,
+                  color: "var(--acc)", background: "var(--acc-weak)", border: "1px solid var(--acc-line)", borderRadius: 8, padding: "6px 10px" }}>
+                  <span>🔒 Constrained to {allowedOps.length} operator(s) from Strategy Lab: <span className="mut" title={allowedOps.join(", ")}>{allowedOps.slice(0, 8).join(", ")}{allowedOps.length > 8 ? "…" : ""}</span></span>
+                  <button className="pill sm" style={{ marginLeft: "auto" }} onClick={() => setAllowedOps([])} title="Remove the operator constraint">clear ✕</button>
+                </div>) : null}
 
               <label className="fld"><span>Instruction (optional — fold hypotheses in, or write your own)</span>
                 <textarea value={prompt} onChange={(e) => setPrompt(e.target.value)} style={{ minHeight: 96 }}

@@ -122,3 +122,84 @@ def explore(category: str, region: str, delay: int, instrument: str, n: int, mod
                            "datasets": match_datasets(raw_ds) or match_datasets(parts[2] if len(parts) > 2 else "")})
     return {"category": category, "region": region, "partner": partner, "strategies": strategies,
             "datasets_explored": len(ds), "provider": res.provider, "model": res.model}
+
+
+def _valid_operator_names() -> set:
+    """Lower-cased REGULAR operator names, so suggested operators can be validated (no hallucinations
+    reach the allowed-operators constraint)."""
+    try:
+        ops = engine.operators_df()
+        if "scope" in ops.columns and (ops["scope"] == "REGULAR").any():
+            ops = ops[ops["scope"] == "REGULAR"]
+        return {str(x).strip().lower() for x in ops["name"].tolist()} if "name" in ops.columns else set()
+    except Exception:
+        return set()
+
+
+def field_intel(*, fields, categories, region, delay, instrument, universe, mode, n, max_operators, progress) -> dict:
+    """Strategy Lab: semantic + AI analysis of the SELECTED datafields. For each field (single mode)
+    or field pairing (multi mode) it proposes an economically-sound hypothesis and the exact operators
+    to build it — matched to the field's data nature and drawn ONLY from the operator atlas. The union
+    of suggested operators + the selected fields later constrain generation."""
+    chain = L.default_chain(keymgr.get_preferred())
+    if not chain:
+        raise RuntimeError("No LLM providers set up. Add an API key in Settings.")
+    from app.generation import service as gen
+    field_ids = {str(f.get("id")) for f in fields if f.get("id")}
+    id_by_lower = {i.lower(): i for i in field_ids}
+    valid_ops = _valid_operator_names()
+    cats = list(dict.fromkeys(c for c in (categories or {}).values() if c))
+    d0 = ("For delay 0, favour hypotheses whose edge is a strong risk-adjusted return (Sharpe).\n"
+          if str(delay) == "0" else "")
+    if mode == "multi":
+        if len(cats) >= 2:
+            slot = (f"MULTI-FIELD, TWO CATEGORIES: combine TWO fields from DIFFERENT categories "
+                    f"({', '.join(cats[:2])}) in each hypothesis (ratio, spread, correlation, conditioning).")
+        else:
+            slot = "MULTI-FIELD, ONE DATASET: combine TWO OR MORE different fields from the selection in each hypothesis."
+        idform = "field id(s) — the two (or more) fields it combines, comma-separated"
+    else:
+        slot = "SINGLE-FIELD: each hypothesis extracts signal from ONE field. Rotate through EVERY selected field before reusing any."
+        idform = "field id — the ONE field it uses"
+    meta = (
+        "You are a senior quant researcher doing SEMANTIC analysis of a WorldQuant BRAIN datafield "
+        "selection. For each field, reason from what its DESCRIPTION and DATA NATURE actually measure, "
+        "then propose a hypothesis that makes genuine economic sense for it.\n"
+        f"Region {region}, universe {universe}, delay {delay}, {instrument}.\n" + d0 +
+        f"{slot}\n"
+        f"Propose {n} DISTINCT hypotheses. For EACH, name the exact operators to build it — matched to the "
+        "field's data nature (continuous/ratio -> rank/zscore/regression + ts momentum/reversal; count -> "
+        "decay/ts_sum/ts_delta; event/flag/sparse -> ts_count/hump/days_from_last_change/kth_element or as a "
+        "gate; group -> group_* only) — and drawn ONLY from the operator atlas below (exact names). Use about "
+        f"{gen._clamp_ops(max_operators)} operators per hypothesis.\n"
+        "=== OPERATORS (use ONLY these exact names) ===\n" + _op_ref() + "\n"
+        "=== SELECTED DATAFIELDS (type|nature|category tagged) ===\n" + gen._field_summary(fields, categories) + "\n"
+        f"Return ONLY a JSON array of EXACTLY {n} strings, each in this EXACT delimited form:\n"
+        f"  {idform} {DELIM} idea (short title) {DELIM} mechanism: why it predicts returns and why it "
+        f"persists (2-3 sentences) {DELIM} operators: comma-separated exact operator names to use {DELIM} "
+        f"sign (+/-) {DELIM} horizon in days")
+    progress(message=f"analysing {len(field_ids)} field(s)…")
+    res = L.MultiLLM(chain).generate_list(meta, n=n)
+
+    items, all_ops = [], []
+    for s in res.expressions:
+        parts = [p.strip() for p in str(s).split(DELIM)]
+        if not parts or not parts[0]:
+            continue
+        raw_ids = [x.strip() for x in parts[0].replace(";", ",").split(",") if x.strip()]
+        fids = [id_by_lower[x.lower()] for x in raw_ids if x.lower() in id_by_lower]
+        if not fids:
+            continue
+        ops_raw = [x.strip() for x in (parts[3] if len(parts) > 3 else "").replace(";", ",").split(",") if x.strip()]
+        ops = [o for o in ops_raw if not valid_ops or o.lower() in valid_ops]
+        all_ops += ops
+        items.append({
+            "fields": fids,
+            "idea": parts[1] if len(parts) > 1 else "",
+            "mechanism": parts[2] if len(parts) > 2 else "",
+            "operators": ops,
+            "sign": parts[4] if len(parts) > 4 else "",
+            "horizon": parts[5] if len(parts) > 5 else "",
+        })
+    return {"items": items, "operators": sorted(set(all_ops)),
+            "provider": res.provider, "model": res.model}

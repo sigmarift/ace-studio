@@ -35,6 +35,30 @@ def explore(req: ExploreReq):
     return {"job_id": jobs.submit("strategy", task)}
 
 
+class FieldIntelReq(BaseModel):
+    fields: list[dict] = []
+    categories: dict[str, str] = {}
+    region: str = "USA"
+    delay: int = 1
+    instrument: str = "EQUITY"
+    universe: str = "TOP3000"
+    mode: str = "single"          # single | multi
+    n: int = 8
+    max_operators: int = 4
+
+
+@router.post("/field-intel")
+def field_intel(req: FieldIntelReq):
+    if not req.fields:
+        raise HTTPException(400, "Select datafields first — Strategy Lab analyses your selection.")
+
+    def task(progress, should_cancel):
+        return service.field_intel(fields=req.fields, categories=req.categories, region=req.region,
+                                   delay=req.delay, instrument=req.instrument, universe=req.universe,
+                                   mode=req.mode, n=req.n, max_operators=req.max_operators, progress=progress)
+    return {"job_id": jobs.submit("field-intel", task)}
+
+
 @router.get("/jobs/{jid}")
 def job(jid: str):
     j = jobs.get(jid)

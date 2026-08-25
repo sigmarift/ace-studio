@@ -65,12 +65,12 @@ export function CommandCenter() {
           <div className="dx-head"><b>Next best actions</b></div>
           <div className="panel-scroll">
             <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-              <ActionCard onClick={() => nav("/research")} title="Research a new idea"
-                body="Turn a mechanism (or a research paper) into grounded hypotheses in the Research Lab." />
+              <ActionCard onClick={() => nav("/generate")} title="Research a new idea"
+                body="Turn a mechanism (or a research paper) into grounded hypotheses and alphas in Alpha Lab — research and generation in one place." />
+              <ActionCard onClick={() => nav("/strategies")} title="Analyse your selected fields"
+                body="Strategy Lab reads each selected datafield and proposes hypotheses + the exact operators to build them, composed straight into Alpha Lab." />
               <ActionCard onClick={() => nav("/generate")} title="Generate with more diversity"
-                body={`You have explored ${s?.diversity?.operators ?? 0} distinct operators — the diversity engine will steer you toward the ones you haven't used.`} />
-              <ActionCard onClick={() => nav("/knowledge")} title="Go cross-region"
-                body="The Knowledge Graph shows where your best datasets also exist in other regions — replay a winning idea there." />
+                body={`You have explored ${s?.diversity?.operators ?? 0} distinct operators — generation now spreads across the whole toolbox, scaled to your batch size.`} />
               <ActionCard onClick={() => nav("/portfolio")} title="Find an uncorrelated set"
                 body="Correlation & Portfolio finds the largest group of your passing alphas you can submit together." />
             </div>
