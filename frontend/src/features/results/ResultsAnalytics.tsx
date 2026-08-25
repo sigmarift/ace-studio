@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { api } from "../../lib/api";
+import { AlphaCell } from "../../lib/AlphaCell";
 import { useToast } from "../../lib/toast";
 
 const num = (v: any) => (v == null ? "—" : (+v).toFixed(3));
@@ -211,7 +212,7 @@ export function ResultsAnalytics() {
                         : vd === "metrics" ? <span style={{ color: "var(--warn)" }}>◐</span>
                           : <span style={{ color: "var(--bad)" }}>✗</span>}</td>
                     <td>{r.alpha_id ? <a href={`https://platform.worldquantbrain.com/alpha/${r.alpha_id}`} target="_blank" rel="noopener"><code>{r.alpha_id}</code></a> : "—"}
-                      <div className="mut" style={{ fontSize: 11 }}>{(r.expr || "").slice(0, 34)}</div></td>
+                      <div style={{ fontSize: 11, marginTop: 2 }}><AlphaCell expr={r.expr} max={40} /></div></td>
                     <td>{num(r.sharpe)}</td><td>{num(r.fitness)}</td>
                     <td style={{ color: (r.turnover != null && r.turnover > 0.7) ? "var(--bad)" : undefined }}>{r.turnover == null ? "—" : (r.turnover * 100).toFixed(0) + "%"}</td>
                     <td style={{ fontSize: 10.5, whiteSpace: "nowrap" }}>

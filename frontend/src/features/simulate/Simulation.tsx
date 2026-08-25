@@ -3,6 +3,7 @@ import { api } from "../../lib/api";
 import { useResearch } from "../../lib/store";
 import { usePersistentState } from "../../lib/persist";
 import { NumberInput } from "../../lib/NumberInput";
+import { AlphaCell } from "../../lib/AlphaCell";
 import { useToast } from "../../lib/toast";
 
 const num = (v: any) => (v == null ? "—" : (+v).toFixed(3));
@@ -311,7 +312,10 @@ export function Simulation() {
           {res ? <span className="mut">{res.passed}/{res.simulated} passed the gate</span> : null}
           {res && res.results?.some((r: any) => !r.passed) ?
             <button className="btn ghost sm" style={{ marginLeft: "auto" }} onClick={retryFailed} disabled={busy}>
-              Retry {[...new Set(res.results.filter((r: any) => !r.passed).map((r: any) => r.expr))].length} failed</button> : null}</div>
+              Retry {[...new Set(res.results.filter((r: any) => !r.passed).map((r: any) => r.expr))].length} failed</button> : null}
+          {res ? <button className="btn ghost sm" style={res.results?.some((r: any) => !r.passed) ? undefined : { marginLeft: "auto" }}
+            onClick={() => { setRes(null); toast("Cleared the results panel."); }} disabled={busy}
+            title="Clear these results from this panel only — nothing on BRAIN or your saved data is touched">Clear</button> : null}</div>
         <div className="panel-scroll">
           {res && res.errors?.length ? (
             <div style={{ fontSize: 11, color: "var(--bad)", background: "var(--bad-weak)", borderRadius: 6, padding: "6px 9px", marginBottom: 8 }}>
@@ -327,7 +331,7 @@ export function Simulation() {
                   <tr key={i}>
                     <td>{r.passed ? <span style={{ color: "var(--ok)" }}>✓</span> : <span style={{ color: "var(--bad)" }}>✗</span>}</td>
                     <td>{r.alpha_id ? <a href={`https://platform.worldquantbrain.com/alpha/${r.alpha_id}`} target="_blank" rel="noopener"><code>{r.alpha_id}</code></a> : "—"}
-                      <div className="mut sub">{(r.expr || "").slice(0, 40)}</div></td>
+                      <div className="sub" style={{ marginTop: 2 }}><AlphaCell expr={r.expr} max={44} /></div></td>
                     <td>{num(r.sharpe)}</td><td>{num(r.fitness)}</td><td>{r.turnover == null ? "—" : (r.turnover * 100).toFixed(0) + "%"}</td>
                     <td className="mut" style={{ fontSize: 11 }}>{r.universe}<br />{r.neutralization}</td>
                     <td className="mut" style={{ fontSize: 11 }}>{(r.reasons || []).join(", ")}</td>

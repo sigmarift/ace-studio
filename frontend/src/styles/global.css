@@ -95,6 +95,18 @@ td { word-break: break-word; }
 
 .mut { color: var(--mut); }
 
+/* alpha expression cell — truncated text, full on hover (native title), copy button */
+.alpha-cell { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; min-width: 0; }
+.alpha-cell > code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.alpha-copy {
+  flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center;
+  width: 20px; height: 20px; border-radius: 5px; cursor: pointer;
+  background: var(--faint); border: 1px solid var(--line); color: var(--mut);
+  opacity: 0; transition: opacity var(--tap), color var(--tap), border-color var(--tap);
+}
+.alpha-cell:hover .alpha-copy { opacity: 1; }
+.alpha-copy:hover { color: var(--acc); border-color: var(--acc-line); }
+
 /* form primitives */
 label.fld { display: block; }
 label.fld > span { display: block; font-size: 11px; color: var(--mut); margin-bottom: 3px; }
