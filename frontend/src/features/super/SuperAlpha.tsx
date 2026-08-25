@@ -46,6 +46,7 @@ export function SuperAlpha() {
   const [busyExp, setBusyExp] = useState(false);
   const [busySugS, setBusySugS] = useState(false);
   const [busySugC, setBusySugC] = useState(false);
+  const [sugN, setSugN] = usePersistentState("super:sugn", 8);   // how many selection/combo exprs to suggest
   const [comboChk, setComboChk] = useState<any[] | null>(null);
   const [comboChkBusy, setComboChkBusy] = useState(false);
 
@@ -107,7 +108,7 @@ export function SuperAlpha() {
   async function suggest(kind: "selection" | "combo") {
     const setB = kind === "selection" ? setBusySugS : setBusySugC; setB(true);
     try {
-      const start = await api.post<any>("/super/suggest", { kind, region: sRegion, delay: sDelay, instrument: sInst, universe: unis[0] || universes[0] || "TOP3000", n: 8, own });
+      const start = await api.post<any>("/super/suggest", { kind, region: sRegion, delay: sDelay, instrument: sInst, universe: unis[0] || universes[0] || "TOP3000", n: sugN, own });
       if (start.error || !start.job_id) return toastErr(start.error || "Could not start.");
       let s: any = {}; for (; ;) { s = await api.get(`/super/jobs/${start.job_id}`); if (s.error || s.status !== "running") break; await new Promise((r) => setTimeout(r, 1400)); }
       if (s.status !== "done") return toastErr(s.error || `Suggest ${s.status || "failed"}.`);
@@ -208,9 +209,11 @@ export function SuperAlpha() {
                 </div>
                 <label className="fld" style={{ marginTop: 6 }}><span>Variables (name = a, b, c Per Line)</span>
                   <textarea value={vars} onChange={(e) => setVars(e.target.value)} style={{ minHeight: 40 }} placeholder="cat = news, analyst&#10;tr = 0.2, 0.3" /></label>
-                <div className="dx-filters" style={{ marginTop: 6 }}>
+                <div className="dx-filters" style={{ marginTop: 6, alignItems: "center" }}>
                   <button className="btn ghost sm" onClick={expand} disabled={busyExp}>{busyExp ? <><span className="spin" /> Expanding…</> : "Expand"}</button>
                   <button className="btn ghost sm" onClick={() => suggest("selection")} disabled={busySugS}>{busySugS ? <><span className="spin" /> Suggesting…</> : "✦ Suggest"}</button>
+                  <span className="mut" style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12 }}>
+                    how many <span style={{ width: 56 }}><NumberInput min={1} max={50} fallback={8} value={sugN} onChange={setSugN} /></span></span>
                 </div>
                 <label className="fld" style={{ marginTop: 6 }}><span>Selection Expressions ({lines(sel).length})</span>
                   <textarea value={sel} onChange={(e) => setSel(e.target.value)} style={{ minHeight: 80 }} /></label>
@@ -234,9 +237,11 @@ export function SuperAlpha() {
           <div className="panel-scroll">
             <label className="fld"><span>Combo Expressions ({lines(combo).length}, 1 = Equal Weight)</span>
               <textarea value={combo} onChange={(e) => setCombo(e.target.value)} style={{ minHeight: 44 }} /></label>
-            <div className="dx-filters" style={{ marginTop: 4 }}>
+            <div className="dx-filters" style={{ marginTop: 4, alignItems: "center" }}>
               <button className="btn ghost sm" onClick={() => suggest("combo")} disabled={busySugC}>{busySugC ? <><span className="spin" /> Suggesting…</> : "✦ Suggest Combos"}</button>
               <button className="btn ghost sm" onClick={checkCombos} disabled={comboChkBusy}>{comboChkBusy ? <span className="spin" /> : "✓ Check Combos"}</button>
+              <span className="mut" style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12 }}>
+                how many <span style={{ width: 56 }}><NumberInput min={1} max={50} fallback={8} value={sugN} onChange={setSugN} /></span></span>
             </div>
             {comboChk ? <div style={{ fontSize: 12, marginTop: 4 }}>
               {comboChk.map((c, i) => <div key={i} style={{ color: c.ok ? "var(--ok)" : "var(--bad)" }}>{c.ok ? "✓" : "✗"} <code style={{ fontSize: 11 }}>{c.expr.slice(0, 40)}</code>{c.ok ? "" : " — " + c.issues.map((x: any) => x.message || x.code).join(", ")}</div>)}

@@ -76,6 +76,7 @@ export function TemplateStudio() {
   const [busyP, setBusyP] = useState(false);     // LLM field picks
   const [picks, setPicks] = usePersistentState<any[]>("tpl:picks", []);
   const [pickN, setPickN] = usePersistentState("tpl:pickn", 6);
+  const [suggestN, setSuggestN] = usePersistentState("tpl:suggestn", 8);   // how many templates to suggest
   // Datasets to retry with, set when a near-miss result is reused as a template.
   const [retryDs, setRetryDs] = useState<string[]>(() => { try { return JSON.parse(localStorage.getItem("ace2:tpl:retry") || "[]"); } catch { return []; } });
   const taRef = useRef<HTMLTextAreaElement>(null);
@@ -231,7 +232,7 @@ export function TemplateStudio() {
       region: R.ctx.region, delay: R.ctx.delay, instrument: R.ctx.instrument, universe: R.ctx.universe,
       dataset_names: R.datasets.filter((d) => R.selDatasets.includes(d.id)).map((d) => d.name || d.id),
       fields: selFields.map((f) => ({ id: f.id, type: f.type, description: f.description })),
-      categories: fieldCats, max_operators: maxOps, n: 8, multi_field: multi,
+      categories: fieldCats, max_operators: maxOps, n: suggestN, multi_field: multi,
     });
     if (start.error || !start.job_id) { setBusyS(false); return toastErr(start.error || "Could not start."); }
     let s: any = {};
@@ -335,11 +336,15 @@ export function TemplateStudio() {
               onClick={() => setVecOps((x) => x.includes(v) ? x.filter((y) => y !== v) : [...x, v])}>{v}</span>)}
           </div>
 
-          <div className="dx-filters" style={{ marginTop: 12 }}>
+          <div className="dx-filters" style={{ marginTop: 12, alignItems: "center" }}>
             <button className="btn" onClick={expand} disabled={busy || busyS || busyP}>
               {busy ? <><span className="spin" /> Expanding…</> : "Preview & Validate"}</button>
             <button className="btn ghost" onClick={suggest} disabled={busy || busyS || busyP}>
               {busyS ? <><span className="spin" /> Suggesting…</> : "✦ Suggest From Data"}</button>
+            <span className="mut" style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12 }}>
+              how many
+              <span style={{ width: 60 }}><NumberInput min={1} max={50} fallback={8} value={suggestN} onChange={setSuggestN} /></span>
+            </span>
           </div>
 
           {/* LLM picks the datafields (from their descriptions) + a template, to shrink the search. */}
