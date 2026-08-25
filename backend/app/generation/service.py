@@ -320,7 +320,7 @@ def _field_nature(f: dict) -> str:
     return "continuous"
 
 
-def _field_summary(fields: list, categories: dict, max_fields: int = 80) -> str:
+def _field_summary(fields: list, categories: dict, max_fields: int = 200) -> str:
     lines = []
     for f in fields[:max_fields]:
         t = str(f.get("type", "MATRIX")).upper()
@@ -355,6 +355,34 @@ def _coverage_rule(fields: list, n: int) -> str:
                 "dataset contributes several fields, combine those SEVERAL fields — never collapse a dataset to just "
                 "its first field. If there are MORE fields than expressions, still ensure every dataset contributes at "
                 "least one expression before any dataset gets a second.\n")
+    return out
+
+
+def _breadth_rule(op_count: int, field_count: int, n: int, max_operators: int) -> str:
+    """Force the batch to EXPLOIT the whole toolbox. The common failure is a batch that reuses ~20
+    operators and a fraction of the fields even when 130+ operators and 100+ fields were provided;
+    breadth targets scale with the batch size so a bigger batch reaches further into the catalogue."""
+    if not op_count and not field_count:
+        return ""
+    # Each expression uses `max_operators` ops, so up to n*max_operators distinct ops are reachable.
+    reachable = max(n, n * max(1, _clamp_ops(max_operators)))
+    op_target = min(op_count, max(n, int(reachable * 0.6))) if op_count else 0
+    field_target = min(field_count, n) if field_count else 0
+    out = ""
+    if op_target > 1:
+        out += (f"- EXPLOIT THE WHOLE OPERATOR TOOLBOX. {op_count} operators are available; across these {n} "
+                f"expressions use at LEAST {op_target} DISTINCT operators — do NOT lean on the usual handful "
+                "(rank, ts_rank, zscore, ts_mean, ts_delta). Deliberately reach into EVERY family: time-series "
+                "(ts_rank, ts_zscore, ts_delta, ts_std_dev, ts_corr, ts_regression, ts_decay_linear, ts_backfill, "
+                "hump, kth_element, days_from_last_change…), cross-sectional (rank, zscore, scale, quantile, "
+                "winsorize, normalize, sigmoid), group (group_rank, group_zscore, group_neutralize, group_mean…), "
+                "arithmetic/logical (add, subtract, divide, power, log, sign, abs, if_else, trade_when, clamp), and "
+                "vector (vec_*) wherever VECTOR fields appear. Reusing the same few operators across the batch is a "
+                "FAILURE — vary the CORE operator every time.\n")
+    if field_target > 1:
+        out += (f"- USE THE FIELDS BROADLY. {field_count} datafields were provided; across the batch use at LEAST "
+                f"{field_target} DISTINCT datafields (ideally ALL of them). Never confine the batch to a small subset "
+                "of the fields.\n")
     return out
 
 
@@ -464,6 +492,7 @@ def build_prompt(*, mode, prompt, region, delay, instrument, universe, dataset_n
              + (_SINGLE_RULES if mode == "single" else _multi_rules(fields, categories))
              + _COMMON_RULES
              + _coverage_rule(fields, n)
+             + _breadth_rule(len(op_names), len([f for f in fields if f.get("id")]), n, max_operators)
              + "Return ONLY a JSON array of expression strings.")
     div = _diversity_hint(region, op_names)
     win = winners_hint(region, {f["id"] for f in fields if f.get("id")})
@@ -515,7 +544,11 @@ def rewrite_master_prompt(*, raw, region, delay, instrument, universe, dataset_n
         "WISELY to fit each idea, is NOT restricted to any operators named in the notes/examples, and must not copy "
         "example expressions.\n"
         "5. Do NOT list the datafields or the operator catalogue (they are injected separately). Do NOT add concrete "
-        "example expressions that would restrict which fields are used. Keep it concise but complete." + d0 + "\n\n"
+        "example expressions that would restrict which fields are used. Keep it concise but complete.\n"
+        "6. OPERATOR BREADTH: instruct the generator to EXPLOIT THE WHOLE operator toolbox — spread across many "
+        "distinct operators and every family (time-series, cross-sectional, group, arithmetic/logical, vector), not "
+        "the usual handful — and to USE THE PROVIDED DATAFIELDS BROADLY (ideally all of them), scaled to the number "
+        "of expressions. State this in the Directives." + d0 + "\n\n"
         "=== RAW NOTES ===\n" + (raw or "").strip() + "\n\n"
         "Return ONLY a JSON array containing EXACTLY ONE string: the full rewritten instruction (with its \\n line breaks)."
     )
@@ -548,6 +581,9 @@ def _static_master_prompt(*, raw, region, delay, instrument, n) -> str:
         "before use; use MATRIX fields directly.\n"
         "- Every expression must express a DIFFERENT mechanism/operator family. Prefer real transformations over "
         "filler — no identity arithmetic (no * 1, + 0, / 1).\n"
+        "- EXPLOIT THE WHOLE TOOLBOX: spread across many distinct operators from EVERY family (time-series, "
+        "cross-sectional, group, arithmetic/logical, vector) and use the provided datafields BROADLY — do not lean "
+        "on a handful of operators or a fraction of the fields.\n"
         "- Pass named operator parameters as keywords; groups are identifiers, never numbers.\n"
         "The exact operator list (with correct signatures/examples) and the available datafields are provided "
         "separately at generation time — follow them precisely."
