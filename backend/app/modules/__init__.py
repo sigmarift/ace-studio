@@ -22,4 +22,5 @@ ENABLED = [
     "operators",
     "tier",
     "update",
+    "support",
 ]

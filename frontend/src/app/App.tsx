@@ -49,9 +49,15 @@ const SCREENS: Record<string, ComponentType> = {
 export function App() {
   useAutoScale();
   useTheme();   // apply the remembered light/dark theme on load
-  const [nav, setNav] = useState<NavGroup[]>([]);
+  const [navRaw, setNav] = useState<NavGroup[]>([]);
   const { pathname } = useLocation();
   useEffect(() => { api.get<{ nav: NavGroup[] }>("/meta/nav").then((d) => setNav(d.nav ?? [])); }, []);
+  // Defensive: only ever show nav items whose route still exists in this build. If a stale backend
+  // (e.g. an older running instance) serves a removed screen like /research or /knowledge, it is
+  // dropped here rather than rendering a dead link.
+  const nav = navRaw
+    .map((g) => ({ ...g, items: g.items.filter((it) => it.path in SCREENS) }))
+    .filter((g) => g.items.length);
   const items = nav.flatMap((g) => g.items);
 
   return (

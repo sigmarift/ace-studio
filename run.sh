@@ -65,9 +65,12 @@ if ! cmp -s backend/requirements.txt backend/.venv/requirements.lock 2>/dev/null
 fi
 
 # ---- Frontend deps ------------------------------------------------------
-if [ ! -d frontend/node_modules ]; then
-  echo "[setup] installing frontend dependencies (first run only)..."
+# Reinstall when node_modules is missing OR an update changed package.json (mirrors the backend
+# requirements.lock check), so "update the system" fully refreshes dependencies.
+if [ ! -d frontend/node_modules ] || ! cmp -s frontend/package.json frontend/node_modules/.ace_pkg.lock 2>/dev/null; then
+  echo "[setup] installing/updating frontend dependencies..."
   ( cd frontend && npm install )
+  cp frontend/package.json frontend/node_modules/.ace_pkg.lock 2>/dev/null || true
 fi
 
 # ---- Launch: backend FIRST, wait until it answers, then frontend --------

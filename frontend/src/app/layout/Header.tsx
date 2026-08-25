@@ -5,6 +5,7 @@ import { useResearch } from "../../lib/store";
 import { useTheme } from "../../lib/useTheme";
 import { icon } from "../../lib/icons";
 import { HeaderJobs } from "../HeaderJobs";
+import { SupportModal } from "../../features/support/SupportModal";
 import { HEADER_NAV_PATHS, type NavGroup, type NavItem } from "../types";
 
 export function Header({ nav }: { nav: NavGroup[] }) {
@@ -12,6 +13,7 @@ export function Header({ nav }: { nav: NavGroup[] }) {
   const nav2 = useNavigate();
   const { ctx } = useResearch();
   const { theme, setTheme } = useTheme();
+  const [supportOpen, setSupportOpen] = useState(false);
 
   // Primary pipeline promoted to the header rail, ordered as HEADER_NAV_PATHS lists them.
   const byPath = new Map(nav.flatMap((g) => g.items).map((it) => [it.path, it]));
@@ -56,6 +58,11 @@ export function Header({ nav }: { nav: NavGroup[] }) {
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
             <path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z" /></svg>}
       </button>
+      <button className="icon-btn" onClick={() => setSupportOpen(true)} title="Report an issue" aria-label="Report an issue">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          <circle cx="12" cy="12" r="10" /><path d="M9.2 9.2a2.8 2.8 0 114.3 2.7c-.9.6-1.5 1-1.5 2.1" /><path d="M12 17h.01" /></svg>
+      </button>
+      <SupportModal open={supportOpen} onClose={() => setSupportOpen(false)} />
       <button className={"icon-btn" + (pathname === "/settings" ? " active" : "")} onClick={() => nav2("/settings")}
         title="Settings" aria-label="Settings">
         <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">

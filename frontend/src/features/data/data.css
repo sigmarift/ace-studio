@@ -9,13 +9,20 @@
 .dx-split { display: grid; grid-template-columns: 1fr 1fr; grid-auto-rows: minmax(0, 1fr); gap: 12px; flex: 1; min-height: 0; }
 .dx-panel { padding: 12px 14px; min-height: 0; }
 
-.dx-head { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
-.dx-head b { font-size: 14px; }
+.dx-head { display: flex; align-items: center; gap: 10px; margin-bottom: 9px; }
+.dx-head b { font-size: 13.5px; letter-spacing: .2px; }
+.dx-head > .mut { font-size: 11.5px; }
 
 .dx-filters { display: flex; align-items: center; gap: 6px; margin-bottom: 8px; }
 .dx-filters.wrap { flex-wrap: wrap; }
 
-.sub { font-size: 11px; }
+.sub { font-size: 11px; color: var(--mut); }
+
+/* uppercase section divider label used inside longer panels (Simulation sweeps, etc.) */
+.section {
+  font-size: 10px; text-transform: uppercase; letter-spacing: .6px; font-weight: 600;
+  color: var(--mut-2); margin: 14px 0 6px; padding-top: 10px; border-top: 1px solid var(--line);
+}
 
 .badge.vec { background: #5b76c422; color: #8ea3d6; }
 .badge.mat { background: var(--acc-weak); color: var(--acc); }

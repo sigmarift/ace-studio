@@ -58,6 +58,12 @@ def sign_and_stamp(app_dir: Path, version: str) -> None:
     tok = REPO / "update_token.txt"
     if tok.exists():
         (app_dir / "update_token.txt").write_text(tok.read_text().strip(), encoding="utf-8")
+    # Ship the in-app issue reporter's collector config when present, so the frozen app can send
+    # reports. Both are optional — absent means the reporter shows its copy-report fallback.
+    for f in ("support_url.txt", "support_token.txt"):
+        src = REPO / f
+        if src.exists():
+            (app_dir / f).write_text(src.read_text().strip(), encoding="utf-8")
 
     pk._sign_tree(app_dir, seed)                       # writes MANIFEST.json + MANIFEST.sig
     ok, msg = pk._sign_ns["verify_tree"](app_dir)

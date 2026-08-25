@@ -146,6 +146,21 @@ tbody tr:hover { background: var(--faint); }
 .empty { color: var(--mut); font-size: 13px; padding: 18px; text-align: center;
          background: var(--surface-2); border-radius: 12px; }
 
+/* modal overlay + card */
+.modal-overlay {
+  position: fixed; inset: 0; z-index: 1000;
+  background: #0009; backdrop-filter: blur(2px);
+  display: flex; align-items: center; justify-content: center; padding: 20px;
+  animation: fadein .14s ease;
+}
+.modal {
+  width: 100%; background: var(--surface); border: 1px solid var(--line);
+  border-radius: var(--radius); box-shadow: var(--shadow); padding: 16px;
+  max-height: 90vh; overflow: auto; animation: modalin .16s ease;
+}
+@keyframes fadein { from { opacity: 0; } }
+@keyframes modalin { from { transform: translateY(8px) scale(.99); opacity: 0; } }
+
 /* toasts */
 .toasts { position: fixed; right: 16px; bottom: 16px; display: flex; flex-direction: column; gap: 8px; z-index: 999; }
 .toast {
