@@ -47,16 +47,28 @@ if [ ! -d .git ] && [ -f update_url.txt ]; then
 fi
 
 # ---- Python backend: venv + deps ----------------------------------------
-if [ ! -x backend/.venv/bin/python ]; then
+# venv python is bin/python on Linux/macOS, Scripts/python.exe on Windows (Git Bash).
+VENV_PY="backend/.venv/bin/python"; [ -x "$VENV_PY" ] || VENV_PY="backend/.venv/Scripts/python.exe"
+if [ ! -x "$VENV_PY" ]; then
   [ -d backend/.venv ] && rm -rf backend/.venv
-  if command -v python3 >/dev/null 2>&1; then PY=python3; else
-    echo "Python 3 was not found. Install it from https://www.python.org/downloads/ and run again."
+  # Find a REAL Python 3. `command -v python3` can resolve to the Windows Store alias stub, which
+  # only prints a message and doesn't run code — so actually execute Python to confirm it's real.
+  PY=""
+  for c in python3 python python3.13 python3.12 python3.11 py; do
+    if command -v "$c" >/dev/null 2>&1 && "$c" -c 'import sys; sys.exit(0 if sys.version_info[0]==3 else 1)' >/dev/null 2>&1; then
+      PY="$c"; break
+    fi
+  done
+  if [ -z "$PY" ]; then
+    echo "Python 3 was not found (on Windows, use run.bat instead)."
+    echo "Install Python 3 from https://www.python.org/downloads/ and run again."
     exit 1
   fi
-  echo "[setup] creating Python virtual environment ($($PY --version))..."
+  echo "[setup] creating Python virtual environment ($("$PY" --version 2>&1))..."
   "$PY" -m venv backend/.venv
+  VENV_PY="backend/.venv/bin/python"; [ -x "$VENV_PY" ] || VENV_PY="backend/.venv/Scripts/python.exe"
 fi
-VPY=backend/.venv/bin/python
+VPY="$VENV_PY"
 if ! cmp -s backend/requirements.txt backend/.venv/requirements.lock 2>/dev/null; then
   echo "[setup] installing backend dependencies (can take a few minutes)..."
   "$VPY" -m pip install --quiet --upgrade pip
