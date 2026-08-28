@@ -1,12 +1,11 @@
 import { useEffect, useState } from "react";
-import { NavLink, useLocation, useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import { api } from "../../lib/api";
 import { useResearch } from "../../lib/store";
 import { useTheme } from "../../lib/useTheme";
-import { icon } from "../../lib/icons";
 import { HeaderJobs } from "../HeaderJobs";
 import { SupportModal } from "../../features/support/SupportModal";
-import { HEADER_NAV_PATHS, type NavGroup, type NavItem } from "../types";
+import type { NavGroup } from "../types";
 
 export function Header({ nav }: { nav: NavGroup[] }) {
   const { pathname } = useLocation();
@@ -14,10 +13,7 @@ export function Header({ nav }: { nav: NavGroup[] }) {
   const { ctx } = useResearch();
   const { theme, setTheme } = useTheme();
   const [supportOpen, setSupportOpen] = useState(false);
-
-  // Primary pipeline promoted to the header rail, ordered as HEADER_NAV_PATHS lists them.
-  const byPath = new Map(nav.flatMap((g) => g.items).map((it) => [it.path, it]));
-  const rail: NavItem[] = HEADER_NAV_PATHS.map((p) => byPath.get(p)).filter(Boolean) as NavItem[];
+  const current = nav.flatMap((g) => g.items).find((it) => it.path === pathname)?.label ?? "ACE Studio";
 
   // Surface an available update in the header (installed builds only); re-check hourly.
   const [upd, setUpd] = useState<{ available?: boolean; latest?: string }>({});
@@ -30,15 +26,7 @@ export function Header({ nav }: { nav: NavGroup[] }) {
 
   return (
     <header className="header">
-      <nav className="hnav" aria-label="Primary">
-        {rail.map((it) => (
-          <NavLink key={it.id} to={it.path} end={it.path === "/"} title={it.label}
-            className={({ isActive }) => "hnav-link" + (isActive ? " active" : "")}>
-            <span className="hnav-ico">{icon(it.icon)}</span>
-            <span className="hnav-lbl"><span>{it.label}</span></span>
-          </NavLink>
-        ))}
-      </nav>
+      <span className="title">{current}</span>
       <div className="spacer" />
       {/* Live research context (edit it on the Data Explorer). */}
       <span className="ctx-chip">{ctx.region} · {ctx.universe} · <b>D{ctx.delay}</b> · {ctx.instrument}</span>
