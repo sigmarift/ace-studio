@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { api } from "../../lib/api";
-import { useResearch, type Dataset, type Field } from "../../lib/store";
+import { useResearch, type Dataset } from "../../lib/store";
 import { NumberInput } from "../../lib/NumberInput";
 import { useToast } from "../../lib/toast";
 import "./data.css";
@@ -32,6 +32,7 @@ export function DataExplorer() {
   const { toast, toastErr } = useToast();
   const [busyDs, setBusyDs] = useState(false);
   const [busyF, setBusyF] = useState(false);
+  const [source, setSource] = useState<"local" | "hybrid" | "live">(() => (localStorage.getItem("ace2:data-source") as any) || "hybrid");
 
   // Guided flow: carry a pushed strategy's prompt into Generation once its data is ready.
   function continueToGeneration() {
@@ -90,7 +91,10 @@ export function DataExplorer() {
       region: R.ctx.region || "USA", universe: R.ctx.universe || "TOP3000", delay: String(R.ctx.delay ?? 1),
       instrument_type: R.ctx.instrument || "EQUITY",
     });
-    const d = await api.get<{ datasets: Dataset[]; error?: string }>(`/data/datasets?${q}`);
+    let d = source === "live" ? await api.get<{ datasets: Dataset[]; error?: string }>(`/data/datasets?${q}`)
+      : await api.get<{ datasets: Dataset[]; error?: string }>(`/catalog/datasets?instrument=${encodeURIComponent(R.ctx.instrument)}&region=${encodeURIComponent(R.ctx.region)}&delay=${R.ctx.delay}&universe=${encodeURIComponent(R.ctx.universe)}`);
+    if (source === "hybrid" && !d.error && !(d.datasets || []).length)
+      d = await api.get<{ datasets: Dataset[]; error?: string }>(`/data/datasets?${q}`);
     setBusyDs(false);
     if (d.error) return toastErr(d.error);
     R.setDatasets(d.datasets || []);
@@ -105,15 +109,17 @@ export function DataExplorer() {
   async function fetchFields() {
     if (!R.selDatasets.length) return toast("Tick at least one dataset first.", "warn");
     setBusyF(true);
-    const d = await api.post<{ fields: Field[]; count: number; vector: number; matrix: number; error?: string }>(
-      "/data/datafields",
-      { dataset_ids: R.selDatasets, region: R.ctx.region, universe: R.ctx.universe, delay: R.ctx.delay, instrument_type: R.ctx.instrument }
-    );
+    let d: any = source === "live" ? await api.post<any>("/data/datafields",
+      { dataset_ids: R.selDatasets, region: R.ctx.region, universe: R.ctx.universe, delay: R.ctx.delay, instrument_type: R.ctx.instrument })
+      : await api.get<any>(`/catalog/fields?dataset_ids=${encodeURIComponent(R.selDatasets.join(","))}&instrument=${encodeURIComponent(R.ctx.instrument)}&region=${encodeURIComponent(R.ctx.region)}&delay=${R.ctx.delay}&universe=${encodeURIComponent(R.ctx.universe)}`);
+    if (source === "hybrid" && !d.error && !(d.fields || []).length)
+      d = await api.post<any>("/data/datafields", { dataset_ids: R.selDatasets, region: R.ctx.region, universe: R.ctx.universe, delay: R.ctx.delay, instrument_type: R.ctx.instrument });
     setBusyF(false);
     if (d.error) return toastErr(d.error);
     R.setFields(d.fields || []);
     setFPrefix([]);
-    toast(`Fetched ${d.count} fields (${d.vector}V / ${d.matrix}M).`);
+    const nv = (d.fields || []).filter((f: any) => String(f.type).toUpperCase() === "VECTOR").length;
+    toast(`Loaded ${d.count || 0} fields (${nv}V / ${(d.count || 0) - nv}M) from ${source}.`);
   }
 
   // ── dataset list (text filter + category + coverage/value floors) ───────────────────
@@ -205,6 +211,9 @@ export function DataExplorer() {
       {/* context bar */}
       <div className="panel dx-ctx">
         <div className="dx-ctx-row">
+          <label className="fld"><span>Data source</span><select value={source} onChange={(e) => { const v=e.target.value as any; setSource(v); localStorage.setItem("ace2:data-source",v); }}>
+            <option value="hybrid">Local + refresh missing</option><option value="local">Local catalog</option><option value="live">Live BRAIN</option>
+          </select></label>
           <label className="fld"><span>Instrument</span>
             <select value={R.ctx.instrument} onChange={(e) => setCtxValid({ instrument: e.target.value })}>
               {insts.map((i) => <option key={i}>{i}</option>)}

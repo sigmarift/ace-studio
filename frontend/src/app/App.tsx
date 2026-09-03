@@ -5,8 +5,10 @@ import { Sidebar } from "./layout/Sidebar";
 import { Header } from "./layout/Header";
 import { CommandCenter } from "../features/command/CommandCenter";
 import { DataExplorer } from "../features/data/DataExplorer";
+import { CatalogSync } from "../features/catalog/CatalogSync";
 import { Generation } from "../features/generate/Generation";
 import { Simulation } from "../features/simulate/Simulation";
+import { GeneticOptimizer } from "../features/evolve/GeneticOptimizer";
 import { ResultsAnalytics } from "../features/results/ResultsAnalytics";
 import { Portfolio } from "../features/portfolio/Portfolio";
 import { PromptLibrary } from "../features/prompts/PromptLibrary";
@@ -31,8 +33,10 @@ import "./shell.css";
 const SCREENS: Record<string, ComponentType> = {
   "/": CommandCenter,
   "/data": DataExplorer,
+  "/catalog": CatalogSync,
   "/generate": Generation,
   "/simulate": Simulation,
+  "/evolve": GeneticOptimizer,
   "/results": ResultsAnalytics,
   "/portfolio": Portfolio,
   "/prompts": PromptLibrary,

@@ -829,10 +829,16 @@ def expand_templates(templates: list, field_ids: list, fields: list, vec_ops: li
                 depth += 1
             n = 0
             for combo in ordered:
-                mapping = {names[i]: variants(combo[i])[0] for i in range(len(names))}
-                e = _SLOT_RE.sub(lambda m: mapping[m.group(1)], t)
-                if e not in seen:
-                    seen.add(e); exprs.append(e); n += 1
+                # Each slot expands independently. If either {field} or {field2} is VECTOR,
+                # fan out over every selected vec_* reducer. User-entered custom ids remain
+                # MATRIX because their type cannot be verified locally.
+                for reduced in product(*(variants(fid) for fid in combo)):
+                    mapping = {names[i]: reduced[i] for i in range(len(names))}
+                    e = _SLOT_RE.sub(lambda m: mapping[m.group(1)], t)
+                    if e not in seen:
+                        seen.add(e); exprs.append(e); n += 1
+                    if n >= cap:
+                        break
                 if n >= cap:
                     break
     # Validate against ALL fields that can appear (field1 + field2 pools + any custom).

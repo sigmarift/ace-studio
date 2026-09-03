@@ -13,6 +13,7 @@ from pydantic import BaseModel
 
 from app.brain import engine
 from app.knowledge import service as knowledge
+from app.catalog import service as catalog
 
 PREFIX = "/api/data"
 router = APIRouter()
@@ -53,6 +54,7 @@ def datasets(region: str = "USA", universe: str = "TOP3000", delay: int = 1,
                   instrument_type=instrument_type, theme=theme, coverage_min=coverage_min,
                   value_min=value_min, category=category)
     _learn(knowledge.ingest_datasets, region, delay, instrument_type, universe, rows)
+    _learn(catalog.ingest_datasets, instrument_type, region, delay, universe, rows)
     return {"count": len(rows), "datasets": rows}
 
 
@@ -84,6 +86,12 @@ def datafields(req: FieldsReq):
     n_vec = int((df["type"].astype(str).str.upper() == "VECTOR").sum()) if "type" in df.columns else 0
     n_mat = int((df["type"].astype(str).str.upper() == "MATRIX").sum()) if "type" in df.columns else 0
     _learn(knowledge.ingest_fields, req.region, req.delay, req.dataset_ids, out)
+    # Preserve the full availability context in the normalized local catalog.
+    by_dataset = {}
+    for row in out:
+        by_dataset.setdefault(str(row.get("dataset_id") or (req.dataset_ids[0] if req.dataset_ids else "")), []).append(row)
+    for did, rows in by_dataset.items():
+        _learn(catalog.ingest_fields, req.instrument_type, req.region, req.delay, req.universe, did, rows)
     return engine._json_safe({
         "count": len(df), "fetched": raw, "duplicates": max(0, raw - len(df)),
         "vector": n_vec, "matrix": n_mat, "fields": out,

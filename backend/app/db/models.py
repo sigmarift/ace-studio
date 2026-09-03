@@ -59,6 +59,91 @@ class Field(Base):
     last_seen: Mapped[float] = mapped_column(Float, default=_now)
 
 
+class DatasetConcept(Base):
+    __tablename__ = "catalog_dataset_concepts"
+    dataset_id: Mapped[str] = mapped_column(String, primary_key=True)
+    name: Mapped[str] = mapped_column(String, default="")
+    description: Mapped[str] = mapped_column(Text, default="")
+    category: Mapped[str] = mapped_column(String, default="", index=True)
+    subcategory: Mapped[str] = mapped_column(String, default="", index=True)
+    first_seen: Mapped[float] = mapped_column(Float, default=_now)
+    last_seen: Mapped[float] = mapped_column(Float, default=_now)
+
+
+class DatasetAvailability(Base):
+    __tablename__ = "catalog_dataset_availability"
+    __table_args__ = (UniqueConstraint("dataset_id", "instrument", "region", "delay", "universe",
+                                      name="uq_catalog_dataset_context"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    dataset_id: Mapped[str] = mapped_column(String, index=True)
+    instrument: Mapped[str] = mapped_column(String, default="EQUITY", index=True)
+    region: Mapped[str] = mapped_column(String, index=True)
+    delay: Mapped[int] = mapped_column(Integer, index=True)
+    universe: Mapped[str] = mapped_column(String, index=True)
+    coverage: Mapped[float] = mapped_column(Float, default=0.0)
+    value_score: Mapped[float] = mapped_column(Float, default=0.0)
+    alpha_count: Mapped[int] = mapped_column(Integer, default=0)
+    available: Mapped[bool] = mapped_column(Boolean, default=True)
+    last_verified: Mapped[float] = mapped_column(Float, default=_now, index=True)
+
+
+class FieldConcept(Base):
+    __tablename__ = "catalog_field_concepts"
+    field_id: Mapped[str] = mapped_column(String, primary_key=True)
+    dataset_id: Mapped[str] = mapped_column(String, index=True)
+    description: Mapped[str] = mapped_column(Text, default="")
+    type: Mapped[str] = mapped_column(String, default="MATRIX", index=True)
+    prefix: Mapped[str] = mapped_column(String, default="", index=True)
+    nature: Mapped[str] = mapped_column(String, default="", index=True)
+    first_seen: Mapped[float] = mapped_column(Float, default=_now)
+    last_seen: Mapped[float] = mapped_column(Float, default=_now)
+
+
+class FieldAvailability(Base):
+    __tablename__ = "catalog_field_availability"
+    __table_args__ = (UniqueConstraint("field_id", "instrument", "region", "delay", "universe",
+                                      name="uq_catalog_field_context"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    field_id: Mapped[str] = mapped_column(String, index=True)
+    instrument: Mapped[str] = mapped_column(String, default="EQUITY", index=True)
+    region: Mapped[str] = mapped_column(String, index=True)
+    delay: Mapped[int] = mapped_column(Integer, index=True)
+    universe: Mapped[str] = mapped_column(String, index=True)
+    coverage: Mapped[float] = mapped_column(Float, default=0.0)
+    alpha_count: Mapped[int] = mapped_column(Integer, default=0)
+    is_virgin: Mapped[bool] = mapped_column(Boolean, default=False)
+    available: Mapped[bool] = mapped_column(Boolean, default=True)
+    last_verified: Mapped[float] = mapped_column(Float, default=_now, index=True)
+
+
+class CatalogSyncRun(Base):
+    __tablename__ = "catalog_sync_runs"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    created_at: Mapped[float] = mapped_column(Float, default=_now, index=True)
+    updated_at: Mapped[float] = mapped_column(Float, default=_now)
+    status: Mapped[str] = mapped_column(String, default="planned", index=True)
+    scope_json: Mapped[str] = mapped_column(Text, default="{}")
+    request_budget: Mapped[int] = mapped_column(Integer, default=100)
+    requests_used: Mapped[int] = mapped_column(Integer, default=0)
+    error: Mapped[str] = mapped_column(Text, default="")
+
+
+class CatalogSyncTask(Base):
+    __tablename__ = "catalog_sync_tasks"
+    __table_args__ = (UniqueConstraint("run_id", "kind", "context_key", "target_id",
+                                      name="uq_catalog_sync_task"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    run_id: Mapped[int] = mapped_column(Integer, index=True)
+    kind: Mapped[str] = mapped_column(String, index=True)  # datasets|fields
+    context_key: Mapped[str] = mapped_column(String, index=True)
+    target_id: Mapped[str] = mapped_column(String, default="")
+    status: Mapped[str] = mapped_column(String, default="pending", index=True)
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    records: Mapped[int] = mapped_column(Integer, default=0)
+    error: Mapped[str] = mapped_column(Text, default="")
+    updated_at: Mapped[float] = mapped_column(Float, default=_now)
+
+
 class Usage(Base):
     """Per-user usage counters (operators / fields / categories / datasets / regions), the
     substrate for the diversity engine. Populated as generation and simulation land."""
@@ -105,6 +190,32 @@ class SavedHypothesis(Base):
     payload_json: Mapped[str] = mapped_column(Text, default="{}")
     context_json: Mapped[str] = mapped_column(Text, default="{}")
     use_count: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class EvolutionRun(Base):
+    __tablename__ = "evolution_runs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    created_at: Mapped[float] = mapped_column(Float, default=_now, index=True)
+    updated_at: Mapped[float] = mapped_column(Float, default=_now)
+    status: Mapped[str] = mapped_column(String, default="running", index=True)
+    hypothesis: Mapped[str] = mapped_column(Text, default="")
+    protocol_json: Mapped[str] = mapped_column(Text, default="{}")
+    result_json: Mapped[str] = mapped_column(Text, default="{}")
+
+
+class EvolutionIndividual(Base):
+    __tablename__ = "evolution_individuals"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    run_id: Mapped[int] = mapped_column(Integer, index=True)
+    generation: Mapped[int] = mapped_column(Integer, default=0, index=True)
+    expression: Mapped[str] = mapped_column(Text)
+    parent_expression: Mapped[str] = mapped_column(Text, default="")
+    mutation: Mapped[str] = mapped_column(String, default="seed")
+    metrics_json: Mapped[str] = mapped_column(Text, default="{}")
+    pareto_rank: Mapped[int] = mapped_column(Integer, default=999)
+    survived: Mapped[bool] = mapped_column(Boolean, default=False)
 
 
 class SimResult(Base):

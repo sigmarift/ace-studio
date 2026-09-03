@@ -1,0 +1,330 @@
+from __future__ import annotations
+
+import json
+import random
+import re
+import time
+
+from sqlalchemy import desc, select
+
+from app.brain import engine
+from app.db import models as M
+from app.db.base import SessionLocal
+from app.generation import service as gen
+from app.simulation import service as sim
+import validator as V
+
+
+WINDOWS = [2, 5, 10, 20, 40, 60, 90, 120, 180, 252]
+GROUPS = ["subindustry", "industry", "sector", "market"]
+OP_ALTERNATIVES = {
+    "rank": ["zscore", "scale"], "zscore": ["rank", "scale"], "scale": ["rank", "zscore"],
+    "ts_rank": ["ts_zscore", "ts_scale", "ts_delta"],
+    "ts_zscore": ["ts_rank", "ts_scale", "ts_delta"],
+    "ts_scale": ["ts_rank", "ts_zscore", "ts_delta"],
+    "ts_mean": ["ts_median", "ts_sum"], "ts_median": ["ts_mean"], "ts_sum": ["ts_mean"],
+    "ts_std_dev": ["ts_av_diff"], "ts_av_diff": ["ts_std_dev"],
+    "group_rank": ["group_zscore", "group_scale"],
+    "group_zscore": ["group_rank", "group_scale"], "group_scale": ["group_rank", "group_zscore"],
+    "vec_avg": ["vec_sum", "vec_norm", "vec_max", "vec_min"],
+    "vec_sum": ["vec_avg", "vec_norm"], "vec_max": ["vec_avg", "vec_min"], "vec_min": ["vec_avg", "vec_max"],
+}
+
+
+def create_run(protocol: dict) -> int:
+    with SessionLocal() as db:
+        row = M.EvolutionRun(hypothesis=protocol.get("hypothesis", ""),
+                             protocol_json=json.dumps(protocol), status="running")
+        db.add(row); db.commit(); db.refresh(row); return row.id
+
+
+def _replace_word(expr: str, old: str, new: str) -> str:
+    return re.sub(r"(?<![\w.])" + re.escape(old) + r"(?![\w])", new, expr, count=1)
+
+
+def _mutate(expr: str, fields: list, rng: random.Random, mate: str = "") -> tuple[str, str]:
+    choices = ["window", "field", "operator", "sign", "group"]
+    if mate and mate != expr: choices.append("crossover")
+    kind = rng.choice(choices)
+    out = expr
+    if kind == "window":
+        nums = list(re.finditer(r"(?<![\w.])(?:2|3|4|5|10|20|40|60|90|120|180|252)(?![\w.])", expr))
+        if nums:
+            m = rng.choice(nums); new = str(rng.choice([x for x in WINDOWS if str(x) != m.group()]))
+            out = expr[:m.start()] + new + expr[m.end():]
+            return out, f"window {m.group()}→{new}"
+    elif kind == "field":
+        types = {f.get("id"): str(f.get("type", "MATRIX")).upper() for f in fields}
+        used = gen._fields_in(expr, set(types))
+        if used:
+            old = rng.choice(used); pool = [f for f, t in types.items() if t == types.get(old) and f != old]
+            if pool:
+                new = rng.choice(pool); return _replace_word(expr, old, new), f"field {old}→{new}"
+    elif kind == "operator":
+        used = [o for o in gen._operators_in(expr) if o in OP_ALTERNATIVES]
+        if used:
+            old = rng.choice(used); new = rng.choice(OP_ALTERNATIVES[old])
+            return re.sub(r"(?<![\w.])" + re.escape(old) + r"(?=\s*\()", new, expr, count=1), f"operator {old}→{new}"
+    elif kind == "sign":
+        return f"-({expr})" if not expr.startswith("-(") else expr[2:-1], "invert expected sign"
+    elif kind == "group":
+        present = [g for g in GROUPS if re.search(r"(?<![\w.])" + g + r"(?![\w])", expr)]
+        if present:
+            old = rng.choice(present); new = rng.choice([g for g in GROUPS if g != old])
+            return _replace_word(expr, old, new), f"group {old}→{new}"
+    elif kind == "crossover":
+        return f"add({expr}, {mate})", "crossover: combine two same-thesis parents"
+    return f"rank({expr})", "cross-sectional normalization"
+
+
+def _valid_candidates(candidates: list[dict], fields: list, max_ops: int, categories: dict | None = None) -> list[dict]:
+    multi = any(len(set(gen._fields_in(c["expression"], {f.get("id") for f in fields}))) > 1 for c in candidates)
+    checked = gen.validate_expressions([c["expression"] for c in candidates], fields, max_ops, multi)
+    out = [c for c, verdict in zip(candidates, checked["results"])
+           if verdict["ok"] and not _structurally_redundant(c["expression"])]
+    if categories:
+        ids = {f.get("id") for f in fields}
+        out = [c for c in out if len({categories.get(fid) for fid in gen._fields_in(c["expression"], ids)
+                                      if categories.get(fid)}) <= 2]
+    return out
+
+
+def _structurally_redundant(expression: str) -> bool:
+    """Reject algebraic/idempotent shapes that pass syntax checks but add no information."""
+    try: root = V.parse(expression)
+    except Exception: return True
+    stack = [root]
+    idempotent = {"rank", "zscore", "scale"}
+    while stack:
+        node = stack.pop()
+        if isinstance(node, V.Call):
+            pos = [x for x in node.args if not isinstance(x, V.KwArg)]
+            if node.name in idempotent and pos and isinstance(pos[0], V.Call) and pos[0].name == node.name:
+                return True
+            if node.name in {"add", "subtract", "multiply", "divide"} and len(pos) >= 2 and repr(pos[0]) == repr(pos[1]):
+                return True
+            stack.extend(node.args)
+        elif isinstance(node, V.KwArg): stack.append(node.value)
+        elif isinstance(node, V.Unary): stack.append(node.operand)
+        elif isinstance(node, V.BinOp):
+            if node.op in {"-", "/"} and repr(node.left) == repr(node.right): return True
+            stack.extend([node.left, node.right])
+        elif isinstance(node, V.Seq): stack.extend(node.statements)
+    return False
+
+
+def _complexity(expression: str) -> int:
+    try: return V._count_calls(V.parse(expression), ignore_prefixes=("vec_",))
+    except Exception: return 999
+
+
+def _thesis_review(candidates: list[dict], hypothesis: str, fields: list, chain) -> list[dict]:
+    """Keep only mutations that still test the declared thesis; syntax validity alone cannot
+    detect a semantic mutation that silently changes the research question."""
+    if not candidates: return []
+    field_text = gen._field_summary(fields, {}, max_fields=80)
+    lines = "\n".join(f"{i}|||{c['expression']}" for i, c in enumerate(candidates))
+    prompt = ("You are the semantic boundary of a genetic alpha experiment. Decide whether each candidate still "
+              "tests the FIXED hypothesis using fields whose descriptions support the mechanism. DROP blind field "
+              "substitution, changed economic sign without justification, timing leakage, redundant crossover, "
+              "and transformations that change the thesis. Be conservative.\nFIXED HYPOTHESIS:\n" + hypothesis +
+              "\nFIELDS:\n" + field_text + "\nCANDIDATES:\n" + lines +
+              "\nReturn ONLY a JSON array with one string per candidate: index|||KEEP or DROP|||short reason")
+    import llm_providers as L
+    res = L.MultiLLM(chain).generate_list(prompt, n=len(candidates))
+    keep = set(); parsed = 0
+    for item in res.expressions:
+        parts = [x.strip() for x in str(item).split("|||")]
+        if len(parts) >= 2 and parts[0].isdigit() and parts[1].upper() in {"KEEP", "DROP"}:
+            parsed += 1
+            if parts[1].upper() == "KEEP": keep.add(int(parts[0]))
+    return [c for i, c in enumerate(candidates) if i in keep] if parsed else candidates
+
+
+def _aggregate(rows: list[dict], expr: str, parent: str, mutation: str) -> dict:
+    rr = [r for r in rows if r.get("expr") == expr]
+    def vals(k): return [abs(float(r[k])) for r in rr if r.get(k) is not None]
+    mean = lambda xs: sum(xs) / len(xs) if xs else 0.0
+    sharpe, fitness, turnover, returns, margin, drawdown = vals("sharpe"), vals("fitness"), vals("turnover"), vals("returns"), vals("margin"), vals("drawdown")
+    corr = vals("prod_corr") + vals("self_corr")
+    complexity = _complexity(expr)
+    stability = 1.0 / (1.0 + (max(fitness) - min(fitness) if len(fitness) > 1 else 0.0))
+    return {"expression": expr, "parent": parent, "mutation": mutation,
+            "sharpe": mean(sharpe), "fitness": mean(fitness), "turnover": mean(turnover),
+            "returns": mean(returns), "margin": mean(margin), "drawdown": mean(drawdown), "stability": stability,
+            "correlation": max(corr) if corr else 0.0,
+            "complexity": complexity, "passed_configs": sum(1 for r in rr if r.get("passed")),
+            "configs": len(rr), "alpha_ids": [r.get("alpha_id") for r in rr if r.get("alpha_id")]}
+
+
+def _novelty(expr: str, population: list[dict]) -> float:
+    a = set(gen._operators_in(expr) + gen._leaf_idents(expr))
+    others = [set(gen._operators_in(x["expression"]) + gen._leaf_idents(x["expression"])) for x in population if x["expression"] != expr]
+    if not others: return 1.0
+    sims = [len(a & b) / max(1, len(a | b)) for b in others]
+    return 1.0 - max(sims)
+
+
+def _dominates(a: dict, b: dict) -> bool:
+    maximize = ("sharpe", "fitness", "returns", "margin", "stability", "novelty")
+    minimize = ("turnover", "drawdown", "correlation", "complexity")
+    no_worse = all(a[k] >= b[k] for k in maximize) and all(a[k] <= b[k] for k in minimize)
+    better = any(a[k] > b[k] for k in maximize) or any(a[k] < b[k] for k in minimize)
+    return no_worse and better
+
+
+def _pareto(pop: list[dict]) -> list[dict]:
+    remaining = list(pop); ranked = []; rank = 0
+    while remaining:
+        front = [x for x in remaining if not any(_dominates(y, x) for y in remaining if y is not x)]
+        for x in front: x["pareto_rank"] = rank
+        ranked.extend(front); remaining = [x for x in remaining if x not in front]; rank += 1
+    for x in ranked:
+        x["selection_score"] = (x["fitness"] * 2 + x["sharpe"] + x["stability"] + x["novelty"]
+                                - x["turnover"] - x["drawdown"] - x["correlation"] - 0.08 * x["complexity"])
+    return sorted(ranked, key=lambda x: (x["pareto_rank"], -x["selection_score"]))
+
+
+def _save_generation(run_id: int, generation: int, pop: list[dict], survivors: set[str]):
+    with SessionLocal() as db:
+        for x in pop:
+            db.add(M.EvolutionIndividual(run_id=run_id, generation=generation, expression=x["expression"],
+                    parent_expression=x.get("parent", ""), mutation=x.get("mutation", ""),
+                    metrics_json=json.dumps(x), pareto_rank=x.get("pareto_rank", 999),
+                    survived=x["expression"] in survivors))
+        db.commit()
+
+
+def run_evolution(*, run_id: int, protocol: dict, progress, should_cancel) -> dict:
+    rng = random.Random(run_id)
+    fields = list(protocol["fields"]); max_ops = protocol["max_operators"]
+    policy = protocol.get("catalog_policy", "selected")
+    if policy != "selected":
+        try:
+            from app.catalog.service import compatible_fields
+            expanded = {f.get("id"): f for f in fields}
+            for base in list(fields):
+                p = "semantic" if policy == "underexplored" else policy
+                for f in compatible_fields(base.get("id"), protocol["instrument"], protocol["region"],
+                    protocol["delay"], protocol["universes"][0], p, protocol.get("max_catalog_fields", 40)):
+                    expanded.setdefault(f["id"], f)
+            fields = list(expanded.values())[:len(protocol["fields"]) + protocol.get("max_catalog_fields", 40)]
+            if policy == "underexplored": fields.sort(key=lambda f: int(f.get("alphaCount") or 0))
+        except Exception: pass
+    categories = dict(protocol.get("categories") or {})
+    categories.update({f["id"]: f.get("category", "") for f in fields if f.get("category")})
+    protocol["categories"] = categories
+    protocol["effective_field_count"] = len(fields)
+    seeds = list(dict.fromkeys(e.strip() for e in protocol["expressions"] if e.strip()))
+    checked = gen.validate_expressions(seeds, fields, max_ops, multi_field=True)
+    seeds = [x["expr"] for x in checked["results"] if x["ok"]]
+    if not seeds: raise RuntimeError("None of the seed expressions passed validation with the selected fields.")
+    pop_size = protocol["population_size"]; elite_n = min(protocol["elite_size"], pop_size)
+    budget = protocol["max_evaluations"]; evaluated: set[str] = set(); parents = seeds
+    configs_per_expression = max(1, len(protocol["universes"]) * len(protocol["neutralizations"]))
+    used_budget = 0
+    history = []; final = []; archive: dict[str, dict] = {}
+    try:
+        for generation in range(protocol["generations"]):
+            if should_cancel() or used_budget >= budget: break
+            candidates = [{"expression": e, "parent": "", "mutation": "seed" if generation == 0 else "elite"} for e in parents]
+            attempts = 0
+            while len(candidates) < pop_size and attempts < pop_size * 15:
+                attempts += 1; parent = rng.choice(parents); mate = rng.choice(parents)
+                # Crossover needs two distinct parents. Combining a sole parent with itself creates
+                # an identity-equivalent expression that can look novel syntactically without adding signal.
+                if mate == parent or rng.random() <= float(protocol.get("mutation_rate", .8)):
+                    child, mutation = _mutate(parent, fields, rng, mate)
+                else:
+                    child, mutation = f"add({parent}, {mate})", "crossover: combine same-thesis parents"
+                if child not in evaluated and all(c["expression"] != child for c in candidates):
+                    candidates.append({"expression": child, "parent": parent, "mutation": mutation})
+            candidates = _valid_candidates(candidates, fields, max_ops, protocol.get("categories"))
+            remaining_exprs = max(0, (budget - used_budget) // configs_per_expression)
+            candidates = [c for c in candidates if c["expression"] not in evaluated][:remaining_exprs]
+            if not candidates: break
+            # The economic critic is an additional pre-simulation screen. A provider failure does not
+            # destroy the run; deterministic validation remains authoritative.
+            if protocol.get("economic_review"):
+                try:
+                    import llm_providers as L, keys as keymgr
+                    chain = L.default_chain(keymgr.get_preferred())
+                    if chain:
+                        kept, _ = gen._economic_review([c["expression"] for c in candidates], fields,
+                            protocol["region"], protocol["delay"], protocol["instrument"], chain,
+                            progress=lambda **k: None)
+                        candidates = [c for c in candidates if c["expression"] in set(kept)]
+                        candidates = _thesis_review(candidates, protocol["hypothesis"], fields, chain)
+                except Exception: pass
+            if not candidates: break
+            progress(total=budget, done=used_budget, message=f"generation {generation + 1}: simulating {len(candidates)} valid mutations…")
+            result = sim.run_simulation(expressions=[c["expression"] for c in candidates],
+                region=protocol["region"], delay=protocol["delay"], instrument=protocol["instrument"],
+                universes=protocol["universes"], neutralizations=protocol["neutralizations"],
+                decay=protocol["decay"], truncation=protocol["truncation"], test_period="P0Y",
+                pasteurization="ON", unit_handling="VERIFY", nan_handling="OFF", max_trade="OFF",
+                visualization=False, concurrency=protocol["concurrency"], limit_of_multi=10,
+                max_turnover=.70, min_sharpe=sim.gate_thresholds(protocol["delay"])["sharpe"],
+                min_fitness=sim.gate_thresholds(protocol["delay"])["fitness"], max_corr=.70,
+                tag="", winner_tag="", winner_color="GREEN", tag_winners_above=1.0,
+                check_submission=protocol.get("correlation_checks", False), get_pnl=False, get_stats=False,
+                progress=lambda **k: None, should_cancel=should_cancel)
+            evaluated.update(c["expression"] for c in candidates)
+            used_budget += int(result.get("configs", len(candidates) * configs_per_expression))
+            scored = [_aggregate(result.get("results", []), c["expression"], c["parent"], c["mutation"]) for c in candidates]
+            for x in scored: x["novelty"] = _novelty(x["expression"], scored)
+            archive.update({x["expression"]: x for x in scored})
+            combined = list(archive.values())
+            for x in combined: x["novelty"] = _novelty(x["expression"], combined)
+            final = _pareto(combined); parents = [x["expression"] for x in final[:elite_n]]
+            survivors = set(parents); _save_generation(run_id, generation, scored, survivors)
+            history.append({"generation": generation, "evaluated": len(scored), "survivors": final[:elite_n]})
+            progress(total=budget, done=used_budget, log=f"generation {generation + 1}: {len(scored)} new, {len(parents)} Pareto survivors from {len(archive)} total")
+        robustness = None
+        if protocol.get("final_walk_forward") and final:
+            ids = {f.get("id") for f in fields if f.get("id")}
+            _, d0, u0 = engine.valid_combo(protocol["instrument"], protocol["region"], 0, "TOP3000")
+            _, d1, u1 = engine.valid_combo(protocol["instrument"], protocol["region"], 1, "TOP3000")
+            common = ids if d0 == 0 and d1 == 1 else set()
+            if common:
+                common &= engine.datafields_present(protocol["region"], 0, u0, protocol["instrument"], ids)
+                common &= engine.datafields_present(protocol["region"], 1, u1, protocol["instrument"], ids)
+            if common == ids:
+                robustness = sim.run_walk_forward(expressions=[x["expression"] for x in final[:elite_n]],
+                    region=protocol["region"], instrument=protocol["instrument"],
+                    neutralizations=protocol["neutralizations"], decay=protocol["decay"],
+                    truncation=protocol["truncation"], concurrency=protocol["concurrency"], limit_of_multi=10,
+                    tag="", winner_tag="", progress=lambda **k: None, should_cancel=should_cancel)
+            else: robustness = {"skipped": "delay 0 and delay 1 do not share every selected datafield"}
+        out = {"run_id": run_id, "hypothesis": protocol["hypothesis"], "evaluations": used_budget,
+               "budget": budget, "generations": history, "pareto_survivors": final[:elite_n],
+               "robustness": robustness, "cancelled": should_cancel()}
+        with SessionLocal() as db:
+            row = db.get(M.EvolutionRun, run_id); row.status = "cancelled" if should_cancel() else "done"
+            row.updated_at = time.time(); row.result_json = json.dumps(out); db.commit()
+        return out
+    except Exception:
+        with SessionLocal() as db:
+            row = db.get(M.EvolutionRun, run_id)
+            if row: row.status = "error"; row.updated_at = time.time(); db.commit()
+        raise
+
+
+def list_runs(limit=30) -> list:
+    with SessionLocal() as db:
+        rows = db.scalars(select(M.EvolutionRun).order_by(desc(M.EvolutionRun.created_at)).limit(limit)).all()
+        return [{"id": r.id, "created_at": r.created_at, "status": r.status, "hypothesis": r.hypothesis,
+                 "protocol": json.loads(r.protocol_json or "{}"), "result": json.loads(r.result_json or "{}")} for r in rows]
+
+
+def get_run(run_id: int) -> dict | None:
+    with SessionLocal() as db:
+        run = db.get(M.EvolutionRun, run_id)
+        if not run: return None
+        inds = db.scalars(select(M.EvolutionIndividual).where(M.EvolutionIndividual.run_id == run_id)
+                          .order_by(M.EvolutionIndividual.generation, M.EvolutionIndividual.pareto_rank)).all()
+        return {"id": run.id, "status": run.status, "hypothesis": run.hypothesis,
+                "protocol": json.loads(run.protocol_json or "{}"), "result": json.loads(run.result_json or "{}"),
+                "individuals": [{"generation": x.generation, "expression": x.expression,
+                    "parent": x.parent_expression, "mutation": x.mutation, "pareto_rank": x.pareto_rank,
+                    "survived": x.survived, "metrics": json.loads(x.metrics_json or "{}")} for x in inds]}
