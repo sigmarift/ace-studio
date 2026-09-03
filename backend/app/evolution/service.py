@@ -42,28 +42,40 @@ def _replace_word(expr: str, old: str, new: str) -> str:
     return re.sub(r"(?<![\w.])" + re.escape(old) + r"(?![\w])", new, expr, count=1)
 
 
-def _mutate(expr: str, fields: list, rng: random.Random, mate: str = "") -> tuple[str, str]:
-    choices = ["window", "field", "operator", "sign", "group"]
-    if mate and mate != expr: choices.append("crossover")
+def _mutate(expr: str, fields: list, rng: random.Random, mate: str = "", direction: dict | None = None) -> tuple[str, str]:
+    direction = direction or {}
+    requested = direction.get("allowed_mutations", ["window", "field", "operator", "sign", "group"])
+    choices = [x for x in requested if x in {"window", "field", "operator", "sign", "group"}]
+    if mate and mate != expr and (not direction or "crossover" in requested): choices.append("crossover")
+    if not choices: return expr, "no permitted mutation available"
     kind = rng.choice(choices)
     out = expr
     if kind == "window":
         nums = list(re.finditer(r"(?<![\w.])(?:2|3|4|5|10|20|40|60|90|120|180|252)(?![\w.])", expr))
         if nums:
-            m = rng.choice(nums); new = str(rng.choice([x for x in WINDOWS if str(x) != m.group()]))
+            m = rng.choice(nums)
+            allowed_windows = [int(x) for x in direction.get("windows", WINDOWS) if int(x) in WINDOWS]
+            pool = [x for x in (allowed_windows or WINDOWS) if str(x) != m.group()]
+            if not pool: return expr, "window unchanged"
+            new = str(rng.choice(pool))
             out = expr[:m.start()] + new + expr[m.end():]
             return out, f"window {m.group()}→{new}"
     elif kind == "field":
         types = {f.get("id"): str(f.get("type", "MATRIX")).upper() for f in fields}
         used = gen._fields_in(expr, set(types))
         if used:
-            old = rng.choice(used); pool = [f for f, t in types.items() if t == types.get(old) and f != old]
+            forbidden = set(direction.get("forbidden_fields", []))
+            old = rng.choice(used); pool = [f for f, t in types.items() if t == types.get(old) and f != old and f not in forbidden]
             if pool:
                 new = rng.choice(pool); return _replace_word(expr, old, new), f"field {old}→{new}"
     elif kind == "operator":
         used = [o for o in gen._operators_in(expr) if o in OP_ALTERNATIVES]
         if used:
-            old = rng.choice(used); new = rng.choice(OP_ALTERNATIVES[old])
+            old = rng.choice(used)
+            allowed_ops = set(direction.get("operators", []))
+            pool = [x for x in OP_ALTERNATIVES[old] if not allowed_ops or x in allowed_ops]
+            if not pool: return expr, "operator unchanged"
+            new = rng.choice(pool)
             return re.sub(r"(?<![\w.])" + re.escape(old) + r"(?=\s*\()", new, expr, count=1), f"operator {old}→{new}"
     elif kind == "sign":
         return f"-({expr})" if not expr.startswith("-(") else expr[2:-1], "invert expected sign"
@@ -74,6 +86,8 @@ def _mutate(expr: str, fields: list, rng: random.Random, mate: str = "") -> tupl
             return _replace_word(expr, old, new), f"group {old}→{new}"
     elif kind == "crossover":
         return f"add({expr}, {mate})", "crossover: combine two same-thesis parents"
+    if direction:
+        return expr, "no permitted mutation available"
     return f"rank({expr})", "cross-sectional normalization"
 
 
@@ -195,6 +209,92 @@ def _save_generation(run_id: int, generation: int, pop: list[dict], survivors: s
         db.commit()
 
 
+def _deep_values(value, keys: set[str], out=None):
+    if out is None: out = {}
+    if isinstance(value, dict):
+        for k, v in value.items():
+            if str(k).lower() in keys and not isinstance(v, (dict, list)) and str(k).lower() not in out:
+                out[str(k).lower()] = v
+            _deep_values(v, keys, out)
+    elif isinstance(value, list):
+        for v in value: _deep_values(v, keys, out)
+    return out
+
+
+def import_alpha_seeds(alpha_ids: list[str], fields: list[dict], instrument: str, region: str,
+                       delay: int, universe: str, progress=lambda **k: None) -> dict:
+    from app.research.service import fetch_alpha
+    ids = list(dict.fromkeys(str(x).strip() for x in alpha_ids if str(x).strip()))
+    selected = {f.get("id"): f for f in fields}
+    try:
+        from app.catalog.service import local_fields
+        catalog = {f["id"]: f for f in local_fields([], instrument, region, delay, universe)}
+    except Exception:
+        catalog = {}
+    sources = []
+    group_ids = {"market", "sector", "industry", "subindustry", "country", "exchange"}
+    for i, aid in enumerate(ids):
+        progress(total=len(ids), done=i, message=f"fetching BRAIN alpha {aid}…")
+        source = fetch_alpha(aid); expr = source.get("expression", "")
+        leaves = [x for x in gen._leaf_idents(expr) if x.lower() not in group_ids]
+        resolved = [selected.get(x) or catalog.get(x) for x in leaves]
+        unresolved = [x for x, f in zip(leaves, resolved) if not f]
+        raw = source.get("raw", {})
+        settings = _deep_values(raw, {"region", "delay", "universe", "neutralization", "decay", "truncation", "pasteurization", "nanhandling"})
+        metrics = _deep_values(raw, {"sharpe", "fitness", "turnover", "returns", "margin", "drawdown"})
+        sources.append({"alpha_id": aid, "expression": expr, "fields": leaves, "resolved_fields": [f for f in resolved if f],
+                        "unresolved_fields": unresolved, "settings": settings, "metrics": metrics})
+    progress(total=len(ids), done=len(ids), message=f"imported {len(sources)} alpha seed(s)")
+    return {"sources": sources, "expressions": [x["expression"] for x in sources if x["expression"]],
+            "unresolved_fields": sorted({f for x in sources for f in x["unresolved_fields"]})}
+
+
+def available_alpha_seeds(limit: int = 100) -> list[dict]:
+    """Previously simulated/passed alpha IDs are a quick picker; arbitrary submitted IDs remain importable."""
+    with SessionLocal() as db:
+        rows = db.scalars(select(M.SimResult).where(M.SimResult.alpha_id != "")
+            .order_by(desc(M.SimResult.passed_gate), desc(M.SimResult.created_at)).limit(max(1, min(limit, 500)))).all()
+    return [{"alpha_id": x.alpha_id, "expression": x.expression, "region": x.region, "delay": x.delay,
+             "universe": x.universe, "neutralization": x.neutralization, "sharpe": x.sharpe,
+             "fitness": x.fitness, "turnover": x.turnover, "passed": x.passed_gate} for x in rows]
+
+
+def suggest_direction(*, hypothesis: str, expressions: list[str], fields: list[dict], categories: dict,
+                      region: str, delay: int, instrument: str, universes: list[str], baselines: list[dict]) -> dict:
+    import llm_providers as L, keys as keymgr
+    chain = L.default_chain(keymgr.get_preferred())
+    if not chain: raise RuntimeError("No LLM providers set up. Add an API key in Settings.")
+    prompt = ("You are designing ONE bounded genetic-search protocol for WorldQuant BRAIN FastExpr alphas. "
+        "Preserve the economic thesis and reduce wasted simulations. Use field descriptions and source-alpha metrics. "
+        "Do not optimize toward one historical metric or recommend blind field substitution. Return ONLY a JSON array "
+        "of strings using KEY|||VALUE. Required keys: HYPOTHESIS, OBJECTIVE, MUTATIONS (comma list from window,field,operator,sign,group,crossover), "
+        "WINDOWS (comma-separated values chosen from 2,5,10,20,40,60,90,120,180,252), OPERATORS (comma list), "
+        "FORBIDDEN_FIELDS (comma list), POPULATION, GENERATIONS, MAX_OPERATORS, MUTATION_RATE, RATIONALE, FALSIFICATION.\n"
+        f"Context: {instrument} {region} D{delay}; universes={universes}.\nCurrent thesis: {hypothesis or '(derive from source mechanism)'}.\n"
+        f"Seeds: {json.dumps(expressions)}\nBaselines: {json.dumps(baselines)[:12000]}\nFields:\n"
+        + gen._field_summary(fields, categories, max_fields=100))
+    res = L.MultiLLM(chain).generate_list(prompt, n=12)
+    raw = {}
+    for item in res.expressions:
+        parts = str(item).split("|||", 1)
+        if len(parts) == 2: raw[parts[0].strip().upper()] = parts[1].strip()
+    csv = lambda key: [x.strip() for x in raw.get(key, "").split(",") if x.strip()]
+    def number(key, default, cast=float):
+        try: return cast(raw.get(key, default))
+        except (TypeError, ValueError): return default
+    direction = {"hypothesis": raw.get("HYPOTHESIS", hypothesis), "objective": raw.get("OBJECTIVE", "balanced robustness"),
+        "allowed_mutations": csv("MUTATIONS") or ["window", "field", "operator", "group"],
+        "windows": [int(x) for x in csv("WINDOWS") if x.isdigit() and int(x) in WINDOWS] or WINDOWS,
+        "operators": csv("OPERATORS"), "forbidden_fields": csv("FORBIDDEN_FIELDS"),
+        "population_size": max(4, min(40, number("POPULATION", 12, int))),
+        "generations": max(1, min(20, number("GENERATIONS", 4, int))),
+        "max_operators": max(1, min(20, number("MAX_OPERATORS", 6, int))),
+        "mutation_rate": max(.05, min(1.0, number("MUTATION_RATE", .8))),
+        "rationale": raw.get("RATIONALE", ""), "falsification": raw.get("FALSIFICATION", ""),
+        "provider": res.provider, "model": res.model}
+    return direction
+
+
 def run_evolution(*, run_id: int, protocol: dict, progress, should_cancel) -> dict:
     rng = random.Random(run_id)
     fields = list(protocol["fields"]); max_ops = protocol["max_operators"]
@@ -234,7 +334,7 @@ def run_evolution(*, run_id: int, protocol: dict, progress, should_cancel) -> di
                 # Crossover needs two distinct parents. Combining a sole parent with itself creates
                 # an identity-equivalent expression that can look novel syntactically without adding signal.
                 if mate == parent or rng.random() <= float(protocol.get("mutation_rate", .8)):
-                    child, mutation = _mutate(parent, fields, rng, mate)
+                    child, mutation = _mutate(parent, fields, rng, mate, protocol.get("direction"))
                 else:
                     child, mutation = f"add({parent}, {mate})", "crossover: combine same-thesis parents"
                 if child not in evaluated and all(c["expression"] != child for c in candidates):
@@ -296,6 +396,14 @@ def run_evolution(*, run_id: int, protocol: dict, progress, should_cancel) -> di
                     truncation=protocol["truncation"], concurrency=protocol["concurrency"], limit_of_multi=10,
                     tag="", winner_tag="", progress=lambda **k: None, should_cancel=should_cancel)
             else: robustness = {"skipped": "delay 0 and delay 1 do not share every selected datafield"}
+        baselines = protocol.get("baselines", [])
+        for survivor in final[:elite_n]:
+            base = next((b for b in baselines if b.get("expression") == survivor.get("expression")), baselines[0] if baselines else None)
+            if base:
+                metrics = base.get("metrics", {})
+                survivor["baseline"] = {"alpha_id": base.get("alpha_id"), "expression": base.get("expression"), "metrics": metrics}
+                survivor["baseline_delta"] = {k: survivor.get(k, 0) - float(metrics.get(k) or 0)
+                    for k in ("sharpe", "fitness", "turnover", "returns", "margin", "drawdown")}
         out = {"run_id": run_id, "hypothesis": protocol["hypothesis"], "evaluations": used_budget,
                "budget": budget, "generations": history, "pareto_survivors": final[:elite_n],
                "robustness": robustness, "cancelled": should_cancel()}

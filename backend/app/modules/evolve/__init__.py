@@ -34,6 +34,54 @@ class EvolveReq(BaseModel):
     final_walk_forward: bool = False
     catalog_policy: str = "selected"  # selected|same_dataset|semantic|underexplored
     max_catalog_fields: int = Field(40, ge=1, le=300)
+    direction: dict = {}
+    baselines: list[dict] = []
+
+
+class AlphaSeedReq(BaseModel):
+    alpha_ids: list[str]
+    fields: list[dict] = []
+    instrument: str = "EQUITY"
+    region: str = "USA"
+    delay: int = 1
+    universe: str = "TOP3000"
+
+
+class DirectionReq(BaseModel):
+    hypothesis: str = ""
+    expressions: list[str]
+    fields: list[dict]
+    categories: dict[str, str] = {}
+    instrument: str = "EQUITY"
+    region: str = "USA"
+    delay: int = 1
+    universes: list[str] = ["TOP3000"]
+    baselines: list[dict] = []
+
+
+@router.post("/seeds/import")
+def import_seeds(req: AlphaSeedReq):
+    if not req.alpha_ids: raise HTTPException(400, "Enter at least one BRAIN alpha ID.")
+    def task(progress, should_cancel):
+        return service.import_alpha_seeds(req.alpha_ids, req.fields, req.instrument, req.region,
+                                          req.delay, req.universe, progress)
+    return {"job_id": jobs.submit("import-alpha-seeds", task)}
+
+
+@router.get("/seeds/available")
+def available_seeds(limit: int = 100): return {"alphas": service.available_alpha_seeds(limit)}
+
+
+@router.post("/direction")
+def direction(req: DirectionReq):
+    if not req.expressions: raise HTTPException(400, "Add or import at least one seed expression.")
+    if not req.fields: raise HTTPException(400, "Select target fields in Data Explorer first.")
+    def task(progress, should_cancel):
+        progress(total=1, done=0, message="designing one bounded evolution protocol…")
+        out = service.suggest_direction(**req.model_dump())
+        progress(total=1, done=1, message="evolution protocol ready")
+        return out
+    return {"job_id": jobs.submit("suggest-evolution-direction", task)}
 
 
 @router.post("/run")

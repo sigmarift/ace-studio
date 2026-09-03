@@ -1,6 +1,7 @@
 import random
 
-from app.evolution.service import _complexity, _dominates, _mutate, _pareto, _structurally_redundant
+from app.evolution.service import (_complexity, _deep_values, _dominates, _mutate, _pareto,
+                                   _structurally_redundant, import_alpha_seeds, suggest_direction)
 
 
 def individual(**overrides):
@@ -43,3 +44,56 @@ def test_redundant_shapes_are_rejected_and_calls_are_counted():
     assert _structurally_redundant("add(rank(field_a), rank(field_a))")
     assert not _structurally_redundant("ts_rank(rank(field_a), 20)")
     assert _complexity("ts_rank(rank(field_a), 20)") == 2
+
+
+def test_direction_restricts_mutation_kind_and_windows():
+    fields = [{"id": "field_a", "type": "MATRIX"}, {"id": "field_b", "type": "MATRIX"}]
+    direction = {"allowed_mutations": ["window"], "windows": [5, 20]}
+    for seed in range(20):
+        child, mutation = _mutate("ts_mean(field_a, 10)", fields, random.Random(seed), "rank(field_b)", direction)
+        assert mutation.startswith("window")
+        assert child in {"ts_mean(field_a, 5)", "ts_mean(field_a, 20)"}
+
+
+def test_direction_never_uses_forbidden_fallback_or_self_crossover():
+    fields = [{"id": "field_a", "type": "MATRIX"}]
+    direction = {"allowed_mutations": ["crossover"]}
+    child, mutation = _mutate("rank(field_a)", fields, random.Random(2), "rank(field_a)", direction)
+    assert child == "rank(field_a)"
+    assert mutation == "no permitted mutation available"
+
+
+def test_nested_alpha_metadata_is_flattened():
+    raw = {"settings": {"region": "USA", "delay": 1}, "is": {"sharpe": 2.1, "fitness": 1.4}}
+    assert _deep_values(raw, {"region", "delay", "sharpe", "fitness"}) == {
+        "region": "USA", "delay": 1, "sharpe": 2.1, "fitness": 1.4}
+
+
+def test_brain_alpha_import_resolves_vector_fields(monkeypatch):
+    from app.research import service as research
+    from app.catalog import service as catalog
+    monkeypatch.setattr(research, "fetch_alpha", lambda aid: {"alpha_id": aid,
+        "expression": "rank(vec_avg(news_vector))", "raw": {"settings": {"region": "USA"}, "is": {"sharpe": 2.2}}})
+    monkeypatch.setattr(catalog, "local_fields", lambda *a, **k: [{"id": "news_vector", "type": "VECTOR",
+        "description": "article sentiment observations", "dataset_id": "news1"}])
+    out = import_alpha_seeds(["abc"], [], "EQUITY", "USA", 1, "TOP3000")
+    assert out["sources"][0]["resolved_fields"][0]["type"] == "VECTOR"
+    assert out["sources"][0]["metrics"]["sharpe"] == 2.2
+    assert not out["unresolved_fields"]
+
+
+def test_llm_direction_is_parsed_into_bounded_protocol(monkeypatch):
+    import llm_providers as providers
+    import keys
+    monkeypatch.setattr(keys, "get_preferred", lambda: "fake")
+    monkeypatch.setattr(providers, "default_chain", lambda preferred: [object()])
+    result = type("Result", (), {"expressions": ["HYPOTHESIS|||revision persistence", "OBJECTIVE|||lower turnover",
+        "MUTATIONS|||window,operator", "WINDOWS|||5,20,999", "OPERATORS|||ts_mean,rank",
+        "POPULATION|||500", "GENERATIONS|||3", "MAX_OPERATORS|||5", "MUTATION_RATE|||0.6",
+        "RATIONALE|||use stable horizons", "FALSIFICATION|||fails across universes"], "provider": "fake", "model": "test"})()
+    monkeypatch.setattr(providers, "MultiLLM", lambda chain: type("Client", (), {"generate_list": lambda self, prompt, n: result})())
+    out = suggest_direction(hypothesis="", expressions=["rank(field_a)"], fields=[{"id":"field_a","type":"MATRIX","description":"estimate revisions"}],
+        categories={}, region="USA", delay=1, instrument="EQUITY", universes=["TOP3000"], baselines=[])
+    assert out["windows"] == [5, 20]
+    assert out["population_size"] == 40
+    assert out["allowed_mutations"] == ["window", "operator"]
