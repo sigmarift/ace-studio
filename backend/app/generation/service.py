@@ -343,18 +343,16 @@ def _coverage_rule(fields: list, n: int) -> str:
     out = ""
     if len(ids) > 1:
         shown = ", ".join(ids[:24]) + (" …" if len(ids) > 24 else "")
-        out += ("- USE EVERY SELECTED FIELD: " + str(len(ids)) + " fields were selected (" + shown + "). Each must "
-                "appear as the PRIMARY field in at least one expression BEFORE any field is used a second time. Do "
+        out += ("- USE EVERY SELECTED FIELD: " + str(len(ids)) + " fields were selected (" + shown + "). When the batch is large enough, each should "
+                "appear as the PRIMARY field before reuse. When it is smaller, maximize balanced coverage. Do "
                 "NOT fixate on the first field in the list and reuse it in every expression — if you selected, say, "
                 "several fields from one dataset, actually use those several fields.\n")
     if len(dsets) > 1:
         out += ("- COVER ALL DATASETS EQUALLY: the selected fields span " + str(len(dsets)) + " datasets — "
-                + ", ".join(dsets) + ". Distribute the " + str(n) + " expressions so EVERY dataset gets roughly the "
-                "same share; do NOT draw them mostly from one dataset. SINGLE-field mode: rotate the one field through "
+                + ", ".join(dsets) + ". Distribute the " + str(n) + " expressions as evenly as the batch budget permits; do NOT draw them mostly from one dataset. SINGLE-field mode: rotate the one field through "
                 "EVERY dataset across the batch. MULTI-field mode: pair fields so every dataset appears, and when a "
                 "dataset contributes several fields, combine those SEVERAL fields — never collapse a dataset to just "
-                "its first field. If there are MORE fields than expressions, still ensure every dataset contributes at "
-                "least one expression before any dataset gets a second.\n")
+                "its first field. If there are more datasets than expressions, cover as many as possible without weakening economic meaning.\n")
     return out
 
 
@@ -495,7 +493,7 @@ def build_prompt(*, mode, prompt, region, delay, instrument, universe, dataset_n
     task = (prompt + "\n\n") if prompt else ""
     rules = ("=== RULES (invalid expressions are discarded) ===\n"
              + f"- Output EXACTLY {n} expressions.\n"
-             + f"- Use EXACTLY {_clamp_ops(max_operators)} operators in EVERY expression — not more, not fewer.\n"
+             + f"- Use AT MOST {_clamp_ops(max_operators)} operators in each expression; use fewer when sufficient.\n"
              + (_SINGLE_RULES if mode == "single" else _multi_rules(fields, categories))
              + _COMMON_RULES
              + _coverage_rule(fields, n)
@@ -542,20 +540,18 @@ def rewrite_master_prompt(*, raw, region, delay, instrument, universe, dataset_n
         "HARD REQUIREMENTS:\n"
         "1. PRESERVE every hypothesis / idea in the notes — do not drop, merge away, or invent ideas. Mechanism-first.\n"
         "2. Structure it as: ## Role, ## Objective, ## Hypotheses (each individually testable), ## Directives.\n"
-        f"3. DATASET COVERAGE (critical). {ds_line}{cat_line}The generated expressions MUST explore EQUALLY across "
-        "ALL of these datasets: for SINGLE-field alphas, draw the one field from every dataset in turn across the "
-        "batch; for MULTI-field alphas, pair fields so every dataset is represented. If there are MORE fields than "
-        "expressions, still guarantee every dataset contributes — never let the batch fixate on one dataset or one "
-        "category. State this requirement explicitly in the Directives.\n"
-        f"4. OPERATOR COUNT: instruct that EVERY generated expression uses EXACTLY {_clamp_ops(max_operators)} "
-        "operators — not more, not fewer. The hypotheses are a DIRECTION only: the generator must CHOOSE operators "
+        f"3. DATASET COVERAGE. {ds_line}{cat_line}Balance expressions across compatible datasets and fields as "
+        "far as the requested count permits. Never force an economically weak combination to meet a quota. State "
+        "this requirement explicitly in the Directives.\n"
+        f"4. OPERATOR COUNT: instruct that every expression uses AT MOST {_clamp_ops(max_operators)} operators, "
+        "and fewer whenever they express the mechanism cleanly. The hypotheses are a DIRECTION only: the generator must CHOOSE operators "
         "WISELY to fit each idea, is NOT restricted to any operators named in the notes/examples, and must not copy "
         "example expressions.\n"
         "5. Do NOT list the datafields or the operator catalogue (they are injected separately). Do NOT add concrete "
         "example expressions that would restrict which fields are used. Keep it concise but complete.\n"
         "6. OPERATOR BREADTH: instruct the generator to EXPLOIT THE WHOLE operator toolbox — spread across many "
-        "distinct operators and every family (time-series, cross-sectional, group, arithmetic/logical, vector), not "
-        "the usual handful — and to USE THE PROVIDED DATAFIELDS BROADLY (ideally all of them), scaled to the number "
+        "compatible operators from different families when they fit the mechanism; never add an operator merely to meet "
+        "a diversity quota — and to USE THE PROVIDED DATAFIELDS BROADLY (ideally all of them), scaled to the number "
         "of expressions. State this in the Directives." + d0 + "\n\n"
         "=== RAW NOTES ===\n" + (raw or "").strip() + "\n\n"
         "Return ONLY a JSON array containing EXACTLY ONE string: the full rewritten instruction (with its \\n line breaks)."

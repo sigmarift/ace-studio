@@ -39,11 +39,12 @@ class RunReq(BaseModel):
     mode: str = "single"
     max_operators: int = 6
     economic_review: bool = True          # drop hypotheses whose expression makes no economic sense
+    general: bool = False                 # mechanism-first hypotheses that can be rebound to fields later
 
 
 @router.post("/run")
 def run(req: RunReq):
-    if not req.fields:
+    if not req.fields and not req.general:
         raise HTTPException(400, "Select some datafields first so the research is grounded in your data.")
     if req.paper_is_community and req.paper_text and not req.fields:
         raise HTTPException(400, "For a WorldQuant community paper, first select the datasets/fields it "
@@ -55,7 +56,7 @@ def run(req: RunReq):
             dataset_names=req.dataset_names, fields=req.fields, categories=req.categories, goal=req.goal,
             paper_text=req.paper_text, paper_is_community=req.paper_is_community,
             mode=req.mode, max_operators=req.max_operators, n=req.n,
-            economic_review=req.economic_review, progress=progress)
+            economic_review=req.economic_review, general=req.general, progress=progress)
         sid = service.save_session({**req.model_dump(), **out})
         out["session_id"] = sid
         return out
@@ -100,6 +101,52 @@ async def paper(file: UploadFile = File(...), pages: str = Form("")):
 @router.get("/sessions")
 def sessions(limit: int = 30):
     return {"sessions": service.list_sessions(limit)}
+
+
+class HypothesisReq(BaseModel):
+    hypothesis: dict
+    context: dict = {}
+
+
+@router.get("/hypotheses")
+def hypotheses(limit: int = 100):
+    return {"hypotheses": service.list_hypotheses(limit)}
+
+
+@router.post("/hypotheses")
+def save_hypothesis(req: HypothesisReq):
+    return service.save_hypothesis(req.hypothesis, req.context)
+
+
+@router.delete("/hypotheses/{hid}")
+def delete_hypothesis(hid: int):
+    if not service.delete_hypothesis(hid): raise HTTPException(404, "No such saved hypothesis")
+    return {"ok": True}
+
+
+@router.get("/alpha/{alpha_id}")
+def alpha(alpha_id: str):
+    try: return service.fetch_alpha(alpha_id)
+    except Exception as e: raise HTTPException(400, str(e))
+
+
+class ReplicateReq(BaseModel):
+    alpha_id: str
+    fields: list[dict] = []
+    categories: dict = {}
+    region: str = "USA"
+    delay: int = 1
+    instrument: str = "EQUITY"
+    goal: str = ""
+    n: int = 6
+
+
+@router.post("/replicate")
+def replicate(req: ReplicateReq):
+    if not req.fields: raise HTTPException(400, "Select target datafields first.")
+    def task(progress, should_cancel):
+        return service.replicate_alpha(**req.model_dump(), progress=progress)
+    return {"job_id": jobs.submit("replicate-alpha", task)}
 
 
 class PushReq(BaseModel):

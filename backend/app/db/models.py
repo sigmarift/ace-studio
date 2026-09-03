@@ -93,6 +93,20 @@ class ResearchSession(Base):
     templates_json: Mapped[str] = mapped_column(Text, default="[]")
 
 
+class SavedHypothesis(Base):
+    """A reusable, deduplicated research thesis, independent of any one expression."""
+    __tablename__ = "saved_hypotheses"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    fingerprint: Mapped[str] = mapped_column(String, unique=True, index=True)
+    created_at: Mapped[float] = mapped_column(Float, default=_now, index=True)
+    updated_at: Mapped[float] = mapped_column(Float, default=_now)
+    title: Mapped[str] = mapped_column(Text, default="")
+    payload_json: Mapped[str] = mapped_column(Text, default="{}")
+    context_json: Mapped[str] = mapped_column(Text, default="{}")
+    use_count: Mapped[int] = mapped_column(Integer, default=0)
+
+
 class SimResult(Base):
     """A simulated alpha and its verdict against the success gate. `passed_gate` and
     `gate_reasons` capture exactly which metrics passed/failed, so the success-rate engine

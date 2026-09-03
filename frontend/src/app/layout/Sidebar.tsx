@@ -58,11 +58,12 @@ export function Sidebar({ nav }: { nav: NavGroup[] }) {
             ) : null}
           </div>
           <b>{sess.ok ? (sess.remaining_human || "active") : "not connected"}</b>
+          {!sess.ok ? <button className="btn sm" onClick={openLogin} style={{ marginTop: 8, width: "100%" }}>Log in</button> : null}
         </div>
       ) : (
-        <div className="sidebar-foot-mini" onClick={expiring ? openLogin : undefined}
+        <div className="sidebar-foot-mini" onClick={(expiring || !sess.ok) ? openLogin : undefined}
           title={expiring ? "Session expiring — click to re-login" : (sess.ok ? "Session active" : "Not connected")}
-          style={expiring ? { cursor: "pointer" } : undefined}>
+          style={(expiring || !sess.ok) ? { cursor: "pointer" } : undefined}>
           <span className={"dot" + (sess.ok ? " ok" : "")} style={expiring ? { background: "var(--warn)" } : undefined} />
         </div>
       )}

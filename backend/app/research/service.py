@@ -6,15 +6,14 @@ hypotheses grounded in the exact fields provided, and only then pushes chosen id
 generation or templates. It reuses the studio's provider stack (llm_providers, keys) via
 the brain adapter's sys.path, so no LLM code is duplicated.
 
-Output is requested as a JSON array of delimited strings
-    idea ||| mechanism ||| expected sign ||| horizon ||| candidate FastExpr
-which `extract_list` returns cleanly, and we parse into structured hypotheses. This keeps
-one LLM call and avoids relying on nested-object parsing.
+Output is requested as a JSON array of delimited thesis records. Expression compilation is
+deliberately deferred to Generation so a useful hypothesis is not lost to a syntax mistake.
 """
 
 from __future__ import annotations
 
 import json
+import hashlib
 import time
 
 from app.brain import engine  # noqa: F401  — loads the vendored engine
@@ -66,7 +65,7 @@ _MODE_RULES = {
 
 
 def _prompt(category, region, delay, instrument, dataset_names, fields, categories, goal,
-            paper_text, paper_is_community, mode, max_operators, n) -> str:
+            paper_text, paper_is_community, mode, max_operators, n, general=False) -> str:
     paper_block = ""
     if paper_text:
         which = ("This is a WorldQuant COMMUNITY paper — map its mechanism ONLY onto the specific datasets/"
@@ -78,15 +77,15 @@ def _prompt(category, region, delay, instrument, dataset_names, fields, categori
                        + paper_text[:40000] + "\n")   # use the whole paper / specified pages
     goal_line = f"User goal: {goal}\n" if goal else ""
     mode_rule = _MODE_RULES.get(mode, _MODE_RULES["single"])
-    from app.generation import service as gen
     from app.knowledge import categories as cats
-    from app.operators import service as opsvc
-    op_block = gen.operator_summary()
-    op_examples = opsvc.reference_block("REGULAR")
+    field_block = _field_summary(fields, categories) if fields else "No fields are bound yet."
+    grounding = ("Create portable hypotheses at the economic-mechanism level. State the data properties "
+                 "needed to test each thesis; do not invent field identifiers." if general else
+                 "Ground every thesis in the supplied field descriptions, while keeping the mechanism reusable.")
     cat_guide = cats.combination_guidance(mode, list((categories or {}).values()))
     return (
         "You are a senior quantitative researcher designing alpha ideas for the WorldQuant BRAIN platform. "
-        "Your hypotheses must be concrete, mechanism-first, and directly testable — not generic.\n"
+        "Your hypotheses must be concrete, mechanism-first, falsifiable, and directly testable.\n"
         f"Market context: region {region}, delay {delay}, {instrument}. "
         f"Data category: {category or 'unspecified'}. Datasets: {', '.join(dataset_names) or 'unspecified'}.\n"
         "Reason explicitly about what drives THIS market and region — liquidity and microstructure, who "
@@ -96,36 +95,18 @@ def _prompt(category, region, delay, instrument, dataset_names, fields, categori
         + (f"NOTE: delay {delay} — for delay 0, favour ideas whose edge is a strong risk-adjusted return "
            "(Sharpe), since delay-0 alphas are judged primarily on Sharpe.\n" if str(delay) == "0" else "")
         + goal_line + paper_block +
-        f"\nPropose {n} DISTINCT, testable hypotheses. Each must exploit a DIFFERENT economic mechanism AND a "
-        "DIFFERENT operator family; extract signal in varied ways (arithmetic, time-series momentum/reversal/"
-        "seasonality, cross-sectional rank/zscore/scale, group-relative neutralisation, logical/conditional "
-        "regime gates) — never repeat one shape.\n"
+        f"\n{grounding}\nPropose {n} DISTINCT, testable hypotheses. Vary the economic mechanism, horizon, "
+        "conditioning information and expected sign. Do not force novelty through unnecessary operators.\n"
         + _generalisation_rule(categories) +
-        "The IDEA and MECHANISM must be GENERAL (about the data, not one specific field); the candidate "
-        "expression then ILLUSTRATES it using specific field(s) from the list.\n"
-        "DATASET/CATEGORY COVERAGE (critical): across the " + str(n) + " hypotheses, represent EVERY dataset AND "
-        "every category provided (" + (", ".join(dataset_names) or "the datasets") + ") ROUGHLY EQUALLY — each "
-        "dataset must appear in at least one hypothesis (and its candidate expression) before any dataset is used a "
-        "second time. When fields come from several categories, ensure both single-category and cross-category "
-        "ideas appear. Never fixate on one dataset or category.\n"
-        "=== HARD RULES FOR THE CANDIDATE EXPRESSION ===\n"
-        f"- {mode_rule}\n"
-        "- Use ONLY the datafields listed below. NEVER invent, rename, or assume any other field.\n"
-        "- FIELD TYPE MATTERS: a [VECTOR] field MUST be wrapped in a vec_* operator (vec_avg, vec_sum, "
-        "vec_max, vec_min, vec_stddev, vec_norm, …) to reduce it to a scalar BEFORE any other operator uses "
-        "it — e.g. ts_zscore(vec_avg(field), 120), never ts_zscore(field, 120) for a VECTOR field. A "
-        "[MATRIX] field is used directly and must NOT be wrapped in vec_*.\n"
-        f"- Use EXACTLY {max_operators} operators in the candidate expression — not more, not fewer. The idea is a "
-        "DIRECTION: choose operators WISELY to fit it; do not restrict to any one named operator. Pass NAMED "
-        "parameters as keywords (name=value); windows/groups are positional bare values; a group is an identifier "
-        "(industry/subindustry/sector/market/country), never a number. NEVER use bucket().\n\n"
+        "Balance coverage across the available datasets/categories when the hypothesis budget permits. "
+        "Never add a weak thesis merely to satisfy a quota.\n"
+        f"Implementation constraint for later expression generation: {mode_rule} Use at most {max_operators} "
+        "operators, and fewer when they express the thesis cleanly.\n"
         + cat_guide + "\n"
-        + f"=== OPERATORS (use ONLY these, with correct arity) ===\n{op_block}\n{op_examples}\n"
-        + f"=== DATAFIELDS (type|category tagged) ===\n{_field_summary(fields, categories)}\n\n"
+        + f"=== AVAILABLE DATA CONTEXT ===\n{field_block}\n\n"
         + f"Return ONLY a JSON array of {n} strings. Each string MUST use this exact delimited form:\n"
         f"  idea {DELIM} mechanism (why it predicts returns, region-aware) {DELIM} expected sign {DELIM} "
-        f"horizon in days {DELIM} confidence 1-5 (your conviction in the edge) {DELIM} candidate FastExpr "
-        f"(following ALL rules above)\n"
+        f"horizon in days {DELIM} confidence 1-5 {DELIM} falsification test {DELIM} data requirements\n"
     )
 
 
@@ -134,12 +115,10 @@ def _parse(items: list) -> tuple[list, list]:
     for s in items:
         parts = [p.strip() for p in str(s).split(DELIM)]
         if len(parts) >= 2:
-            # The expression is always the LAST field; confidence (1-5) is the 5th when present.
+            # Ideation returns research metadata; expressions are compiled and repaired later.
             conf = ""
-            if len(parts) >= 6:
-                conf, expr = parts[4], parts[5]
-            else:
-                expr = parts[4] if len(parts) > 4 else ""
+            conf = parts[4] if len(parts) > 4 else ""
+            expr = ""
             try:
                 conf_n = max(1, min(5, int(float(conf))))
             except (TypeError, ValueError):
@@ -147,7 +126,8 @@ def _parse(items: list) -> tuple[list, list]:
             h = {"idea": parts[0], "mechanism": parts[1],
                  "sign": parts[2] if len(parts) > 2 else "",
                  "horizon": parts[3] if len(parts) > 3 else "",
-                 "confidence": conf_n, "expression": expr}
+                 "confidence": conf_n, "falsification": parts[5] if len(parts) > 5 else "",
+                 "field_requirements": parts[6] if len(parts) > 6 else "", "expression": expr}
             hypotheses.append(h)
             if h["expression"]:
                 expressions.append(h["expression"])
@@ -185,68 +165,97 @@ def suggest_goal(*, region, delay, instrument, dataset_names, fields, categories
 
 def run_research(*, category, region, delay, instrument, dataset_names, fields, categories, goal,
                  paper_text, paper_is_community, mode, max_operators, n, progress,
-                 economic_review=True) -> dict:
+                 economic_review=True, general=False) -> dict:
     chain = L.default_chain(keymgr.get_preferred())
     if not chain:
         raise RuntimeError("No LLM providers set up. Add an API key in Settings "
                            "(Claude, Gemini, OpenAI, DeepSeek, Groq, or Hugging Face).")
     progress(message=f"researching with {', '.join(p.name for p in chain)}…")
     meta = _prompt(category, region, delay, instrument, dataset_names, fields, categories, goal,
-                   paper_text, paper_is_community, mode, max_operators, n)
+                   paper_text, paper_is_community, mode, max_operators, n, general)
     res = L.MultiLLM(chain).generate_list(meta, n=n)
     hypotheses, _ = _parse(res.expressions)
 
-    # Validate every candidate against the EXACT fields provided (types + vector wrapping) so a
-    # hypothesis can never carry an invented field or an unwrapped VECTOR into generation/simulation.
-    from app.generation import service as gen
-    multi = mode != "single"
-    val = gen._validator(fields, max_operators=max_operators, multi_field=multi)
-    field_ids = {f["id"] for f in fields}
-    two_cat = mode == "multi_two_categories" and bool(categories)
-    multi_ds = mode == "multi_single_dataset"
-
     expressions = []
-    for h in hypotheses:
-        e = (h.get("expression") or "").strip()
-        if not e:
-            h["expression_valid"] = False
-            continue
-        r = val.validate(e)
-        ok = r.ok
-        issues = [i.code for i in r.issues]
-        if ok and two_cat:
-            # STRICT: must combine EXACTLY two different categories — reject one, reject three+.
-            used = {categories.get(fid) for fid in gen._fields_in(e, field_ids) if categories.get(fid)}
-            if len(used) != 2:
-                ok = False
-                issues.append("NEEDS_TWO_CATEGORIES" if len(used) < 2 else "TOO_MANY_CATEGORIES")
-        if ok and multi_ds:
-            # STRICT: must combine two or more distinct datafields (all from the one dataset).
-            if len(set(gen._fields_in(e, field_ids))) < 2:
-                ok = False
-                issues.append("NEEDS_MULTIPLE_FIELDS")
-        h["expression_valid"] = ok
-        if not ok:
-            h["expression_issues"] = issues
-        else:
-            expressions.append(e)
-
-    # Economic-sense gate (same critic as Generation): drop candidate expressions that don't make
-    # economic sense for what their fields MEASURE, and mark the hypothesis with the reason.
-    if economic_review and expressions:
-        kept, dropped = gen._economic_review(expressions, fields, region, delay, instrument, chain, progress=progress)
-        if dropped:
-            reasons = {e: reason for e, reason in dropped}
-            expressions = kept
-            for h in hypotheses:
-                he = (h.get("expression") or "").strip()
-                if he in reasons:
-                    h["expression_valid"] = False
-                    h["expression_issues"] = (h.get("expression_issues") or []) + [f"no economic sense: {reasons[he]}"[:140]]
-
-    progress(message=f"{len(expressions)} valid of {len(hypotheses)} hypotheses via {res.provider}")
+    progress(message=f"{len(hypotheses)} testable hypotheses via {res.provider}")
     return {"hypotheses": hypotheses, "expressions": expressions,
             "provider": res.provider, "model": res.model}
+
+
+def _hypothesis_fingerprint(h: dict) -> str:
+    keys = ("idea", "mechanism", "sign", "horizon")
+    raw = "|".join(_normalize(str(h.get(k, ""))) for k in keys)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def save_hypothesis(hypothesis: dict, context: dict | None = None) -> dict:
+    from app.db.base import SessionLocal
+    from app.db import models as M
+    from sqlalchemy import select
+    fp = _hypothesis_fingerprint(hypothesis)
+    with SessionLocal() as db:
+        row = db.scalar(select(M.SavedHypothesis).where(M.SavedHypothesis.fingerprint == fp))
+        if row:
+            return {"id": row.id, "duplicate": True}
+        row = M.SavedHypothesis(fingerprint=fp, title=str(hypothesis.get("idea", ""))[:500],
+                                payload_json=json.dumps(hypothesis), context_json=json.dumps(context or {}))
+        db.add(row); db.commit(); db.refresh(row)
+        return {"id": row.id, "duplicate": False}
+
+
+def list_hypotheses(limit=100) -> list:
+    from app.db.base import SessionLocal
+    from app.db import models as M
+    from sqlalchemy import select
+    with SessionLocal() as db:
+        rows = db.scalars(select(M.SavedHypothesis).order_by(M.SavedHypothesis.updated_at.desc()).limit(limit)).all()
+        return [{"id": r.id, "created_at": r.created_at, "use_count": r.use_count,
+                 "hypothesis": json.loads(r.payload_json or "{}"),
+                 "context": json.loads(r.context_json or "{}")} for r in rows]
+
+
+def delete_hypothesis(hid: int) -> bool:
+    from app.db.base import SessionLocal
+    from app.db import models as M
+    with SessionLocal() as db:
+        row = db.get(M.SavedHypothesis, hid)
+        if not row: return False
+        db.delete(row); db.commit(); return True
+
+
+def fetch_alpha(alpha_id: str) -> dict:
+    s = engine.require_session()
+    data = engine.brain_call(f"alpha {alpha_id}", engine.ace.get_simulation_result_json, s, alpha_id)
+    def expression(v):
+        if isinstance(v, str) and "(" in v: return v
+        if isinstance(v, dict):
+            for k in ("code", "expression", "regular", "formula"):
+                e = expression(v.get(k))
+                if e: return e
+        return ""
+    return {"alpha_id": alpha_id, "expression": expression(data), "raw": data}
+
+
+def replicate_alpha(*, alpha_id, fields, categories, region, delay, instrument, goal, n, progress) -> dict:
+    source = fetch_alpha(alpha_id)
+    if not source["expression"]:
+        raise RuntimeError("BRAIN returned the alpha, but its FastExpr code was not present.")
+    chain = L.default_chain(keymgr.get_preferred())
+    if not chain: raise RuntimeError("No LLM providers set up. Add an API key in Settings.")
+    prompt = (
+        "Reverse-engineer the economic thesis of the source WorldQuant BRAIN alpha below. Separate the durable "
+        "mechanism from its exact fields, windows and operators. Then propose portable, falsifiable hypotheses "
+        "that can be tested with the TARGET fields. Reject blind field substitution, timing leakage, redundant "
+        "inputs, unjustified sign changes and complexity added only to fit history. Use the full field descriptions "
+        "to confirm economic meaning. Do not output expressions; the validated compiler will do that later.\n"
+        f"Market: {region}, delay {delay}, {instrument}. Goal: {goal or 'faithful mechanism transfer'}.\n"
+        f"SOURCE ALPHA: {source['expression']}\nTARGET FIELDS:\n{_field_summary(fields, categories)}\n"
+        f"Return ONLY a JSON array of {n} strings in this form: idea {DELIM} mechanism {DELIM} expected sign "
+        f"{DELIM} horizon in days {DELIM} confidence 1-5 {DELIM} falsification test {DELIM} data requirements")
+    progress(message="extracting the source mechanism and testing transferability…")
+    res = L.MultiLLM(chain).generate_list(prompt, n=n)
+    hypotheses, _ = _parse(res.expressions)
+    return {"source": source, "hypotheses": hypotheses, "provider": res.provider, "model": res.model}
 
 
 # ── persistence ──────────────────────────────────────────────────────────────────────

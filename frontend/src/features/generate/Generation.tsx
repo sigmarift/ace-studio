@@ -15,7 +15,9 @@ import { useToast } from "../../lib/toast";
 interface Hyp {
   idea: string; mechanism: string; sign: string; horizon: string; expression: string;
   confidence?: number; expression_valid?: boolean; expression_issues?: string[];
+  falsification?: string; field_requirements?: string;
 }
+interface SavedHyp { id: number; hypothesis: Hyp; context?: any; use_count?: number; }
 
 const RESEARCH_MODES: { id: string; label: string; hint: string }[] = [
   { id: "single", label: "Single Field", hint: "One datafield per idea" },
@@ -51,6 +53,11 @@ export function Generation() {
   const [rBusy, setRBusy] = useState(false);
   const [composing, setComposing] = useState(false);   // auto research→complex-prompt chain
   const [sortConf, setSortConf] = usePersistentState("research:sortconf", false);
+  const [general, setGeneral] = usePersistentState("research:general", false);
+  const [savedHyps, setSavedHyps] = useState<SavedHyp[]>([]);
+  const [alphaId, setAlphaId] = usePersistentState("research:source-alpha", "");
+  const [sourceCode, setSourceCode] = useState("");
+  const [alphaBusy, setAlphaBusy] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
 
   // ── generate state ─────────────────────────────────────────────────────────
@@ -75,6 +82,7 @@ export function Generation() {
   useEffect(() => {
     api.get<any>("/generate/prompts?scope=generate").then((d) => setLibPrompts(d.prompts || []));
     api.get<any>("/research/providers").then(setProviders).catch(() => {});
+    refreshSaved();
   }, []);
   // Reconnect running jobs on return / reload.
   useEffect(() => { if (gJob) { setBusy(true); pollGen(gJob); } if (rJob) { setRBusy(true); pollResearch(rJob); } /* eslint-disable-next-line */ }, []);
@@ -90,6 +98,45 @@ export function Generation() {
   const fetchedIds = R.datasets.map((d) => d.id.toLowerCase());
   const missingDs = reqDatasets.filter((d) => !fetchedIds.includes(d.toLowerCase()));
   const fieldPayload = () => selFields.map((f) => ({ id: f.id, type: f.type, description: f.description, dataset_id: f.dataset_id }));
+
+  async function refreshSaved() {
+    const d = await api.get<any>("/research/hypotheses");
+    if (!d.error) setSavedHyps(d.hypotheses || []);
+  }
+  async function saveHyp(h: Hyp) {
+    const d = await api.post<any>("/research/hypotheses", { hypothesis: h, context: {
+      region: R.ctx.region, delay: R.ctx.delay, datasets: dsNames, field_ids: selFields.map((f) => f.id) } });
+    if (d.error) return toastErr(d.error);
+    await refreshSaved(); toast(d.duplicate ? "That hypothesis is already saved." : `Saved hypothesis #${d.id}.`, "ok");
+  }
+  async function saveAllHyps() {
+    if (!hyps.length) return;
+    let added = 0;
+    for (const h of hyps) {
+      const d = await api.post<any>("/research/hypotheses", { hypothesis: h, context: {
+        region: R.ctx.region, delay: R.ctx.delay, datasets: dsNames, field_ids: selFields.map((f) => f.id) } });
+      if (!d.error && !d.duplicate) added++;
+    }
+    await refreshSaved(); toast(`${added} new hypotheses saved; duplicates were kept once.`, "ok");
+  }
+  async function fetchAlpha() {
+    if (!alphaId.trim()) return toast("Enter a BRAIN alpha ID.", "warn");
+    setAlphaBusy(true); const d = await api.get<any>(`/research/alpha/${encodeURIComponent(alphaId.trim())}`); setAlphaBusy(false);
+    if (d.error) return toastErr(d.error); setSourceCode(d.expression || "");
+    toast(d.expression ? "Fetched the source alpha code." : "Alpha found, but no code was returned.", d.expression ? "ok" : "warn");
+  }
+  async function replicateAlpha() {
+    if (!selFields.length) return toast("Select target datafields first.", "warn");
+    if (!alphaId.trim()) return toast("Enter a BRAIN alpha ID.", "warn");
+    setAlphaBusy(true);
+    const start = await api.post<any>("/research/replicate", { alpha_id: alphaId.trim(), fields: fieldPayload(),
+      categories: fieldCategory, region: R.ctx.region, delay: R.ctx.delay, instrument: R.ctx.instrument, goal, n: hypN });
+    if (start.error || !start.job_id) { setAlphaBusy(false); return toastErr(start.error || "Could not start."); }
+    let s: any = {}; for (;;) { s = await api.get(`/research/jobs/${start.job_id}`); if (s.status !== "running") break; await new Promise((r) => setTimeout(r, 1400)); }
+    setAlphaBusy(false); if (s.status !== "done") return toastErr(s.error || s.status);
+    const list = s.result?.hypotheses || []; setSourceCode(s.result?.source?.expression || sourceCode); setHyps(list); setOtab("hyps");
+    toast(`${list.length} transferable hypotheses curated from the source alpha.`, "ok");
+  }
 
   // ── ideate (research) actions ──────────────────────────────────────────────
   async function uploadPaper(file: File) {
@@ -128,8 +175,7 @@ export function Generation() {
     const list: Hyp[] = r.hypotheses || [];
     setHyps(list);
     setOtab("hyps");
-    const nValid = (r.expressions || []).length;
-    toast(`${list.length} hypotheses (${nValid} with valid expressions) via ${r.provider} — composing prompt…`);
+    toast(`${list.length} testable hypotheses via ${r.provider} — composing prompt…`);
     // Automatic: research → complex prompt → sitting in ② Generate, ready to run. No manual fold.
     if (list.length) await composeFromHyps(list);
   }
@@ -170,14 +216,14 @@ export function Generation() {
 
   async function runResearch() {
     if (!providers.available.length) return toast("No AI provider set up. Add a key in Settings.", "warn");
-    if (!selFields.length) return toast("Select datafields in the Data Explorer first.", "warn");
+    if (!general && !selFields.length) return toast("Select datafields, or enable General hypotheses.", "warn");
     if (community && paperText && !pages.trim()) return toast("A community paper needs its page range specified.", "warn");
     setRBusy(true); setHyps([]);
     const start = await api.post<{ job_id: string; error?: string }>("/research/run", {
       category, region: R.ctx.region, delay: R.ctx.delay, instrument: R.ctx.instrument,
       dataset_names: dsNames, fields: selFields.map((f) => ({ id: f.id, type: f.type, description: f.description })),
       categories: fieldCategory, goal, paper_text: paperText, paper_name: paperName, paper_is_community: community,
-      mode: rMode, max_operators: maxOps, n: hypN, economic_review: econ,
+      mode: rMode, max_operators: maxOps, n: hypN, economic_review: econ, general,
     });
     if (start.error || !start.job_id) { setRBusy(false); return toastErr(start.error || "Could not start."); }
     setRJob(start.job_id); pollResearch(start.job_id);
@@ -286,6 +332,10 @@ export function Generation() {
                 <select value={rMode} onChange={(e) => setRMode(e.target.value)}>
                   {RESEARCH_MODES.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
                 </select></label>
+              <div className="dx-filters" style={{ marginTop: 8 }}>
+                <span className={"pill" + (general ? " on" : "")} onClick={() => setGeneral((v) => !v)}
+                  title="Create portable mechanisms now and bind them to selected fields later">General hypotheses{general ? " ✓" : ""}</span>
+              </div>
               <div className="mut" style={{ fontSize: 11, marginTop: 3 }}>{RESEARCH_MODES.find((m) => m.id === rMode)?.hint}</div>
 
               <label className="fld" style={{ marginTop: 10 }}>
@@ -295,6 +345,15 @@ export function Generation() {
                     {goalBusy ? <span className="spin" /> : "✦ Auto"}</button></span>
                 <textarea value={goal} onChange={(e) => setGoal(e.target.value)} style={{ minHeight: 46 }}
                   placeholder="e.g. short-horizon reaction to negative news in liquid names" /></label>
+
+              {savedHyps.length ? <details className="panel" style={{ padding: 10, marginTop: 12 }}>
+                <summary style={{ cursor: "pointer", fontWeight: 600 }}>Saved hypotheses ({savedHyps.length})</summary>
+                {savedHyps.slice(0, 20).map((x) => <div key={x.id} style={{ display: "flex", gap: 8, padding: "6px 0", borderBottom: "1px solid var(--line)" }}>
+                  <span className="mut" style={{ flex: 1, fontSize: 12 }}>#{x.id} {x.hypothesis.idea}</span>
+                  <button className="btn ghost sm" onClick={() => { setHyps([x.hypothesis]); composeFromHyps([x.hypothesis]); }}>Use</button>
+                  <button className="btn ghost sm" onClick={() => { setHyps([x.hypothesis]); setAllowedOps([]); composeFromHyps([x.hypothesis]); toast("Choose operator constraints in Strategy Lab, or generate unconstrained variants."); }}>Explore ops</button>
+                </div>)}
+              </details> : null}
 
               <div className="dx-head" style={{ marginTop: 12 }}><b>Research paper</b>
                 <span className="mut">optional — extract a mechanism to adapt</span></div>
@@ -314,6 +373,17 @@ export function Generation() {
               </div>
               <textarea value={paperText} onChange={(e) => setPaperText(e.target.value)} style={{ minHeight: 46, marginTop: 8 }}
                 placeholder="…or paste the relevant excerpt here" />
+
+              <details className="panel" style={{ padding: 10, marginTop: 12 }}>
+                <summary style={{ cursor: "pointer", fontWeight: 600 }}>Reuse a BRAIN alpha by its thesis</summary>
+                <div className="mut" style={{ fontSize: 11, margin: "6px 0" }}>Fetch its code, extract the durable mechanism, then test transferability against your selected field descriptions. Blind field substitution is rejected.</div>
+                <div style={{ display: "flex", gap: 8 }}>
+                  <input value={alphaId} onChange={(e) => setAlphaId(e.target.value)} placeholder="BRAIN alpha ID" />
+                  <button className="btn ghost sm" onClick={fetchAlpha} disabled={alphaBusy}>{alphaBusy ? <span className="spin" /> : "Fetch code"}</button>
+                  <button className="btn sm" onClick={replicateAlpha} disabled={alphaBusy || !selFields.length}>{alphaBusy ? <span className="spin" /> : "Curate hypotheses"}</button>
+                </div>
+                {sourceCode ? <code style={{ display: "block", marginTop: 8, wordBreak: "break-all" }}>{sourceCode}</code> : null}
+              </details>
 
               <div style={{ display: "flex", gap: 8, alignItems: "end", marginTop: 12 }}>
                 <label className="fld" style={{ width: 90 }}><span>Hypotheses</span>
@@ -395,7 +465,8 @@ export function Generation() {
             <button className={"seg-btn" + (otab === "expr" ? " on" : "")} onClick={() => setOtab("expr")}>Expressions{valid.length ? ` ${valid.length}` : ""}</button>
           </div>
           {otab === "hyps" && hyps.length ? <>
-            <span className={"pill sm" + (sortConf ? " on" : "")} style={{ marginLeft: "auto" }} onClick={() => setSortConf((v) => !v)} title="Sort by AI confidence">★ sort</span>
+            <button className="btn ghost sm" style={{ marginLeft: "auto" }} onClick={saveAllHyps}>Save all uniquely</button>
+            <span className={"pill sm" + (sortConf ? " on" : "")} onClick={() => setSortConf((v) => !v)} title="Sort by AI confidence">★ sort</span>
             <button className="btn sm" onClick={() => composeFromHyps(hyps)} disabled={composing}
               title="Re-compose these hypotheses into the Generate instruction">
               {composing ? <><span className="spin" /> Composing…</> : "Recompose → Instruction"}</button>
@@ -419,10 +490,13 @@ export function Generation() {
                       {h.confidence ? <span className="badge" style={{ background: "var(--ok-weak)", color: "var(--ok)" }}>{"★".repeat(h.confidence)} {h.confidence}/5</span> : null}
                       {h.sign ? <span className="badge" style={{ background: "var(--acc-weak)", color: "var(--acc)" }}>sign {h.sign}</span> : null}
                       {h.horizon ? <span className="badge" style={{ background: "var(--faint)", color: "var(--mut)" }}>~{h.horizon}d</span> : null}
+                      <button className="btn ghost sm" style={{ marginLeft: "auto" }} onClick={() => saveHyp(h)}>Save unique</button>
                       {h.expression ? (h.expression_valid === false
                         ? <span className="badge bad" title={(h.expression_issues || []).join(", ")}>invalid expr</span>
                         : <span className="badge ok">valid</span>) : null}
                     </div>
+                    {h.falsification ? <div className="mut" style={{ fontSize: 11 }}><b>Falsify:</b> {h.falsification}</div> : null}
+                    {h.field_requirements ? <div className="mut" style={{ fontSize: 11 }}><b>Needs:</b> {h.field_requirements}</div> : null}
                     {h.expression ? <code style={{ display: "block", background: "var(--surface-2)", padding: "6px 8px", borderRadius: 6 }}>{h.expression}</code> : null}
                   </div>
                 ))}

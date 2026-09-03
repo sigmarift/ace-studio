@@ -8,25 +8,18 @@ import "./login.css";
 // opens a dialog that runs the two-step biometrics login from anywhere in the app. It NEVER
 // prompts or logs in while a session is present — that's the studio's core invariant.
 export function LoginGate() {
-  const { s, loading, loginOpen, openLogin, closeLogin, refresh } = useSession();
+  const { s, loading, loginOpen, closeLogin, refresh } = useSession();
   // Show the prompt only once the first status has resolved and it's genuinely absent.
   const needsLogin = !loading && !s.ok;
 
   return (
     <>
-      {needsLogin ? (
-        <div className="login-banner">
-          <span>🔒 <b>No BRAIN session.</b> Datasets, fields, simulations and results need you signed in.</span>
-          <span className="grow" />
-          <button className="btn sm" onClick={openLogin}>Log in</button>
-        </div>
-      ) : null}
-      {loginOpen ? <LoginModal onClose={closeLogin} onDone={refresh} /> : null}
+      {(needsLogin || loginOpen) ? <LoginModal blocking={needsLogin} onClose={closeLogin} onDone={refresh} /> : null}
     </>
   );
 }
 
-function LoginModal({ onClose, onDone }: { onClose: () => void; onDone: () => Promise<void> }) {
+function LoginModal({ blocking, onClose, onDone }: { blocking: boolean; onClose: () => void; onDone: () => Promise<void> }) {
   const { toast, toastErr } = useToast();
   const [email, setEmail] = useState("");
   const [pass, setPass] = useState("");
@@ -59,14 +52,14 @@ function LoginModal({ onClose, onDone }: { onClose: () => void; onDone: () => Pr
   }
 
   return (
-    <div className="login-overlay" onClick={onClose}>
+    <div className="login-overlay" onClick={blocking ? undefined : onClose} role="dialog" aria-modal="true">
       <div className="login-box" onClick={(e) => e.stopPropagation()}>
-        <span className="close-x" onClick={onClose}>×</span>
+        {!blocking ? <span className="close-x" onClick={onClose}>×</span> : null}
         <h3>Sign in to WorldQuant BRAIN</h3>
         <div className="sub">
-          Login is never automatic. Enter your BRAIN email and password (leave blank to reuse
-          saved credentials), start the login, complete biometrics in your browser, then Finish.
-          Credentials are stored only on this machine.
+          Your workspace is locked until a BRAIN session is active. Enter your BRAIN email and
+          password, or leave them blank to reuse credentials saved on this machine. Complete
+          biometrics in your browser when requested, then finish the login here.
         </div>
 
         <label className="fld"><span>Email (blank uses saved)</span>
