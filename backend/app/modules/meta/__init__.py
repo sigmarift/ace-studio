@@ -2,7 +2,7 @@
 map (so the sidebar/header render from one source of truth) and build info.
 
 The navigation map lives on the backend deliberately: as modules come online they can
-contribute or gate screens, and the tier/entitlement system can later hide or unlock
+contribute or gate screens, and deployment configuration can later hide or unlock
 routes without a frontend change.
 """
 

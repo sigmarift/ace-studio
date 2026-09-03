@@ -48,7 +48,6 @@ Everything else — datasets, fields, operators, regions/universes — is fetche
 | Analyse | **Results & Analytics** | Per‑metric verdicts, filter/sort/CSV, operator‑fitness insights. |
 | | **Correlation & Portfolio** | Pairwise PnL correlation → the largest set you can submit together. |
 | | **Operator / Region atlases** | Operators with your usage overlaid; market notes and cross‑region transfer. |
-| System | **Success & Donation** | Your verified success record; the app is free, donation unlocks scale only. |
 
 ## The success gate
 
@@ -63,7 +62,7 @@ delay (delay 0: Sharpe 2.69 / Fitness 1.5; else 1.58 / 1.0) and are editable.
 backend/      FastAPI, one self‑contained module per feature (app/modules/*)
   vendor/     the BRAIN engine (ace_lib, session_manager, …), so the backend is standalone
 frontend/     React + Vite + TypeScript UI (src/features/* = one folder per screen)
-data/         local database, caches, saved prompts, licence (git‑ignored)
+data/         local database, caches and saved prompts (git-ignored)
 run.bat       one‑click launcher for backend + frontend
 ```
 

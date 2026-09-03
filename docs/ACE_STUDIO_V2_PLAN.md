@@ -1,10 +1,8 @@
 # ACE Studio v2 — Architecture & Feature Plan
 
 > A local-first **Global Alpha Studio** for WorldQuant BRAIN consultants.
-> Goal: not to gate features behind a paywall, but to **maximise every user's research
-> success rate** while keeping each user's research genuinely their own. Premium is
-> reframed as **donation-ware**: users who reach a high, verified success rate are
-> invited to donate from **$2**, and donating devices unlock the advanced tooling.
+> Goal: **maximise every user's research success rate** while keeping each user's
+> research genuinely their own, local, and private.
 
 ---
 
@@ -16,13 +14,11 @@
    diversity engine guarantee that generated ideas diverge between users and over time.
 3. **Success is the product.** The app is judged by users' submittable-alpha rate, not
    by feature count. Every screen exists to raise that rate.
-4. **Local and private.** Everything runs on the user's machine. No user PII is collected;
-   entitlement is bound to hardware, not to an account.
+4. **Local and private.** Everything runs on the user's machine. No user PII is collected.
 5. **No page ever scrolls.** Layouts are compact, responsive, and auto-scale to the
    user's OS zoom/screen so nothing is cut off.
-6. **Never limit capability.** Power features (research papers, cross-region transfer,
-   deep single-field extraction) are always available; donation unlocks *convenience and
-   scale*, never the ability to do good research.
+6. **Never limit capability.** Power features such as research papers, cross-region
+   transfer, and deep single-field extraction remain available to every user.
 
 ---
 
@@ -43,7 +39,6 @@ ace-studio/
 │  │  ├─ generation/           # template + expression generators, diversity engine
 │  │  ├─ simulation/           # regular + super orchestration, metrics gate
 │  │  ├─ analytics/            # correlation, portfolio, insights, success-rate engine
-│  │  ├─ entitlement/          # tier verification, signed licences, donation flow
 │  │  └─ modules/…             # feature modules, each self-contained (router+service+schema)
 │  └─ pyproject.toml
 ├─ frontend/                   # React + Vite + TypeScript
@@ -54,7 +49,7 @@ ace-studio/
 │  │  ├─ lib/                  # api client, hooks, autoscale, autocomplete engine
 │  │  └─ styles/               # design tokens (the current orange/dark palette)
 │  └─ vite.config.ts
-└─ data/                       # per-device sqlite db, caches, saved prompts, licences
+└─ data/                       # per-device sqlite db, caches and saved prompts
 ```
 
 **`run.bat`** (root): creates/activates the venv, `pip install`, `npm install` if needed,
@@ -88,7 +83,6 @@ from every fetch** and makes the whole studio smarter over time.
 - `prompts(id, name, category, scope, body, datasets[], created_at, win_rate)`
 - `provenance(entity, entity_id, source, prompt_id, research_id, seed, model)`
 - `usage(operator, field, category, region, count, avg_abs_fitness, last_used)`
-- `device(id, fingerprint, tier, licence_blob, donated_at)`
 
 ### 2.2 Similarity & transfer intelligence
 After each dataset/field fetch the **knowledge module** runs (in the background):
@@ -135,14 +129,13 @@ No screen scrolls; each is a compact, panelled workspace. SuperAlpha is fully se
 | `/prompts` | **Prompt Library** | Dataset-focused prompts, saved & versioned, with win-rate. |
 | `/settings` | **Settings** | Keys, model per provider + Test key, tags, appearance/scale, session. |
 | `/support` | **Support** | File issues; plain-language error inbox. |
-| `/tier` | **Success & Donation** | Live success-rate scorecard; when thresholds are met, invite to donate ($2+) and unlock. |
 
 **Sidebar (complex):** grouped nav (Research / Build / Run / Analyse / System), live
 session + quota badges, diversity meter, quick actions, collapsible, keyboard-navigable.
 
 **Header (complex):** global context (region·universe·delay·instrument) as editable chips,
 global command palette (⌘K) to jump anywhere or run actions, active-jobs tray with live
-progress, provider/model indicator, tier badge, appearance/scale control, notifications.
+progress, provider/model indicator, appearance/scale control, and notifications.
 
 ---
 
@@ -217,8 +210,7 @@ passes only if **all** hold (magnitudes, so negatives pass in absolute value):
   delay-0 research prompts and the gate both foreground it.
 
 The engine computes a rolling **success rate** = verified successes / evaluated alphas,
-per region/delay/category, and surfaces it on `/tier` and the Command Center. This number
-is what invites a donation — the app asks for support only when it has demonstrably helped.
+per region/delay/category and surfaces it on the Command Center to guide the next research action.
 
 ---
 
@@ -229,32 +221,7 @@ is what invites a donation — the app asks for support only when it has demonst
 
 ---
 
-## 7. Donation-ware entitlement (hidden in plain sight)
-
-Reframed from "premium" to **support-when-it-works**. Design goals: no PII, device-bound,
-tamper-resistant, offline.
-
-- **Device identity.** Derive a stable fingerprint from hardware/OS signals the user cannot
-  trivially change (machine GUID, CPU/board identifiers, MAC-derived salt), hashed to an
-  opaque `device_id`. No personal data leaves the machine.
-- **Signed entitlement.** A donation returns a **licence blob = Ed25519 signature** over
-  `{device_id, tier, issued_at}` from a key **only the author holds**. The app ships the
-  **public key** and verifies offline. Because entitlement is a signature the user cannot
-  forge, it can't be faked by editing config.
-- **Hidden in plain sight.** Verification is woven through normal code paths (not a single
-  removable `if premium:`): multiple modules independently check the signature and derive
-  behaviour from it, with checks obfuscated and redundant so removing one does nothing.
-- **Honest limits.** Any purely local gate is ultimately bypassable by a determined user who
-  controls the machine — so the model **leans on goodwill**: the gate is real but light, the
-  ask is small ($2+), and it triggers only after the app has produced verified success. This
-  matches your intent: raise success first, then invite support.
-- **Tiers by donation, unlocked per device.** Donating unlocks scale/convenience
-  (bigger sweeps, more concurrent research, cross-region batch, paper ingestion volume) —
-  never the ability to do good research, which stays free.
-
----
-
-## 8. UI system: compact, adaptive, no-scroll, on-brand
+## 7. UI system: compact, adaptive, no-scroll, on-brand
 
 - **Design tokens** keep the current **dark + orange** palette but with a refined, modern
   component set (compact inputs, dense tables, chips, meters, panels).
@@ -270,8 +237,8 @@ tamper-resistant, offline.
 
 ---
 
-## 9. Persistence & offline resilience
-- All research, prompts, presets, results, usage, and licences persist in the local DB, so
+## 8. Persistence & offline resilience
+- All research, prompts, presets, results, and usage persist in the local DB, so
   closing the app loses nothing and the "brain" keeps compounding.
 - A **run history / job queue** persists long sweeps so they can be paused, resumed, and
   revisited.
@@ -280,7 +247,7 @@ tamper-resistant, offline.
 
 ---
 
-## 10. Delivery phases
+## 9. Delivery phases
 
 1. **Scaffold** — repo layout, `run.bat`, FastAPI+Vite skeleton, design tokens, layout
    shell (sidebar/header), no-scroll + auto-scale, migrate existing endpoints as modules.
@@ -291,8 +258,7 @@ tamper-resistant, offline.
    engine, dataset-focused prompt library, per-user uniqueness.
 5. **Simulation + Success gate** — metrics gate, delay-0 focus, user-chosen tags/winners.
 6. **Analytics** — results analytics, correlation/portfolio, cross-region transfer.
-7. **Entitlement** — device id, signed licences, donation flow, tiering.
-8. **Polish** — command palette, animations, keyboard nav, empty/error states (all
+7. **Polish** — command palette, animations, keyboard nav, empty/error states (all
    plain-language), packaging.
 
 ---
@@ -301,7 +267,6 @@ tamper-resistant, offline.
 1. Local embedding model choice (bundled sentence-transformer vs a small ONNX model) for
    offline dataset/field similarity.
 2. Exact numeric gate thresholds per region/delay (confirm the delay-0 Sharpe cutoff).
-3. Donation rail ($2+) — which processor, and how the signed licence is returned offline.
-4. Whether SuperAlpha gets its own success gate variant (its universes/neutralizations
+3. Whether SuperAlpha gets its own success gate variant (its universes/neutralizations
    differ from regular).
-5. How much of v1's SQLite (`ace_studio.db`) to migrate vs start clean.
+4. How much of v1's SQLite (`ace_studio.db`) to migrate vs start clean.

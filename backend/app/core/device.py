@@ -1,6 +1,6 @@
 """Stable device identity — derived from hardware/OS signals the user cannot casually
 change. Used two ways: to SEED per-device uniqueness (so no two users get the same
-generated ideas), and as the binding target for the donation-ware entitlement licence.
+generated ideas) without collecting a personal identity.
 
 No personal data is collected; the raw signals are hashed to an opaque id.
 """

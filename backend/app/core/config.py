@@ -1,7 +1,7 @@
 """Central configuration for the ACE Studio v2 backend.
 
 Everything is local-first: paths live under <repo>/data, which is created on first run
-and holds the SQLite database, caches, saved prompts and licences. No settings require
+and holds the SQLite database, caches and saved prompts. No settings require
 the network to start the app.
 """
 

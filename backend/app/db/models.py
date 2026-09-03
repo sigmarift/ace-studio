@@ -96,7 +96,7 @@ class ResearchSession(Base):
 class SimResult(Base):
     """A simulated alpha and its verdict against the success gate. `passed_gate` and
     `gate_reasons` capture exactly which metrics passed/failed, so the success-rate engine
-    and the donation trigger can reason over real, per-metric outcomes."""
+    and reporting can reason over real, per-metric outcomes."""
     __tablename__ = "sim_results"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)

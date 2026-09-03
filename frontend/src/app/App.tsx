@@ -15,7 +15,6 @@ import { OperatorAtlas } from "../features/operators/OperatorAtlas";
 import { Settings } from "../features/settings/Settings";
 import { StrategyLab } from "../features/strategy/StrategyLab";
 import { RegionAtlas } from "../features/regions/RegionAtlas";
-import { SuccessDonation } from "../features/tier/SuccessDonation";
 import { TemplateStudio } from "../features/templates/TemplateStudio";
 import { useTheme } from "../lib/useTheme";
 import { Placeholder } from "../features/common/Placeholder";
@@ -42,7 +41,6 @@ const SCREENS: Record<string, ComponentType> = {
   "/settings": Settings,
   "/strategies": StrategyLab,
   "/regions": RegionAtlas,
-  "/tier": SuccessDonation,
   "/templates": TemplateStudio,
 };
 
@@ -81,9 +79,8 @@ export function App() {
                     );
                   })}
                   <Route path="/" element={<CommandCenter />} />
-                  {/* Off the sidebar but still reachable (Settings via the header gear; Success by link). */}
+                  {/* Settings remains off the sidebar and is reachable from the header gear. */}
                   <Route path="/settings" element={<Settings />} />
-                  <Route path="/tier" element={<SuccessDonation />} />
                   <Route path="*" element={<Placeholder title="Not found" ready={false} />} />
                 </Routes>
               </ErrorBoundary>
