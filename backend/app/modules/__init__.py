@@ -15,6 +15,7 @@ ENABLED = [
     "research",
     "generate",
     "simulate",
+    "evolve",
     "analytics",
     "super",
     "settings",

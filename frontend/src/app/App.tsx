@@ -8,6 +8,7 @@ import { DataExplorer } from "../features/data/DataExplorer";
 import { CatalogSync } from "../features/catalog/CatalogSync";
 import { Generation } from "../features/generate/Generation";
 import { Simulation } from "../features/simulate/Simulation";
+import { EvolutionLab } from "../features/evolve/EvolutionLab";
 import { ResultsAnalytics } from "../features/results/ResultsAnalytics";
 import { Portfolio } from "../features/portfolio/Portfolio";
 import { PromptLibrary } from "../features/prompts/PromptLibrary";
@@ -35,6 +36,7 @@ const SCREENS: Record<string, ComponentType> = {
   "/catalog": CatalogSync,
   "/generate": Generation,
   "/simulate": Simulation,
+  "/evolution": EvolutionLab,
   "/results": ResultsAnalytics,
   "/portfolio": Portfolio,
   "/prompts": PromptLibrary,

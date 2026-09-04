@@ -1,0 +1,124 @@
+from __future__ import annotations
+
+import secrets
+import hashlib
+import time
+from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel, Field
+from app.core.jobs import jobs
+from app.evolution import service
+from app import __version__
+from app.generation import service as generation
+
+PREFIX = "/api/evolution"
+router = APIRouter()
+
+class StudyReq(BaseModel):
+    expressions: list[str]
+    fields: list[dict]
+    categories: dict[str, str] = Field(default_factory=dict)
+    scope: str = "selected"
+    preset: str = "balanced"
+    candidate_count: int = Field(30, ge=4, le=400)
+    hypothesis: str = ""
+    instrument: str = "EQUITY"
+    region: str = "USA"
+    delay: int = 1
+    universe: str = "TOP3000"
+    universes: list[str] = Field(default_factory=list)
+    neutralizations: list[str] = Field(default_factory=lambda: ["INDUSTRY"])
+    decay: int = Field(4, ge=0, le=100)
+    truncation: float = Field(.08, ge=0, le=1)
+    correlation_checks: bool = False
+    final_walk_forward: bool = False
+    random_seed: int | None = None
+
+
+def _protocol(req: StudyReq) -> dict:
+    if req.scope not in {"keep", "selected", "same_dataset"}: raise HTTPException(400, "Unknown field scope.")
+    if req.preset not in service.PRESETS: raise HTTPException(400, "Unknown search preset.")
+    if not req.expressions: raise HTTPException(400, "Add at least one seed expression.")
+    if not req.fields: raise HTTPException(400, "Select fields in Data Explorer first.")
+    p = req.model_dump(); expanded = dict(service.PRESETS[req.preset])
+    unis = req.universes or [req.universe]
+    if req.preset == "quick": unis, neuts = unis[:1], req.neutralizations[:1]
+    else: neuts = req.neutralizations
+    if not unis or not neuts: raise HTTPException(400, "Select at least one universe and neutralization.")
+    configs = len(unis) * len(neuts)
+    promoted = 0 if req.preset == "quick" else (
+        max(expanded["elite_size"], (req.candidate_count + (2 if req.preset == "balanced" else 1)) //
+            (3 if req.preset == "balanced" else 2)) if configs > 1 else 0)
+    max_evaluations = req.candidate_count + min(req.candidate_count, promoted) * (configs - 1)
+    mutations = ["window", "operator", "sign", "group"]
+    if req.scope != "keep": mutations.append("field")
+    resolved_fields = list(req.fields)
+    if req.scope == "same_dataset":
+        from app.catalog.service import compatible_fields
+        by_id = {f.get("id"): f for f in resolved_fields}
+        for base in req.fields:
+            for field in compatible_fields(base.get("id"), req.instrument, req.region, req.delay,
+                    unis[0], "same_dataset", req.candidate_count):
+                by_id.setdefault(field["id"], field)
+        resolved_fields = list(by_id.values())
+    p.update(expanded)
+    p["fields"] = resolved_fields
+    p["categories"] = {**req.categories,
+        **{f["id"]: f.get("category", "") for f in resolved_fields if f.get("id")}}
+    p.update({"universes": unis, "neutralizations": neuts,
+        "max_evaluations": max_evaluations,
+        "catalog_policy": "selected",
+        "max_catalog_fields": req.candidate_count, "economic_review": False,
+        "concurrency": 3, "baselines": [], "direction": {"allowed_mutations": mutations},
+        "random_seed": req.random_seed if req.random_seed is not None else secrets.randbelow(2**31),
+        "specification": {"application_version": __version__, "created_at": time.time(),
+            "mutation_grammar": service.MUTATION_GRAMMAR_VERSION,
+            "operator_reference_hash": hashlib.sha256(generation.operator_summary().encode("utf-8")).hexdigest()}})
+    return p
+
+@router.post("/preview")
+def preview(req: StudyReq): return service.preview(_protocol(req))
+
+def _submit(run_id: int, protocol: dict):
+    def task(progress, should_cancel):
+        return service.run_evolution(run_id=run_id, protocol=protocol, progress=progress, should_cancel=should_cancel)
+    return jobs.submit("evolution-study", task)
+
+@router.post("/runs")
+def create(req: StudyReq):
+    protocol = _protocol(req); report = service.preview(protocol)
+    if not report["valid_seeds"]: raise HTTPException(400, "None of the seeds passed validation.")
+    protocol["expressions"] = report["valid_seeds"]
+    run_id = service.create_run(protocol)
+    return {"run_id": run_id, "job_id": _submit(run_id, protocol), "preview": report}
+
+@router.get("/jobs/{job_id}")
+def job(job_id: str):
+    out = jobs.get(job_id)
+    if not out: raise HTTPException(404, "No such evolution job.")
+    return out
+
+@router.post("/runs/{run_id}/cancel")
+def cancel(run_id: int, job_id: str): return {"cancelled": jobs.cancel(job_id), "run_id": run_id}
+
+@router.post("/runs/{run_id}/resume")
+def resume(run_id: int):
+    row = service.get_run(run_id)
+    if not row: raise HTTPException(404, "No such evolution run.")
+    if row["status"] == "done": return {"run_id": run_id, "status": "done"}
+    return {"run_id": run_id, "job_id": _submit(run_id, row["protocol"])}
+
+@router.post("/runs/{run_id}/reproduce")
+def reproduce(run_id: int):
+    row = service.get_run(run_id)
+    if not row: raise HTTPException(404, "No such evolution run.")
+    protocol = row["protocol"]; new_id = service.create_run(protocol)
+    return {"run_id": new_id, "job_id": _submit(new_id, protocol)}
+
+@router.get("/runs")
+def runs(limit: int = 30): return {"runs": service.list_runs(limit)}
+
+@router.get("/runs/{run_id}")
+def detail(run_id: int):
+    out = service.get_run(run_id)
+    if not out: raise HTTPException(404, "No such evolution run.")
+    return out

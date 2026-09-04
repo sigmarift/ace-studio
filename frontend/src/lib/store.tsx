@@ -29,6 +29,7 @@ interface Research {
   selDatasets: string[]; setSelDatasets: (v: string[]) => void;
   selFields: string[]; setSelFields: (v: string[]) => void;
   pending: string[]; setPending: (v: string[]) => void;   // expressions handed off to Simulation
+  evolutionPending: string[]; setEvolutionPending: (v: string[]) => void;
   flow: Flow; setFlow: (f: Partial<Flow>) => void; clearFlow: () => void;
   // derived option helpers
   regions: (inst: string) => string[];
@@ -60,6 +61,7 @@ export function ResearchProvider({ children }: { children: ReactNode }) {
   const [selDatasets, setSelDatasets] = useState<string[]>(saved.selDatasets || []);
   const [selFields, setSelFields] = useState<string[]>(saved.selFields || []);
   const [pending, setPending] = useState<string[]>(saved.pending || []);
+  const [evolutionPending, setEvolutionPending] = useState<string[]>([]);
   const EMPTY_FLOW: Flow = { goal: "", datasets: [], promptName: "", promptBody: "" };
   const [flow, setFlowState] = useState<Flow>(saved.flow || EMPTY_FLOW);
 
@@ -81,7 +83,7 @@ export function ResearchProvider({ children }: { children: ReactNode }) {
   const uniq = <T,>(a: T[]) => [...new Set(a)];
   const value = useMemo<Research>(() => ({
     ctx, setCtx, options, datasets, setDatasets, fields, setFields,
-    selDatasets, setSelDatasets, selFields, setSelFields, pending, setPending,
+    selDatasets, setSelDatasets, selFields, setSelFields, pending, setPending, evolutionPending, setEvolutionPending,
     flow, setFlow, clearFlow,
     instruments: () => uniq(options.map((r) => r.instrument)),
     regions: (inst) => uniq(options.filter((r) => !inst || r.instrument === inst).map((r) => r.region)),
@@ -92,7 +94,7 @@ export function ResearchProvider({ children }: { children: ReactNode }) {
       if (!rr.length) rr = options.filter((r) => r.instrument === inst && r.region === region);
       return uniq(rr.flatMap((r) => r.universes));
     },
-  }), [ctx, options, datasets, fields, selDatasets, selFields, pending, flow]);
+  }), [ctx, options, datasets, fields, selDatasets, selFields, pending, evolutionPending, flow]);
 
   return <ResearchCtx.Provider value={value}>{children}</ResearchCtx.Provider>;
 }

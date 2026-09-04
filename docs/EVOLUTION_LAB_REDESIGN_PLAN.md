@@ -1,5 +1,7 @@
 # Evolution Lab redesign plan
 
+> Implemented in the manual-first Evolution Lab. The active screen and API follow this design; alpha-ID import and LLM-directed mutation are intentionally outside this version.
+
 ## Decision
 
 The first replacement will not fetch BRAIN alphas or depend on alpha IDs. Seeds enter through manual FastExpr input or an intentional one-time handoff from Alpha Lab or Template Studio. The genetic engine is deterministic and does not require an LLM.
