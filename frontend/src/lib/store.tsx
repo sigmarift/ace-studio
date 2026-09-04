@@ -11,7 +11,7 @@ export interface Dataset {
 }
 export interface Field {
   id: string; description?: string; type?: string; alphaCount?: number;
-  is_virgin?: boolean; dataset_id?: string; prefix?: string;
+  is_virgin?: boolean; dataset_id?: string; prefix?: string; coverage?: number; dateCoverage?: number;
 }
 export interface OptRecord {
   instrument: string; region: string; delay: number; universes: string[]; neutralizations: string[];

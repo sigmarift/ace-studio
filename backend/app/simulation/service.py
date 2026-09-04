@@ -2,11 +2,10 @@
 
 Simulates generated alphas (regular FastExpr) across the chosen universes and
 neutralizations, then judges each against ONE explicit gate. An alpha is a verified
-success only if EVERY metric passes (magnitudes, so a negative alpha passes in absolute
-value):
+success only if EVERY metric passes with a positive expected direction:
 
-  |Sharpe| >= threshold   (delay 0: 2.69, else 1.58)
-  |Fitness| >= threshold  (delay 0: 1.5,  else 1.0)
+  Sharpe >= threshold   (delay 0: 2.69, else 1.58)
+  Fitness >= threshold  (delay 0: 1.5,  else 1.0)
   |Turnover| < 0.70
   in-sample tests: no FAIL
   self / prod / powerpool correlation < 0.70   (only when the submission check is run)
@@ -281,10 +280,14 @@ def run_simulation(*, expressions, region, delay, universes, neutralizations, de
 
         turn = _norm_turnover(turnover)
         reasons = []
-        if sharpe is None or abs(sharpe) < thr_sharpe:
-            reasons.append(f"|Sharpe| {abs(sharpe):.2f}<{thr_sharpe}" if sharpe is not None else "no Sharpe")
-        if fitness is None or abs(fitness) < thr_fit:
-            reasons.append(f"|Fitness| {abs(fitness):.2f}<{thr_fit}" if fitness is not None else "no Fitness")
+        inversion_candidate = bool(sharpe is not None and fitness is not None
+                                   and sharpe <= -thr_sharpe and fitness <= -thr_fit)
+        if sharpe is None or sharpe < thr_sharpe:
+            reasons.append(f"Sharpe {sharpe:.2f}<{thr_sharpe}" if sharpe is not None else "no Sharpe")
+        if fitness is None or fitness < thr_fit:
+            reasons.append(f"Fitness {fitness:.2f}<{thr_fit}" if fitness is not None else "no Fitness")
+        if inversion_candidate:
+            reasons.append("promising negative direction — simulate the negated expression")
         if turn is not None and turn >= max_turnover:
             reasons.append(f"turnover {turn:.0%}≥{max_turnover:.0%}")
         if tests_failed:
@@ -304,7 +307,7 @@ def run_simulation(*, expressions, region, delay, universes, neutralizations, de
         tag_used = ""
         if aid:
             try:
-                if ok_gate and fitness is not None and abs(fitness) >= tag_winners_above and winner_tag:
+                if ok_gate and fitness is not None and fitness >= tag_winners_above and winner_tag:
                     ace.set_alpha_properties(s, aid, color=winner_color or "GREEN", tags=[winner_tag])
                     tag_used = winner_tag; tagged += 1
                 elif tag:
@@ -320,10 +323,11 @@ def run_simulation(*, expressions, region, delay, universes, neutralizations, de
                                margin=margin, drawdown=drawdown,
                                self_corr=self_c, prod_corr=prod_c, powerpool_corr=pool_c,
                                tests_failed=tests_failed, passed_gate=ok_gate,
-                               gate_reasons=json.dumps(reasons), n_ops=n_ops, tagged=tag_used))
+                               gate_reasons=json.dumps(reasons), n_ops=n_ops, tagged=tag_used,
+                               test_period=test_period, inversion_candidate=inversion_candidate))
             db.commit()
 
-        if fitness is not None and abs(fitness) > 0:
+        if fitness is not None and fitness > 0:
             try:
                 # Credit the operators this alpha used, weighted by |fitness|, so the
                 # diversity engine learns what actually WORKED (not just what was tried).
@@ -338,9 +342,11 @@ def run_simulation(*, expressions, region, delay, universes, neutralizations, de
                      "fitness": fitness, "turnover": turn, "returns": returns, "margin": margin,
                      "drawdown": drawdown, "self_corr": self_c, "prod_corr": prod_c,
                      "powerpool_corr": pool_c, "tests_failed": tests_failed, "passed": ok_gate,
-                     "reasons": reasons, "tag": tag_used})
+                     "reasons": reasons, "tag": tag_used, "test_period": test_period,
+                     "inversion_candidate": inversion_candidate,
+                     "suggested_expression": f"-({expr})" if inversion_candidate else ""})
 
-    rows.sort(key=lambda x: (-(x["passed"]), -(abs(x["fitness"]) if x["fitness"] is not None else 0)))
+    rows.sort(key=lambda x: (-(x["passed"]), -(x["fitness"] if x["fitness"] is not None else -999)))
     progress(log=f"done: {len(rows)} simulated · {passed} passed the gate · {tagged} tagged")
     return {"configs": len(alpha_list), "simulated": len(rows), "passed": passed, "tagged": tagged,
             "cancelled": cancelled, "errors": errors[:20], "thresholds": {"sharpe": thr_sharpe, "fitness": thr_fit},
@@ -495,7 +501,10 @@ def list_results(limit: int = 200) -> dict:
                 "margin": r.margin, "drawdown": r.drawdown, "self_corr": r.self_corr,
                 "prod_corr": r.prod_corr, "powerpool_corr": r.powerpool_corr,
                 "tests_failed": r.tests_failed, "passed": r.passed_gate,
-                "reasons": json.loads(r.gate_reasons or "[]"), "tag": r.tagged} for r in rows]
+                "reasons": json.loads(r.gate_reasons or "[]"), "tag": r.tagged,
+                "test_period": r.test_period or "P0Y0M0D",
+                "inversion_candidate": bool(r.inversion_candidate),
+                "suggested_expression": f"-({r.expression})" if r.inversion_candidate else ""} for r in rows]
         n_all = db.scalar(select(func.count()).select_from(M.SimResult)) or 0
         n_pass = db.scalar(select(func.count()).select_from(M.SimResult).where(M.SimResult.passed_gate.is_(True))) or 0
     return {"results": out, "total": n_all, "passed": n_pass,

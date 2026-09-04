@@ -37,6 +37,11 @@ def ledger():
     return service.experiment_ledger()
 
 
+@router.get("/test-period")
+def test_period():
+    return service.test_period_evidence()
+
+
 @router.post("/results/clear")
 def results_clear():
     """Delete ALL stored simulation results."""
@@ -50,7 +55,7 @@ class PruneReq(BaseModel):
 
 @router.post("/results/prune")
 def results_prune(req: PruneReq):
-    """Delete weak results — |Sharpe| and |Fitness| both below the given floors."""
+    """Delete weak results while retaining strong negative inversion candidates."""
     return service.prune_bad_results(req.min_sharpe, req.min_fitness)
 
 

@@ -253,8 +253,8 @@ export function SuperAlpha() {
             <div className="dx-filters wrap">{neutOpts.map((nn) => <span key={nn} className={"pill" + (neuts.includes(nn) ? " on" : "")} onClick={() => toggle(neuts, nn, setNeuts)}>{nn}</span>)}</div>
 
             <div style={{ display: "grid", gridTemplateColumns: "repeat(4,1fr)", gap: 8, marginTop: 8 }}>
-              <label className="fld"><span>|Sharpe| ≥ {sDelay === 0 ? "(D0)" : ""}</span><NumberInput step="0.01" min={0} fallback={0} value={gate.sharpe} onChange={(v) => setGate({ ...gate, sharpe: v })} /></label>
-              <label className="fld"><span>|Fitness| ≥</span><NumberInput step="0.1" min={0} fallback={0} value={gate.fitness} onChange={(v) => setGate({ ...gate, fitness: v })} /></label>
+              <label className="fld"><span>Sharpe ≥ {sDelay === 0 ? "(D0)" : ""}</span><NumberInput step="0.01" min={0} fallback={0} value={gate.sharpe} onChange={(v) => setGate({ ...gate, sharpe: v })} /></label>
+              <label className="fld"><span>Fitness ≥</span><NumberInput step="0.1" min={0} fallback={0} value={gate.fitness} onChange={(v) => setGate({ ...gate, fitness: v })} /></label>
               <label className="fld"><span>Concurrency (≤3)</span><NumberInput min={1} max={3} fallback={3} value={conc} onChange={setConc} /></label>
               <label className="fld"><span>Tag</span><input value={tag} onChange={(e) => setTag(e.target.value)} placeholder="my_super" /></label>
             </div>

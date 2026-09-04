@@ -47,7 +47,7 @@ export function Settings() {
     return d.error ? toastErr(d.error) : toast(`Deleted ${d.deleted} result(s).`, "ok");
   }
   async function pruneResults() {
-    if (!window.confirm(`Delete results with |Sharpe| < ${pruneSharpe} AND |Fitness| < ${pruneFit}?`)) return;
+    if (!window.confirm(`Delete weak results while keeping positive candidates and strong negative inversion candidates?`)) return;
     const d = await api.post<any>("/analytics/results/prune", { min_sharpe: pruneSharpe, min_fitness: pruneFit });
     return d.error ? toastErr(d.error) : toast(`Deleted ${d.deleted} weak result(s).`, "ok");
   }
@@ -232,13 +232,13 @@ export function Settings() {
           <button className="btn ghost sm" onClick={resetAll} style={{ color: "var(--bad)", borderColor: "var(--bad)" }}>Reset everything</button>
         </div>
         <div className="dx-filters" style={{ marginTop: 8, alignItems: "end" }}>
-          <label className="fld" style={{ width: 92 }}><span>|Sharpe| &lt;</span>
+          <label className="fld" style={{ width: 92 }}><span>Sharpe floor</span>
             <NumberInput min={0} fallback={0.5} step="0.1" value={pruneSharpe} onChange={setPruneSharpe} /></label>
-          <label className="fld" style={{ width: 92 }}><span>|Fitness| &lt;</span>
+          <label className="fld" style={{ width: 92 }}><span>Fitness floor</span>
             <NumberInput min={0} fallback={0.5} step="0.1" value={pruneFit} onChange={setPruneFit} /></label>
           <button className="btn ghost sm" onClick={pruneResults}>Delete weak results</button>
         </div>
-        <div className="mut" style={{ fontSize: 11, marginTop: 4 }}>“Delete weak results” removes alphas whose absolute Sharpe AND Fitness are both below these floors.</div>
+        <div className="mut" style={{ fontSize: 11, marginTop: 4 }}>Removes weak results while retaining positive candidates and strong negative results that may justify a separately simulated inversion.</div>
       </div>
     </div>
   );

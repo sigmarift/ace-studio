@@ -41,7 +41,10 @@ def _ensure_columns() -> None:
     plain ALTER TABLE — idempotent and safe for the local single-file SQLite DB."""
     from sqlalchemy import inspect, text
     wanted = {
-        "sim_results": [("margin", "FLOAT"), ("drawdown", "FLOAT")],
+        "sim_results": [("margin", "FLOAT"), ("drawdown", "FLOAT"),
+                        ("test_period", "TEXT DEFAULT 'P0Y0M0D'"),
+                        ("inversion_candidate", "BOOLEAN DEFAULT 0")],
+        "catalog_field_availability": [("date_coverage", "FLOAT DEFAULT 0")],
     }
     insp = inspect(engine)
     with engine.begin() as conn:

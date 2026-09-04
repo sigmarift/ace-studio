@@ -151,8 +151,7 @@ Navigation comes from `backend/app/modules/meta/__init__.py`; React routes are d
 | `/templates` | Template Studio | `{field}`/`{field2}` templates, transformation variants, validation, saved templates and data nuggets. |
 | `/simulate` | Simulation | Regular runs, batch queues, cross-region sweeps and eligible D0/D1 checks. |
 | `/evolution` | Evolution Lab | Manual seed variation with explicit field scope, reproducible search, staged BRAIN tests and Pareto survivors. |
-| `/results` | Results & Analytics | Stored results, gate verdicts, comparisons and exports. |
-| `/portfolio` | Correlation & Portfolio | PnL correlation, compatible groups and production-correlation checks. |
+| `/results` | Results & Analytics | Positive-direction gates, inversion candidates, PnL/year evidence, test-period retention, self/production/powerpool checks, candidate correlation, compatible sets and exports. |
 | `/super` | SuperAlpha | Separate selection/combo vocabulary, validation, previews and simulation. |
 | `/prompts` | Prompt Library | Reusable dataset-focused generation or template instructions. |
 | `/operators` | Operator Atlas | Live signatures, examples, usage and protected user notes. |
@@ -174,7 +173,7 @@ A sync is a persisted plan with tasks and a request ceiling:
 
 Catalog tasks left running during shutdown become resumable at startup. Catalog reset deletes only catalog concepts, availability, tasks and sync history; it must preserve prompts, hypotheses, templates and simulation results.
 
-Data Explorer's local and hybrid modes use the catalog for fast retrieval. BRAIN remains authoritative for current availability and final simulation validity.
+Data Explorer's local and hybrid modes use the catalog for fast retrieval. Field availability keeps both cross-sectional coverage and BRAIN's date-coverage value, so users can filter sparse histories before generation. BRAIN remains authoritative for current availability and final simulation validity.
 
 ### Hypotheses and generation
 
@@ -217,12 +216,16 @@ Simulation supports expressions, universes, neutralizations, decay, truncation, 
 
 Default internal thresholds:
 
-| Delay | Minimum absolute Sharpe | Minimum absolute Fitness |
+| Delay | Minimum positive Sharpe | Minimum positive Fitness |
 |---|---:|---:|
 | 0 | 2.69 | 1.50 |
 | other | 1.58 | 1.00 |
 
 Maximum turnover defaults to 0.70. Reported in-sample failures reject a result. Correlation limits apply when requested. Missing optional metrics are not always failures, so `passed_gate` is a research filter, not a submission guarantee.
+
+The success gate is positive-direction only. A strong negative Sharpe/Fitness result fails the current expression and is retained as an **inversion candidate**. Results can queue `-(expression)` into Simulation or turn it into a Template Studio variant, but the inverted expression must be simulated before it can pass. Negation flips signed correlation values and leaves absolute correlation magnitude unchanged.
+
+Run the same expression/configuration once with **Full period** and again with a 1–3 year test-period preset. Results & Analytics pairs those stored runs and reports signed Sharpe retention: at least 80% is labelled strong, 60–80% moderate, a smaller positive value weak, and a sign reversal failed direction. This is holdout evidence rather than a promise of future out-of-sample performance. Candidate PnL correlation uses `abs(correlation) < threshold` to build mutually compatible sets while displaying actual signed values. Production correlation remains a per-alpha BRAIN submission check; self and powerpool values are shown when BRAIN returns them.
 
 Jobs survive page navigation and refresh because the browser can poll them. They are in memory and do not survive backend termination. Catalog plans are the exception because their tasks are persisted.
 

@@ -10,7 +10,6 @@ import { Generation } from "../features/generate/Generation";
 import { Simulation } from "../features/simulate/Simulation";
 import { EvolutionLab } from "../features/evolve/EvolutionLab";
 import { ResultsAnalytics } from "../features/results/ResultsAnalytics";
-import { Portfolio } from "../features/portfolio/Portfolio";
 import { PromptLibrary } from "../features/prompts/PromptLibrary";
 import { SuperAlpha } from "../features/super/SuperAlpha";
 import { OperatorAtlas } from "../features/operators/OperatorAtlas";
@@ -38,7 +37,6 @@ const SCREENS: Record<string, ComponentType> = {
   "/simulate": Simulation,
   "/evolution": EvolutionLab,
   "/results": ResultsAnalytics,
-  "/portfolio": Portfolio,
   "/prompts": PromptLibrary,
   "/super": SuperAlpha,
   "/operators": OperatorAtlas,

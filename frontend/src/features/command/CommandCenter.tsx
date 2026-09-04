@@ -77,8 +77,8 @@ export function CommandCenter() {
                 body="Strategy Lab reads each selected datafield and proposes hypotheses + the exact operators to build them, composed straight into Alpha Lab." />
               <ActionCard onClick={() => nav("/generate")} title="Generate with more diversity"
                 body={`You have explored ${s?.diversity?.operators ?? 0} distinct operators — generation now spreads across the whole toolbox, scaled to your batch size.`} />
-              <ActionCard onClick={() => nav("/portfolio")} title="Find an uncorrelated set"
-                body="Correlation & Portfolio finds the largest group of your passing alphas you can submit together." />
+              <ActionCard onClick={() => nav("/results")} title="Evaluate evidence and correlation"
+                body="Results & Analytics combines performance, test-period retention, production checks and candidate diversification." />
             </div>
           </div>
         </div>

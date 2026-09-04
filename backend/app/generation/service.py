@@ -253,7 +253,7 @@ def winners_hint(region: str, field_ids: set | None = None, limit: int = 50) -> 
                 select(M.SimResult)
                 .where(M.SimResult.region == region, M.SimResult.passed_gate == True,  # noqa: E712
                        M.SimResult.fitness.isnot(None))
-                .order_by(func.abs(M.SimResult.fitness).desc())
+                .order_by(M.SimResult.fitness.desc())
                 .limit(limit)).all()
     except Exception:
         return ""

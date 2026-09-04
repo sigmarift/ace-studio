@@ -53,6 +53,7 @@ export function DataExplorer() {
   const [fType, setFType] = usePersistentState<"ALL" | "VECTOR" | "MATRIX" | "GROUP">("data:field-type", "ALL");
   const [fVirgin, setFVirgin] = usePersistentState("data:virgin", false);
   const [fPrefix, setFPrefix] = usePersistentState<string[]>("data:prefixes", []);
+  const [dateCovMin, setDateCovMin] = usePersistentState("data:date-coverage-min", 0);
   const [sampleN, setSampleN] = usePersistentState("data:sample", 50);
 
   const insts = R.instruments();
@@ -159,10 +160,11 @@ export function DataExplorer() {
   const fieldsBase = useMemo(() => R.fields.filter((f) => {
     if (fType !== "ALL" && String(f.type).toUpperCase() !== fType) return false;
     if (fVirgin && !f.is_virgin) return false;
+    if (dateCovMin && (Number(f.dateCoverage) || 0) < dateCovMin) return false;
     const q = fQuery.toLowerCase();
     if (q && !(String(f.id).toLowerCase().includes(q) || String(f.description || "").toLowerCase().includes(q))) return false;
     return true;
-  }), [R.fields, fType, fVirgin, fQuery]);
+  }), [R.fields, fType, fVirgin, fQuery, dateCovMin]);
 
   const prefixCounts = useMemo(() => {
     const m: Record<string, number> = {};
@@ -318,6 +320,9 @@ export function DataExplorer() {
             <select aria-label="Field prefix" title="Filter fields by identifier prefix" value={fPrefix[0]||""} onChange={(e)=>setFPrefix(e.target.value?[e.target.value]:[])}>
               <option value="">All prefixes ({prefixKeys.length})</option>{prefixKeys.map((p)=><option value={p} key={p}>{p} · {prefixCounts[p]} fields</option>)}
             </select>
+            <select aria-label="Date coverage" title="Prefer fields populated across most of BRAIN's available history" value={dateCovMin} onChange={e=>setDateCovMin(+e.target.value)}>
+              <option value="0">Any date coverage</option><option value="0.6">≥ 60% history</option><option value="0.8">≥ 80% history</option><option value="0.9">≥ 90% history</option>
+            </select>
             <span className={"pill" + (fVirgin ? " on" : "")} onClick={() => setFVirgin((v) => !v)}>virgin</span>
           </div>
           <div className="dx-filters">
@@ -330,7 +335,7 @@ export function DataExplorer() {
           <div className="panel-scroll">
             {!R.fields.length ? <div className="empty">Select datasets, then fetch fields.</div> :
               !shownFields.length ? <div className="empty">No fields match the filter.</div> :
-                <table><thead><tr><th></th><th>field</th><th>type</th><th>alphas</th></tr></thead>
+                <table><thead><tr><th></th><th>field</th><th>type</th><th>date coverage</th><th>alphas</th></tr></thead>
                   <tbody>{shownFields.map((f) => {
                     const t = String(f.type).toUpperCase();
                     return <tr key={f.id}>
@@ -339,6 +344,7 @@ export function DataExplorer() {
                       <td><span className={"badge " + (t === "VECTOR" ? "vec" : "mat")}>{t}</span>
                         <span className="badge" style={{ marginLeft: 4, opacity: 0.85 }} title="Data nature — pick operators that fit it">{fieldNature(f)}</span>
                         {f.is_virgin ? <span className="badge virgin">virgin</span> : null}</td>
+                      <td title="Fraction of the platform history for which this field has observations">{f.dateCoverage==null?"—":`${Math.round(Number(f.dateCoverage)*100)}%`}</td>
                       <td>{f.alphaCount ?? "—"}{(f as any).coverage != null ? <div className="mut sub">{Math.round((Number((f as any).coverage) || 0) * 100)}% cov</div> : null}</td>
                     </tr>;
                   })}</tbody></table>}

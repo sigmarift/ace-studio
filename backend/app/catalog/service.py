@@ -73,7 +73,8 @@ def ingest_fields(instrument, region, delay, universe, dataset_id, rows):
             if not a:
                 a = M.FieldAvailability(field_id=fid, instrument=instrument, region=region,
                     delay=int(delay), universe=universe); db.add(a)
-            a.coverage = _num(r.get("coverage") or r.get("dateCoverage")); a.alpha_count = int(_num(r.get("alphaCount")))
+            a.coverage = _num(r.get("coverage")); a.date_coverage = _num(r.get("dateCoverage"))
+            a.alpha_count = int(_num(r.get("alphaCount")))
             a.is_virgin = bool(r.get("is_virgin")); a.available = True; a.last_verified = now
         db.commit()
 
@@ -265,7 +266,8 @@ def local_fields(dataset_ids, instrument, region, delay, universe, search="", da
             like = f"%{search}%"; q = q.where(or_(M.FieldConcept.field_id.ilike(like), M.FieldConcept.description.ilike(like)))
         rows = db.execute(q.limit(20000)).all()
     return [{"id": c.field_id, "dataset_id": c.dataset_id, "description": c.description, "type": c.type,
-        "prefix": c.prefix, "nature": c.nature, "coverage": a.coverage, "alphaCount": a.alpha_count,
+        "prefix": c.prefix, "nature": c.nature, "coverage": a.coverage,
+        "dateCoverage": a.date_coverage, "alphaCount": a.alpha_count,
         "is_virgin": a.is_virgin, "last_verified": a.last_verified,
         "category": (d.category if d else "")} for c, a, d in rows]
 
@@ -324,7 +326,7 @@ def import_catalog(payload: dict) -> dict:
             (payload.get("datasets", {}).get("availability", []), M.DatasetAvailability, "dataset_id",
              ("coverage", "value_score", "alpha_count", "last_verified"), "dataset_availability"),
             (payload.get("fields", {}).get("availability", []), M.FieldAvailability, "field_id",
-             ("coverage", "alpha_count", "is_virgin", "last_verified"), "field_availability"),
+             ("coverage", "date_coverage", "alpha_count", "is_virgin", "last_verified"), "field_availability"),
         ]
         for rows, model, id_name, attrs, counter_name in availability_specs:
             for row in rows:
@@ -404,6 +406,6 @@ def local_fields_export():
     with SessionLocal() as db:
         concepts = [{k: getattr(x, k) for k in ("field_id", "dataset_id", "description", "type", "prefix", "nature")}
                     for x in db.scalars(select(M.FieldConcept)).all()]
-        availability = [{k: getattr(x, k) for k in ("field_id", "instrument", "region", "delay", "universe", "coverage", "alpha_count", "is_virgin", "last_verified")}
+        availability = [{k: getattr(x, k) for k in ("field_id", "instrument", "region", "delay", "universe", "coverage", "date_coverage", "alpha_count", "is_virgin", "last_verified")}
                         for x in db.scalars(select(M.FieldAvailability)).all()]
     return {"concepts": concepts, "availability": availability}

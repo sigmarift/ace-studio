@@ -34,10 +34,11 @@ def summary() -> dict:
         by_delay = db.execute(
             select(M.SimResult.delay, func.count()).group_by(M.SimResult.delay)).all()
         best = db.scalars(select(M.SimResult).where(M.SimResult.passed_gate.is_(True))
-                          .order_by(desc(func.abs(M.SimResult.fitness))).limit(8)).all()
+                          .order_by(desc(M.SimResult.fitness)).limit(8)).all()
         rows = db.scalars(select(M.SimResult)).all()
 
-    # operator fitness — parsed from the actual expressions, averaged over |fitness|
+    # Operator evidence rewards positive realised fitness. Negative results are retained as
+    # inversion candidates but do not teach generation that the original direction worked.
     agg = defaultdict(lambda: {"n": 0, "sum": 0.0})
     regions_used = set()
     for r in rows:
@@ -46,7 +47,7 @@ def summary() -> dict:
             continue
         for op in set(_operators_in(r.expression or "")):
             agg[op]["n"] += 1
-            agg[op]["sum"] += abs(r.fitness)
+            agg[op]["sum"] += r.fitness
     insights = [{"operator": k, "count": v["n"], "avg_fitness": round(v["sum"] / v["n"], 4)}
                 for k, v in agg.items() if v["n"] >= 2]
     insights.sort(key=lambda x: -x["avg_fitness"])
@@ -123,7 +124,7 @@ def correlation(alpha_ids: list, threshold: float = 0.7, years: int = 4, progres
             v = corr.loc[a, b]
             if pd.isna(v):
                 continue
-            if float(v) < threshold:
+            if abs(float(v)) < threshold:
                 edges[a].add(b); edges[b].add(a)
             else:
                 pairs.append({"a": a, "b": b, "correlation": round(float(v), 3)})
@@ -134,8 +135,44 @@ def correlation(alpha_ids: list, threshold: float = 0.7, years: int = 4, progres
             cliques.append([c])
     cliques.sort(key=len, reverse=True)
     return {"alpha_ids": cols, "threshold": threshold, "days": int(len(pivot)),
-            "matrix": matrix, "correlated_pairs": sorted(pairs, key=lambda p: -p["correlation"]),
+            "matrix": matrix, "correlated_pairs": sorted(pairs, key=lambda p: -abs(p["correlation"])),
             "clusters": cliques[:20], "best_set": cliques[0] if cliques else [], "missing": missing}
+
+
+def test_period_evidence() -> dict:
+    """Compare full-period and test-period runs for the same expression/configuration.
+
+    This is a holdout diagnostic, not a claim of true out-of-sample performance. The newest
+    result for each period wins so reruns remain reproducible and understandable.
+    """
+    with SessionLocal() as db:
+        rows = db.scalars(select(M.SimResult).order_by(desc(M.SimResult.created_at))).all()
+    groups = defaultdict(dict)
+    for r in rows:
+        key = (r.expression, r.region, r.delay, r.universe, r.neutralization)
+        period = r.test_period or "P0Y0M0D"
+        groups[key].setdefault(period, r)
+    out = []
+    for key, periods in groups.items():
+        base = periods.get("P0Y0M0D") or periods.get("P0Y")
+        if not base:
+            continue
+        for period, hold in periods.items():
+            if period in {"P0Y0M0D", "P0Y"}:
+                continue
+            ratio = (hold.sharpe / base.sharpe) if base.sharpe not in (None, 0) and hold.sharpe is not None else None
+            if hold.sharpe is None or hold.sharpe <= 0: label = "failed direction"
+            elif ratio is not None and ratio >= .8: label = "strong retention"
+            elif ratio is not None and ratio >= .6: label = "moderate retention"
+            else: label = "weak retention"
+            out.append({"expression": key[0], "region": key[1], "delay": key[2],
+                        "universe": key[3], "neutralization": key[4], "test_period": period,
+                        "baseline_alpha_id": base.alpha_id, "test_alpha_id": hold.alpha_id,
+                        "baseline_sharpe": base.sharpe, "test_sharpe": hold.sharpe,
+                        "baseline_fitness": base.fitness, "test_fitness": hold.fitness,
+                        "sharpe_retention": round(ratio, 3) if ratio is not None else None,
+                        "assessment": label})
+    return {"comparisons": out, "count": len(out)}
 
 
 def prod_corr_check(alpha_ids: list, threshold: float = 0.7, progress=None) -> dict:
@@ -193,14 +230,15 @@ def clear_results() -> dict:
 
 
 def prune_bad_results(min_sharpe: float = 0.5, min_fitness: float = 0.5) -> dict:
-    """Delete results that are weak in ABSOLUTE terms — |Sharpe| < min_sharpe AND |Fitness| <
-    min_fitness (a null metric counts as 0, i.e. bad). Keeps everything with real potential."""
-    from sqlalchemy import func, or_
+    """Delete weak positive results while retaining strong negative inversion candidates."""
+    from sqlalchemy import func
     with SessionLocal() as db:
-        # bad = both magnitudes below their floor (coalesce null -> 0)
+        # Keep a row if its current direction is useful OR its inverse is worth testing.
         bad = db.query(M.SimResult).filter(
-            func.coalesce(func.abs(M.SimResult.sharpe), 0.0) < min_sharpe,
-            func.coalesce(func.abs(M.SimResult.fitness), 0.0) < min_fitness,
+            func.coalesce(M.SimResult.sharpe, 0.0) < min_sharpe,
+            func.coalesce(M.SimResult.fitness, 0.0) < min_fitness,
+            func.coalesce(M.SimResult.sharpe, 0.0) > -min_sharpe,
+            func.coalesce(M.SimResult.fitness, 0.0) > -min_fitness,
         )
         n = bad.delete(synchronize_session=False)
         db.commit()

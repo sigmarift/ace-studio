@@ -110,6 +110,7 @@ class FieldAvailability(Base):
     delay: Mapped[int] = mapped_column(Integer, index=True)
     universe: Mapped[str] = mapped_column(String, index=True)
     coverage: Mapped[float] = mapped_column(Float, default=0.0)
+    date_coverage: Mapped[float] = mapped_column(Float, default=0.0)
     alpha_count: Mapped[int] = mapped_column(Integer, default=0)
     is_virgin: Mapped[bool] = mapped_column(Boolean, default=False)
     available: Mapped[bool] = mapped_column(Boolean, default=True)
@@ -246,6 +247,8 @@ class SimResult(Base):
     gate_reasons: Mapped[str] = mapped_column(Text, default="[]")
     n_ops: Mapped[int] = mapped_column(Integer, default=0)
     tagged: Mapped[str] = mapped_column(String, default="")
+    test_period: Mapped[str] = mapped_column(String, default="P0Y0M0D", index=True)
+    inversion_candidate: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
 
 
 class OperatorRef(Base):

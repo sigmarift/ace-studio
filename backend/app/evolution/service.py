@@ -616,7 +616,7 @@ def _aggregate(rows: list[dict], expr: str, parent: str, mutation: str) -> dict:
     rr = [r for r in rows if r.get("expr") == expr]
     def vals(k, absolute=False): return [(abs(float(r[k])) if absolute else float(r[k])) for r in rr if r.get(k) is not None]
     mean = lambda xs: sum(xs) / len(xs) if xs else 0.0
-    sharpe, fitness = vals("sharpe", True), vals("fitness", True)
+    sharpe, fitness = vals("sharpe"), vals("fitness")
     turnover, returns, margin, drawdown = vals("turnover", True), vals("returns"), vals("margin"), vals("drawdown", True)
     corr = vals("prod_corr", True) + vals("self_corr", True)
     complexity = _complexity(expr)

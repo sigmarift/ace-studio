@@ -449,10 +449,14 @@ def run_simulation(*, selections, combos, region, delay, instrument, universes, 
         pool_c = (_corr_from_submission(sub, "pool") or _corr_from_submission(sub, "power")) if check_submission else None
         turn = _norm_turnover(turnover)
         reasons = []
-        if sharpe is None or abs(sharpe) < min_sharpe:
-            reasons.append(f"|Sharpe| {abs(sharpe):.2f}<{min_sharpe}" if sharpe is not None else "no Sharpe")
-        if fitness is None or abs(fitness) < min_fitness:
-            reasons.append(f"|Fitness| {abs(fitness):.2f}<{min_fitness}" if fitness is not None else "no Fitness")
+        inversion_candidate = bool(sharpe is not None and fitness is not None
+                                   and sharpe <= -min_sharpe and fitness <= -min_fitness)
+        if sharpe is None or sharpe < min_sharpe:
+            reasons.append(f"Sharpe {sharpe:.2f}<{min_sharpe}" if sharpe is not None else "no Sharpe")
+        if fitness is None or fitness < min_fitness:
+            reasons.append(f"Fitness {fitness:.2f}<{min_fitness}" if fitness is not None else "no Fitness")
+        if inversion_candidate:
+            reasons.append("promising negative direction — rebuild and simulate an inverted combo")
         if turn is not None and turn >= max_turnover:
             reasons.append(f"turnover {turn:.0%}≥{max_turnover:.0%}")
         if tests_failed:
@@ -465,7 +469,7 @@ def run_simulation(*, selections, combos, region, delay, instrument, universes, 
         tag_used = ""
         if aid:
             try:
-                if ok_gate and fitness is not None and abs(fitness) >= tag_winners_above and winner_tag:
+                if ok_gate and fitness is not None and fitness >= tag_winners_above and winner_tag:
                     ace.set_alpha_properties(s, aid, color=winner_color or "GREEN", tags=[winner_tag]); tag_used = winner_tag; tagged += 1
                 elif tag:
                     ace.set_alpha_properties(s, aid, tags=[tag]); tag_used = tag
@@ -477,15 +481,17 @@ def run_simulation(*, selections, combos, region, delay, instrument, universes, 
                                neutralization=settings.get("neutralization", ""), sharpe=sharpe, fitness=fitness,
                                turnover=turn, self_corr=self_c, prod_corr=prod_c, powerpool_corr=pool_c,
                                tests_failed=tests_failed, passed_gate=ok_gate, gate_reasons=json.dumps(reasons),
-                               tagged=tag_used))
+                               tagged=tag_used, test_period=test_period,
+                               inversion_candidate=inversion_candidate))
             db.commit()
         if ok_gate:
             passed += 1
         rows.append({"alpha_id": aid, "selection": cfg.get("selection"), "combo": cfg.get("combo"),
                      "universe": settings.get("universe"), "neutralization": settings.get("neutralization"),
                      "sharpe": sharpe, "fitness": fitness, "turnover": turn, "tests_failed": tests_failed,
-                     "passed": ok_gate, "reasons": reasons, "tag": tag_used})
-    rows.sort(key=lambda x: (-(x["passed"]), -(abs(x["fitness"]) if x["fitness"] is not None else 0)))
+                     "passed": ok_gate, "reasons": reasons, "tag": tag_used,
+                     "inversion_candidate": inversion_candidate})
+    rows.sort(key=lambda x: (-(x["passed"]), -(x["fitness"] if x["fitness"] is not None else -999)))
     failed = [x for x in flat if not x.get("alpha_id")]
     return {"configs": len(alpha_list), "simulated": len(rows), "passed": passed, "tagged": tagged,
             "failed": len(failed), "cancelled": cancelled, "errors": errors[:20], "results": rows,

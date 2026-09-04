@@ -41,7 +41,6 @@ NAV = [
     ]},
     {"group": "Analyse", "items": [
         {"id": "results", "path": "/results", "label": "Results & Analytics", "icon": "chart", "ready": True},
-        {"id": "portfolio", "path": "/portfolio", "label": "Correlation & Portfolio", "icon": "grid2", "ready": True},
         {"id": "operators", "path": "/operators", "label": "Operator Atlas", "icon": "list", "ready": True},
         {"id": "regions", "path": "/regions", "label": "R & U Atlas", "icon": "globe", "ready": True},
     ]},

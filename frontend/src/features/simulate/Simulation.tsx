@@ -261,9 +261,9 @@ export function Simulation() {
           <label className="fld"><span>Multi-batch (2–10)</span><NumberInput min={2} max={10} fallback={10} value={multi} onChange={setMulti} /></label>
           <label className="fld" title="In-sample test period. Accepts P0Y0M0D, shorthand like P1Y or P0Y6M, or a bare number as years (1 → P1Y0M0D).">
             <span>Test period</span>
-            <input value={testPeriod} onChange={(e) => setTestPeriod(e.target.value)} placeholder="P0Y0M0D" spellCheck={false} /></label>
-          <label className="fld"><span>|Sharpe| ≥ {R.ctx.delay === 0 ? "(D0)" : ""}</span><NumberInput step="0.01" min={0} fallback={0} value={gate.sharpe} onChange={(v) => setGate({ ...gate, sharpe: v })} /></label>
-          <label className="fld"><span>|Fitness| ≥</span><NumberInput step="0.1" min={0} fallback={0} value={gate.fitness} onChange={(v) => setGate({ ...gate, fitness: v })} /></label>
+            <select value={testPeriod} onChange={(e) => setTestPeriod(e.target.value)}><option value="P0Y0M0D">Full period (baseline)</option><option value="P1Y0M0D">Hold out 1 year</option><option value="P2Y0M0D">Hold out 2 years</option><option value="P3Y0M0D">Hold out 3 years</option></select></label>
+          <label className="fld"><span>Sharpe ≥ {R.ctx.delay === 0 ? "(D0)" : ""}</span><NumberInput step="0.01" min={0} fallback={0} value={gate.sharpe} onChange={(v) => setGate({ ...gate, sharpe: v })} /></label>
+          <label className="fld"><span>Fitness ≥</span><NumberInput step="0.1" min={0} fallback={0} value={gate.fitness} onChange={(v) => setGate({ ...gate, fitness: v })} /></label>
         </div>
 
         <div className="section" style={{ fontSize: 11, color: "var(--mut)", textTransform: "uppercase", letterSpacing: ".5px", marginTop: 10 }}>Engine Settings</div>
