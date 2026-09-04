@@ -1,70 +1,555 @@
 # ACE Studio
 
-A local‑first **alpha research studio** for WorldQuant BRAIN. It turns your own BRAIN
-session into a fast, AI‑driven research pipeline — research an idea, generate and validate
-expressions, simulate them against a strict success gate, and analyse what worked — all on
-your machine, with everything grounded in your live account.
+ACE Studio is a local-first research workspace for WorldQuant BRAIN consultants. It connects data discovery, hypothesis formation, FastExpr generation, template reuse, evolutionary search, BRAIN simulation, result review, and portfolio correlation around the user's own BRAIN account.
 
-## Run
+This README is the developer handoff. Start here if you have never run or modified the project. For the product rationale, read [`docs/HOW_I_THINK_ABOUT_ACE_STUDIO.md`](docs/HOW_I_THINK_ABOUT_ACE_STUDIO.md). [`docs/ACE_STUDIO_V2_PLAN.md`](docs/ACE_STUDIO_V2_PLAN.md) is an older design plan; some names and ambitions there are historical. Running code and this README describe current behavior.
 
-**Windows:** double‑click **`run.bat`** in the project root.
+> ACE Studio assists research. Its internal validation and result gates do not guarantee that BRAIN will accept an alpha, and repeated in-sample search is not independent evidence.
 
-It creates a private Python environment, installs the backend and frontend dependencies on
-first launch, starts the backend and the UI, and opens the app in your browser. Later
-launches are quick.
+## System at a glance
 
-- UI: **http://localhost:5173**
-- API: **http://127.0.0.1:8766** (the UI talks to it automatically)
+```text
+Browser (React + TypeScript + Vite)
+        │ /api requests
+        ▼
+FastAPI backend on 127.0.0.1:8766
+        ├── vendored BRAIN adapter and authenticated user session
+        ├── configured LLM provider SDKs
+        ├── SQLite research/catalog database
+        ├── in-memory background job registry
+        └── signed executable updater and optional support collector
+```
 
-Two windows open — one for the backend, one for the frontend. Close them to stop the app.
-(Running only the frontend gives `ECONNREFUSED 8766` — the backend must be running too;
-`run.bat` starts both.)
+The application runs locally, but it is not offline software. It contacts BRAIN for account options, metadata, alpha details, PnL, checks, and simulations. Research workflows send selected context to the AI provider configured by the user. The executable updater contacts GitHub, the frozen executable's geographic gate contacts IP-location services, and an issue report contacts the support collector only when the user sends it.
 
-## First use
+## Technology
 
-Open **Settings** and:
-1. Add at least one **LLM API key** (Claude / Gemini / OpenAI / DeepSeek / Groq / …) and
-   press **Test key** to confirm it works.
-2. Complete the BRAIN **login** (uses your own session — no account, nothing stored
-   server‑side).
-3. Set your **tags** and pick light/dark.
+- Python 3.11 or newer
+- FastAPI, Pydantic 2, SQLAlchemy 2, SQLite, pandas, pypdf, and cryptography
+- OpenAI-compatible, Anthropic, and Google GenAI SDKs
+- React 18, React Router 6, TypeScript 5, and Vite 5
+- PyInstaller `onedir` builds for the preferred end-user package
+- Ed25519 release manifests for executable update integrity
+- Optional Cloudflare Worker support collector forwarding reports to Telegram
 
-Everything else — datasets, fields, operators, regions/universes — is fetched live.
+## Repository map
 
-## Screens
+```text
+backend/
+  _ace_entry.py                Frozen executable entry point
+  app/
+    main.py                    FastAPI app, module registration, SPA serving
+    core/                      Settings, feature loader, jobs, device ID, LLM cache
+    brain/engine.py            Boundary around the vendored BRAIN implementation
+    db/                        SQLAlchemy engine and persistent models
+    catalog/                   Local catalog and resumable metadata sync
+    knowledge/                 Dataset/field relationships and matching
+    research/                  Hypotheses, papers, saved research, alpha replication
+    generation/                Prompts, templates, validation, repair, data nuggets
+    evolution/                 Evolutionary expression search and genealogy
+    simulation/                Simulation, sweeps, walk-forward and result gate
+    strategy/                  Category and field research guidance
+    operators/                 Operator reference and user annotations
+    super/                     Separate SuperAlpha selection/combo logic
+    analytics/                 Results, PnL, correlation and portfolio analytics
+    update/                    Frozen release verification and swapping
+    modules/                   Thin FastAPI routers, one package per feature
+  vendor/                      BRAIN/session/validator/LLM compatibility layer
+  tests/                       Focused backend regression tests
+frontend/
+  src/app/                     Shell, navigation, login gate and global jobs
+  src/features/                Screen implementations
+  src/lib/                     API, shared stores, toasts and controls
+  src/styles/                  Theme and layout tokens
+  dist/                        Generated production frontend; do not hand-edit
+support-worker/                Optional Cloudflare support collector
+build/ace-studio.ico           Windows executable icon
+data/                          Local runtime state; ignored except .gitignore
+docs/                          Product rationale and historical architecture plan
+run.bat / run.sh               Source-development launchers
+build_pyinstaller.py           Preferred signed executable build
+package.py                     Signing and legacy bytecode packaging
+package_for_sharing.bat        Clean source ZIP workflow
+_update.ps1                    Source-package updater outside Git checkouts
+```
 
-| Area | Screen | What it does |
+## First development setup
+
+### Windows
+
+Install Git, Python 3.11+, and a current Node.js LTS release. Clone the repository and run:
+
+```powershell
+.\run.bat
+```
+
+The launcher creates `backend/.venv`, installs backend and frontend dependencies, starts the backend first, waits for `http://127.0.0.1:8766/api`, starts Vite, and opens `http://localhost:5173`. It opens separate backend and frontend terminals; close both to stop development.
+
+### macOS or Linux
+
+```bash
+bash run.sh
+```
+
+The shell launcher creates the environment, installs changed dependencies, starts and waits for the backend, then runs Vite in the foreground. Press Ctrl+C to stop it.
+
+### Manual startup
+
+Manual startup is useful for debugging. Start the backend before the frontend:
+
+```powershell
+python -m venv backend\.venv
+.\backend\.venv\Scripts\python.exe -m pip install -r backend\requirements.txt
+cd frontend
+npm install
+cd ..
+.\backend\.venv\Scripts\python.exe -m uvicorn app.main:app --app-dir backend --host 127.0.0.1 --port 8766 --reload
+```
+
+In another terminal:
+
+```powershell
+cd frontend
+npm run dev
+```
+
+Development endpoints:
+
+- UI: `http://localhost:5173`
+- API root: `http://127.0.0.1:8766/api`
+- OpenAPI: `http://127.0.0.1:8766/docs`
+
+Vite proxies `/api` to port 8766. `ECONNREFUSED 8766` means the backend is absent or failed during import. The backend prints every mounted feature. A line such as `[modules] skipping 'simulate': ...` identifies an import or dependency failure.
+
+## Authentication and private state
+
+The app checks `/api/session/status`. Without a valid BRAIN session, `LoginGate` blocks workspace interaction and the sidebar shows a login action. Authentication is persisted at:
+
+```text
+~/secrets/session.pkl
+```
+
+LLM keys and preferred provider/model settings are managed in Settings and stored at:
+
+```text
+~/secrets/ace_keys.json
+```
+
+The BRAIN adapter may also use `~/secrets/platform-brain.json`. Never copy these files into a source ZIP, executable build, commit, support report, or fixture. Every developer and recipient uses their own BRAIN account and AI keys.
+
+## Current screens and workflow
+
+Navigation comes from `backend/app/modules/meta/__init__.py`; React routes are declared in `frontend/src/app/App.tsx`. A sidebar route must exist in both.
+
+| Route | Screen | Responsibility |
 |---|---|---|
-| Overview | **Command Center** | Live success rate, submittable count, diversity, next best actions. |
-| Research | **Data Explorer** | Pick a context, fetch datasets/fields (VECTOR/MATRIX aware), family‑prefix facet, presets, select‑all/random. |
-| | **Knowledge Graph** | Cross‑region dataset/field twins the studio learns from every fetch. |
-| | **Research Lab** | LLM research (and research‑paper ingestion) → grounded hypotheses → push to build. |
-| | **Strategy Atlas** | Per‑category strategy exploration, seeded to your device so it's uniquely yours. |
-| | **Prompt Library** | Saved dataset‑focused prompts. |
-| Build | **Template Studio** | `{field}`/`{field2}` templates, live syntax check, Tab operator autocomplete, LLM suggestions. |
-| | **Generation** | Deep single‑field extraction or ≤2‑category multi‑field, validated + repaired, steered by a personal diversity engine. |
-| Run | **Simulation** | Run across universes/neutralizations with the success gate (delay‑0 held to Sharpe 2.69 / Fitness 1.5), your own tags, settable concurrency. |
-| | **SuperAlpha** | Build & count selections (≥10 components), combos, simulate — its own separated workspace. |
-| Analyse | **Results & Analytics** | Per‑metric verdicts, filter/sort/CSV, operator‑fitness insights. |
-| | **Correlation & Portfolio** | Pairwise PnL correlation → the largest set you can submit together. |
-| | **Operator / Region atlases** | Operators with your usage overlaid; market notes and cross‑region transfer. |
+| `/` | System Overview | Research results, catalog coverage, Evolution Lab runs, active jobs, and next actions. The component retains the historical name `CommandCenter.tsx`. |
+| `/catalog` | Data Catalog Sync | Bounded sync plans across instruments, regions, delays, universes and categories; missing/stale modes, resume, backup and reset. |
+| `/data` | Data Explorer | Local, hybrid or live datasets/fields; persistent filters and selections; MATRIX, VECTOR and GROUP awareness. |
+| `/strategies` | Strategy Lab | Economic uses for categories/fields and reusable research directions. |
+| `/generate` | Alpha Lab | Data-grounded/general hypotheses, candidate generation, papers, saved hypotheses and alpha-by-ID replication. |
+| `/templates` | Template Studio | `{field}`/`{field2}` templates, transformation variants, validation, saved templates and data nuggets. |
+| `/evolve` | Evolution Lab | Bounded expression evolution, selected-field coverage, optional LLM direction, Pareto ranking and genealogy. The component filename remains `GeneticOptimizer.tsx`. |
+| `/simulate` | Simulation | Regular runs, batch queues, cross-region sweeps and eligible D0/D1 checks. |
+| `/results` | Results & Analytics | Stored results, gate verdicts, comparisons and exports. |
+| `/portfolio` | Correlation & Portfolio | PnL correlation, compatible groups and production-correlation checks. |
+| `/super` | SuperAlpha | Separate selection/combo vocabulary, validation, previews and simulation. |
+| `/prompts` | Prompt Library | Reusable dataset-focused generation or template instructions. |
+| `/operators` | Operator Atlas | Live signatures, examples, usage and protected user notes. |
+| `/regions` | R & U Atlas | Region/universe notes and cross-region context. |
+| `/settings` | Settings | BRAIN login, AI keys, providers/models, tests, theme and updates. Opened from the header. |
 
-## The success gate
+The shared frontend store is `frontend/src/lib/store.tsx`. It persists market context, datasets, fields, selected IDs, pending simulation expressions and guided-flow state under `ace2-research`. Feature controls use `usePersistentState`. If a persisted value changes meaning, migrate it or use a new versioned key.
 
-An alpha is a verified success only when **every** metric passes, in absolute value:
-`|Sharpe|`, `|Fitness|`, `|Turnover| < 0.70`, no in‑sample test failures, and — with the
-submission check — self / prod / powerpool correlation `< 0.70`. Thresholds default by
-delay (delay 0: Sharpe 2.69 / Fitness 1.5; else 1.58 / 1.0) and are editable.
+### Data Catalog Sync
 
-## Structure
+The catalog stores each dataset or field concept once and availability separately for every `(instrument, region, delay, universe)`. Database uniqueness constraints prevent duplicate availability rows.
 
+A sync is a persisted plan with tasks and a request ceiling:
+
+- **Resume** adds allowance to the same pending plan.
+- **Missing** creates only absent work.
+- **Stale** refreshes records older than the configured age.
+- **All** intentionally refetches matching contexts.
+
+Catalog tasks left running during shutdown become resumable at startup. Catalog reset deletes only catalog concepts, availability, tasks and sync history; it must preserve prompts, hypotheses, templates, evolution studies and simulation results.
+
+Data Explorer's local and hybrid modes use the catalog for fast retrieval. BRAIN remains authoritative for current availability and final simulation validity.
+
+### Hypotheses and generation
+
+Research prompts carry full selected field descriptions. General hypotheses may omit current field binding; grounded hypotheses may not. Saved hypotheses are deduplicated by semantic fingerprint and retain their original context and reuse count.
+
+Generation supports:
+
+- deep single-field exploration;
+- controlled multi-field generation with category constraints;
+- raw and rewritten master prompts;
+- allowed-operator restrictions;
+- deterministic field, type, syntax, arity and complexity checks;
+- repair rounds and optional economic review.
+
+VECTOR fields must retain their real type and use compatible `vec_*` scalarizers before scalar operators. Never trim descriptions in an API or LLM payload; truncation is a UI concern only.
+
+Alpha replication fetches an accessible BRAIN alpha by ID, extracts its durable mechanism, and binds it only to selected fields whose descriptions support that mechanism. Preserve its checks against blind transfer, leakage, arbitrary signs, redundant inputs and needless complexity.
+
+### Templates and data nuggets
+
+Templates contain `{field}` and optionally `{field2}`. Template Studio applies structural transformations, expands compatible fields, validates every expression and hands valid output to Simulation. A saved asset includes its name, template, data nugget, context, datasets, fields, vector operators, variants and multi-field settings.
+
+`Let the LLM pick fields` was deliberately removed. Field selection remains explicit and catalog-grounded.
+
+### Evolution Lab
+
+Evolution can start from Alpha Lab/Template Studio expressions or an accessible simulated/submitted BRAIN alpha ID. Imported alphas remain immutable baselines with code, settings and metrics.
+
+The field pool is hydrated from Data Explorer and the local catalog. Population construction covers selected fields before adding extra seed shapes. A long seed list cannot fill the population with one seed field. MATRIX replacements preserve scalar structure; VECTOR substitutions into scalar positions receive a valid scalarizer. Pools larger than a population rotate across generations.
+
+The hard budget counts simulation configurations:
+
+```text
+configurations per expression = universes × neutralizations
+expression capacity = floor(configuration budget / configurations per expression)
+minimum full population = population × universes × neutralizations
 ```
-backend/      FastAPI, one self‑contained module per feature (app/modules/*)
-  vendor/     the BRAIN engine (ace_lib, session_manager, …), so the backend is standalone
-frontend/     React + Vite + TypeScript UI (src/features/* = one folder per screen)
-data/         local database, caches and saved prompts (git-ignored)
-run.bat       one‑click launcher for backend + frontend
+
+Example: 240 configurations with two universes and four neutralizations support 30 expressions, exactly one generation when population is 30.
+
+The optional LLM call suggests a bounded thesis and mutation protocol; deterministic code runs the search. The optional economic review flags and orders candidates without collapsing the population. Pareto ranking considers performance, turnover/risk, stability, novelty and complexity. Stored individuals retain their parent, mutation, generation, metrics, rank and survival state.
+
+A final D0/D1 check runs only where both delays exist and all used fields exist at both delays.
+
+### Simulation and evidence
+
+Simulation supports expressions, universes, neutralizations, decay, truncation, concurrency, tags and optional submission checks. Cross-region simulation chooses a valid universe and neutralization independently for each region and performs final live field verification.
+
+Default internal thresholds:
+
+| Delay | Minimum absolute Sharpe | Minimum absolute Fitness |
+|---|---:|---:|
+| 0 | 2.69 | 1.50 |
+| other | 1.58 | 1.00 |
+
+Maximum turnover defaults to 0.70. Reported in-sample failures reject a result. Correlation limits apply when requested. Missing optional metrics are not always failures, so `passed_gate` is a research filter, not a submission guarantee.
+
+Jobs survive page navigation and refresh because the browser can poll them. They are in memory and do not survive backend termination. Catalog plans are the exception because their tasks are persisted.
+
+## Backend architecture
+
+### Module contract
+
+`backend/app/modules/__init__.py` contains `ENABLED`. Each `app.modules.<name>` exposes `router: APIRouter` and may expose `PREFIX` and an idempotent `on_startup()`.
+
+`register_modules()` logs and skips a module that cannot import. Treat a missing API group as a possible skipped-module error before debugging React.
+
+Keep request models and response shaping in `app/modules/<feature>/__init__.py`; put domain logic in `app/<feature>/service.py`. Keep BRAIN access behind `app/brain/engine.py` or feature services rather than importing vendor internals into React-facing code.
+
+### API groups
+
+Router files and `/docs` are authoritative:
+
+```text
+/api/health       liveness
+/api/meta         navigation, build info and global jobs
+/api/session      session status and restart
+/api/settings     provider keys/models/tests and login
+/api/data         live options, datasets and fields
+/api/catalog      sync, local metadata, transfer, backup/reset
+/api/knowledge    relationships, equivalents and judgments
+/api/research     goals, papers, hypotheses and alpha replication
+/api/generate     generation, validation, templates and prompts
+/api/evolve       alpha seeds, direction, runs and genealogy
+/api/simulate     runs, batches, sweeps, walk-forward and jobs
+/api/analytics    summaries, results, PnL and correlations
+/api/operators    operator references
+/api/strategy     category and field research
+/api/regions      region/universe information
+/api/super        SuperAlpha tools
+/api/update       frozen update check/apply
+/api/support      status and user-triggered reports
 ```
 
-The BRAIN session (`session.pkl`) and your API keys (`~/secrets/ace_keys.json`) live
-outside the app and never leave your machine.
+### Persistence and schema changes
+
+Source runs use `data/`; frozen builds use a `data/` folder next to the executable. The main database is `data/ace_studio_v2.db`. Models cover catalog concepts/availability/tasks, usage counters, research sessions, unique hypotheses, prompts, template assets, evolution runs/individuals, simulation results and operator references.
+
+`init_db()` calls `Base.metadata.create_all()` and `_ensure_columns()`. There is no active Alembic workflow despite the dependency. `create_all()` does not add columns to an existing table, so add safe upgrades to `_ensure_columns()` or introduce migrations. Never solve an upgrade by deleting a user's only research database.
+
+`data/llm_cache.json` caches only deterministic calls such as relationship judgments or naming. Fresh idea generation must not be cached.
+
+### Background jobs
+
+`backend/app/core/jobs.py` runs daemon threads. A task receives `progress` and `should_cancel`:
+
+```python
+def task(progress, should_cancel):
+    progress(message="working", total=10, done=3, log="batch complete")
+    if should_cancel():
+        return
+```
+
+Cancellation is cooperative. Keep progress logs bounded and free of credentials. Persist a plan like Catalog Sync for anything that must resume after process restart.
+
+### Frontend conventions
+
+- Add a route to `SCREENS` in `App.tsx` and its navigation entry to the backend meta module.
+- Use `api.get/post/delete` from `frontend/src/lib/api.ts`; do not hardcode origins.
+- Use toasts for human-readable outcomes instead of rendering raw payloads above pages.
+- Show `.spin` on asynchronous buttons.
+- The shell never scrolls. Use compact panels/tabs; reserve `.panel-scroll` for genuinely long tables or evidence.
+- Use CSS variables from `tokens.css` so controls work in dark and light themes.
+- Preserve full descriptions in state and requests. Use `title` or details for full UI text.
+- Keep instrument, region, delay and universe in `useResearch()`.
+
+## Testing
+
+```powershell
+cd backend
+.\.venv\Scripts\python.exe -m pytest tests -q
+
+cd ..\frontend
+npm run typecheck
+npm run build
+
+cd ..
+git diff --check
+git status --short
+```
+
+Tests must not contact real BRAIN or LLM services; monkeypatch those boundaries. Current tests cover catalog behavior, template assets, vector expansion, Pareto/evolution rules, alpha imports, LLM protocol parsing and protection against long seed lists displacing field coverage.
+
+Add a regression test when changing expression validation, VECTOR handling, catalog uniqueness, budget accounting, saved assets, or population construction. Run the UI at representative viewport sizes for visual changes.
+
+## Configuration
+
+Backend settings use `ACE_` environment variables and may be put in an ignored `.env`:
+
+```text
+ACE_HOST=127.0.0.1
+ACE_PORT=8766
+ACE_FRONTEND_DEV_ORIGIN=http://localhost:5173
+ACE_GEO_ALLOW=KE
+ACE_GEO_TIMEOUT=5
+ACE_GEO_FAIL_OPEN=0
+ACE_GEO_DISABLE=0
+```
+
+The source launcher explicitly passes port 8766, so update the launcher too if changing the development port.
+
+The frozen executable applies its geographic gate before loading the app. Kenya (`KE`) is the default. Failed verification is fail-closed unless `ACE_GEO_FAIL_OPEN=1`; `ACE_GEO_DISABLE=1` disables the gate for development. This distribution control is separate from BRAIN research-region selection and is not strong licensing security.
+
+There is currently no donation or entitlement feature in active code.
+
+## Secrets and tracked files
+
+Never commit or distribute personal state:
+
+```text
+~/secrets/session.pkl
+~/secrets/ace_keys.json
+~/secrets/platform-brain.json
+data/
+.env
+ace.log
+the private release-signing seed
+proprietary simulation exports, expressions or alpha IDs
+```
+
+`update_token.txt` and `support_token.txt` are ignored local distribution credentials. `update_url.txt` and `support_url.txt` may be tracked. PyInstaller and source-sharing scripts include local tokens when present because private recipients need them. Anyone receiving the package can read them. Use narrowly scoped, revocable credentials and rotate them if necessary.
+
+Signing proves origin and integrity; it does not hide ZIP or executable contents. Untracked environments, `node_modules`, generated ZIPs, build directories and the existing `ACE Studio.zip` are not source changes.
+
+## Distribution
+
+### Clean source ZIP
+
+```powershell
+.\package_for_sharing.bat
+```
+
+This creates `Desktop\ACE Studio.zip`. It excludes Git metadata, databases, sessions, logs, `.env`, environments, dependencies, built frontend files and caches. It includes source launchers and any local update/support credentials needed by the private distribution.
+
+A source package without `.git` runs the source updater before setup. A developer Git checkout skips it because Git controls development changes. This overlay updater is separate from signed executable updates.
+
+### Preferred PyInstaller build
+
+Build the frontend, then supply an explicit version:
+
+```powershell
+cd frontend
+npm run build
+cd ..
+.\backend\.venv\Scripts\python.exe build_pyinstaller.py --version 2.0.60
+```
+
+Outputs include:
+
+```text
+pyi_dist/ace-studio/
+ACE-Studio-pyi-win-x64.zip
+```
+
+The script embeds the frontend/backend/runtime, stamps the version and release API URL, copies optional update/support tokens, signs and verifies the manifest, and creates a ZIP rooted at `ACE Studio`. Build separately on every target operating system.
+
+Verify independently:
+
+```powershell
+.\backend\.venv\Scripts\python.exe package.py verify .\ACE-Studio-pyi-win-x64.zip
+```
+
+Expected output is `OK: ok`.
+
+### Signing key
+
+The Ed25519 private key is outside the repository under `~/.ace_studio_keys`. Generate a key only for a new trust chain:
+
+```powershell
+.\backend\.venv\Scripts\python.exe package.py keygen
+```
+
+Never replace the established maintainer key. Existing installations trust the public key hardcoded in `backend/app/update/signing.py` and reject another signer. Back up the original private seed securely.
+
+`package.py build` is an older Python-minor-specific bytecode distribution. PyInstaller is preferred because it includes Python and dependencies.
+
+## Executable updater
+
+Frozen builds query the GitHub releases API. The updater reads `version.txt`, downloads a platform ZIP, verifies its signature against the installed hardcoded public key, verifies all signed hashes, stages it, exits, preserves `data/`, swaps files and relaunches.
+
+Unsigned builds, different keys, changed files and incomplete manifests are rejected. `update_url.txt` and `update_token.txt` are runtime configuration excluded from the signed manifest so they can be rotated.
+
+## Publishing a release
+
+1. Run tests, typecheck and production frontend build.
+2. Commit and push the exact source state.
+3. Build with the intended semantic version.
+4. Verify the final ZIP.
+5. Calculate its SHA-256.
+6. Confirm full `HEAD` equals `origin/main`.
+7. Create the GitHub release targeting that full commit.
+8. Read the release back and compare GitHub's asset digest with the local hash.
+9. Record a rollback release/commit.
+
+Example after all gates pass:
+
+```powershell
+$commit = (git rev-parse HEAD).Trim()
+$hash = (Get-FileHash -Algorithm SHA256 .\ACE-Studio-pyi-win-x64.zip).Hash.ToLower()
+gh release create v2.0.60 .\ACE-Studio-pyi-win-x64.zip `
+  --repo ngari-qds/ace-studio `
+  --target $commit `
+  --title "ACE Studio 2.0.60" `
+  --notes-file .\release-notes.md `
+  --latest
+gh release view v2.0.60 --repo ngari-qds/ace-studio `
+  --json tagName,targetCommitish,assets,url
+```
+
+Do not infer a full commit hash from a short hash; resolve it with Git immediately before publishing.
+
+## Support collector
+
+`support-worker/` accepts an authenticated JSON report and forwards it to Telegram. The app reads `support_url.txt` and `support_token.txt`. The Worker stores `TG_TOKEN`, `TG_CHAT`, and `SHARED_SECRET`; the latter must equal the app token. See `support-worker/README.md` for deployment.
+
+Logs are included only when the user chooses. Never record credentials, cookies or raw proprietary data in logs.
+
+## Adding a feature
+
+Backend:
+
+1. Put domain logic in `backend/app/<feature>/service.py`.
+2. Add request models and a router in `backend/app/modules/<feature>/__init__.py`.
+3. Add the module to `backend/app/modules/__init__.py`.
+4. Make startup hooks idempotent.
+5. Add models plus an existing-database upgrade path when needed.
+6. Add network-free regression tests.
+
+Frontend:
+
+1. Create `frontend/src/features/<feature>/<Screen>.tsx`.
+2. Register it in `SCREENS`.
+3. Add backend navigation metadata.
+4. Reuse research/session state.
+5. Add spinners, toasts, theme-aware controls and bounded layout.
+6. Typecheck, build and run against the backend.
+
+Protect these invariants:
+
+- Generated field IDs come from selected/live/catalog fields.
+- Full descriptions reach prompts.
+- VECTOR/MATRIX types survive every handoff.
+- Multi-field category limits remain enforced after mutation and repair.
+- Seed fields cannot silently replace the selected field pool.
+- BRAIN verifies final availability before simulation.
+- Configuration budgets are calculated before a population starts.
+- Gate reasons remain stored and are never presented as acceptance promises.
+- General hypotheses remain mechanisms; grounded ones retain provenance.
+- SuperAlpha vocabularies remain separate from regular FastExpr.
+- Personal state and credentials never enter Git or signed manifests.
+
+## Troubleshooting
+
+### Frontend cannot reach port 8766
+
+Start the backend first. Check its terminal, then visit `/api` directly.
+
+### An API group returns 404
+
+Check the startup module list. A feature import failed and was skipped; install requirements and inspect the first error.
+
+### Login blocks the workspace
+
+This is intentional. Complete BRAIN login and verify `~/secrets/session.pkl` is valid. Re-login when the sidebar warns that it is expiring.
+
+### All LLM providers fail
+
+Test the provider/model in Settings. Check its key, quota, endpoint and timeout. Manual templates and manual Evolution protocols can work without an LLM; hypothesis generation and requested economic reviews cannot.
+
+### Catalog sync reached its ceiling
+
+Resume the same run with more allowance, or create a Missing-only plan. Do not choose All unless refetching is intended.
+
+### Evolution simulated fewer expressions than expected
+
+Check expression capacity, deterministic validation, mutation space, cancellation and live BRAIN errors. Economic review no longer shrinks a population. `population × universes × neutralizations` funds one complete population.
+
+### VECTOR expression fails
+
+Confirm `type: VECTOR` survived the handoff and use an allowed `vec_*` scalarizer before scalar operators. Add a regression case.
+
+### Existing database lacks a column
+
+Add an idempotent upgrade in `backend/app/db/base.py::_ensure_columns()` or implement migrations. Do not delete user data.
+
+### PyInstaller warns about optional transports or database drivers
+
+Missing `aiohttp`, `MySQLdb`, `psycopg2`, or `pysqlite2` can be benign when ACE uses synchronous provider transports and SQLite. Use the build exit code, executable startup and package verification as the gates.
+
+### Executable update is rejected
+
+Confirm the established signing seed was used, the hardcoded public key matches, the ZIP has one signed root, and no signed file changed afterward.
+
+## Current limitations
+
+- Most background jobs do not resume after backend shutdown; persisted catalog plans do.
+- Knowledge matching is lightweight text similarity, not a full embedding database.
+- Schema upgrading is not yet a complete migration system.
+- The geographic gate is a bypassable client-side deterrent.
+- Private distribution tokens are readable by recipients.
+- PyInstaller/bytecode packaging does not make local code secret.
+- Internal gate success does not guarantee BRAIN submission.
+- Evolution can overfit repeated in-sample feedback; use robustness, correlation and untouched evidence.
+
+## Product intent
+
+```text
+data availability
+→ economic hypothesis and falsification
+→ field binding
+→ controlled generation or templates
+→ bounded evolution where useful
+→ BRAIN simulation
+→ gate, robustness and correlation evidence
+→ saved research memory
+```
+
+The value is continuity. Preserve the provenance connecting these stages instead of turning ACE Studio into an ungrounded formula generator.
