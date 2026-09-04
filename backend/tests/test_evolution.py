@@ -2,7 +2,7 @@ import random
 
 from app.generation import service as generation
 from app.evolution.service import (_complexity, _deep_values, _dominates, _mutate, _pareto,
-                                   _coverage_population, _field_variants, _structurally_redundant, import_alpha_seeds,
+                                   _build_unique_population, _coverage_population, _field_variants, _structurally_redundant, import_alpha_seeds,
                                    suggest_direction)
 
 
@@ -69,6 +69,16 @@ def test_long_seed_list_does_not_displace_selected_field_coverage():
     assert used == {f["id"] for f in fields}
 
 
+def test_one_seed_builds_a_full_unique_population_without_llm():
+    fields = [{"id": f"field_{i}", "type": "MATRIX"} for i in range(8)]
+    population = _build_unique_population(["ts_mean(field_0, 20)"], fields, 30, 0, set(), 6, {}, {}, random.Random(7))
+    expressions = [x["expression"] for x in population]
+    assert len(expressions) == 30
+    assert len(set(expressions)) == 30
+    used = {fid for expr in expressions for fid in generation._fields_in(expr, {f["id"] for f in fields})}
+    assert used == {f["id"] for f in fields}
+
+
 def test_redundant_shapes_are_rejected_and_calls_are_counted():
     assert _structurally_redundant("rank(rank(field_a))")
     assert _structurally_redundant("add(rank(field_a), rank(field_a))")
@@ -99,16 +109,26 @@ def test_nested_alpha_metadata_is_flattened():
         "region": "USA", "delay": 1, "sharpe": 2.1, "fitness": 1.4}
 
 
-def test_brain_alpha_import_resolves_vector_fields(monkeypatch):
+def test_brain_alpha_import_resolves_vector_fields_and_generates_target_seed(monkeypatch):
     from app.research import service as research
     from app.catalog import service as catalog
+    import llm_providers as providers
+    import keys
     monkeypatch.setattr(research, "fetch_alpha", lambda aid: {"alpha_id": aid,
         "expression": "rank(vec_avg(news_vector))", "raw": {"settings": {"region": "USA"}, "is": {"sharpe": 2.2}}})
     monkeypatch.setattr(catalog, "local_fields", lambda *a, **k: [{"id": "news_vector", "type": "VECTOR",
         "description": "article sentiment observations", "dataset_id": "news1"}])
-    out = import_alpha_seeds(["abc"], [], "EQUITY", "USA", 1, "TOP3000")
+    monkeypatch.setattr(keys, "get_preferred", lambda: "fake")
+    monkeypatch.setattr(providers, "default_chain", lambda preferred: [object()])
+    result = type("Result", (), {"expressions": ["rank(target_field)"], "provider": "fake", "model": "test"})()
+    monkeypatch.setattr(providers, "generate_valid", lambda *a, **k: {"valid": result.expressions,
+        "provider": result.provider, "model": result.model})
+    out = import_alpha_seeds(["abc"], [{"id": "target_field", "type": "MATRIX",
+        "description": "forward estimate revision breadth", "dataset_id": "est1"}], "EQUITY", "USA", 1, "TOP3000")
     assert out["sources"][0]["resolved_fields"][0]["type"] == "VECTOR"
     assert out["sources"][0]["metrics"]["sharpe"] == 2.2
+    assert out["sources"][0]["generated_seed"] == "rank(target_field)"
+    assert out["expressions"] == ["rank(target_field)"]
     assert not out["unresolved_fields"]
 
 

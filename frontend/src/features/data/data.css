@@ -1,7 +1,8 @@
 .dx { display: flex; flex-direction: column; gap: 12px; flex: 1; min-height: 0; }
 
 .dx-ctx { padding: 12px 14px; }
-.dx-ctx-row { display: grid; grid-template-columns: repeat(4, 1fr) auto; gap: 10px; align-items: end; }
+.dx-ctx-row { display: grid; grid-template-columns: minmax(170px,1.25fr) repeat(4,minmax(105px,1fr)) auto; gap: 10px; align-items: end; }
+.dx-fetch-datasets { justify-self: end; white-space: nowrap; }
 
 /* minmax(0,1fr) is the key: without it the grid row sizes to CONTENT, so a tall panel
    overflows the screen instead of scrolling inside. This constrains every dx-split panel
@@ -15,6 +16,7 @@
 
 .dx-filters { display: flex; align-items: center; gap: 6px; margin-bottom: 8px; }
 .dx-filters.wrap { flex-wrap: wrap; }
+.dx-field-filterbar select { width: 152px; flex: 0 0 152px; }
 
 .sub { font-size: 11px; color: var(--mut); }
 

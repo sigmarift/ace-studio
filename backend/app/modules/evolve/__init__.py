@@ -62,6 +62,7 @@ class DirectionReq(BaseModel):
 @router.post("/seeds/import")
 def import_seeds(req: AlphaSeedReq):
     if not req.alpha_ids: raise HTTPException(400, "Enter at least one BRAIN alpha ID.")
+    if not req.fields: raise HTTPException(400, "Select target datafields in Data Explorer first.")
     def task(progress, should_cancel):
         return service.import_alpha_seeds(req.alpha_ids, req.fields, req.instrument, req.region,
                                           req.delay, req.universe, progress)

@@ -238,7 +238,7 @@ export function DataExplorer() {
             <select value={R.ctx.universe} onChange={(e) => R.setCtx({ universe: e.target.value })}>
               {universes.map((u) => <option key={u}>{u}</option>)}
             </select></label>
-          <button className="btn" style={{ alignSelf: "end", marginLeft:"auto" }} onClick={fetchDatasets} disabled={busyDs}>
+          <button className="btn dx-fetch-datasets" onClick={fetchDatasets} disabled={busyDs}>
             {busyDs ? <span className="spin" /> : null} Fetch datasets
           </button>
         </div>
@@ -310,13 +310,16 @@ export function DataExplorer() {
             <b>Fields</b>
             <span className="mut">{R.selFields.length} selected · {nSelV}V</span>
           </div>
-          <div className="dx-filters">
+          <div className="dx-filters dx-field-filterbar">
             <input placeholder="filter id / description" value={fQuery} onChange={(e) => setFQuery(e.target.value)} style={{ flex: 1, minWidth: 90 }} />
-            {(["ALL", "VECTOR", "MATRIX", "GROUP"] as const).map((t) =>
-              <span key={t} className={"pill" + (fType === t ? " on" : "")} onClick={() => setFType(t)}>{t.toLowerCase()}</span>)}
+            <select aria-label="Data type" title="Filter fields by data type" value={fType} onChange={(e)=>setFType(e.target.value as typeof fType)}>
+              <option value="ALL">All data types</option><option value="VECTOR">VECTOR</option><option value="MATRIX">MATRIX</option><option value="GROUP">GROUP</option>
+            </select>
+            <select aria-label="Field prefix" title="Filter fields by identifier prefix" value={fPrefix[0]||""} onChange={(e)=>setFPrefix(e.target.value?[e.target.value]:[])}>
+              <option value="">All prefixes ({prefixKeys.length})</option>{prefixKeys.map((p)=><option value={p} key={p}>{p} · {prefixCounts[p]} fields</option>)}
+            </select>
             <span className={"pill" + (fVirgin ? " on" : "")} onClick={() => setFVirgin((v) => !v)}>virgin</span>
           </div>
-          {prefixKeys.length > 1 && <div className="dx-filters"><label className="fld" style={{minWidth:190}}><span>Field prefix</span><select value={fPrefix[0]||""} onChange={(e)=>setFPrefix(e.target.value?[e.target.value]:[])}><option value="">All prefixes ({prefixKeys.length})</option>{prefixKeys.map((p)=><option value={p} key={p}>{p} · {prefixCounts[p]} fields</option>)}</select></label></div>}
           <div className="dx-filters">
             <button className="btn ghost sm" onClick={selectShown}>Select shown</button>
             <button className="btn ghost sm" onClick={() => R.setSelFields([])}>Clear</button>

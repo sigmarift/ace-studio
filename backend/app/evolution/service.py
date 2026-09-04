@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 import random
 import re
 import time
@@ -151,6 +152,72 @@ def _coverage_population(expressions: list[str], fields: list[dict], size: int, 
     return population
 
 
+def _systematic_variants(expressions: list[str], fields: list[dict], limit: int = 1000) -> list[dict]:
+    """Enumerate useful one-step mutations before relying on random sampling.
+
+    This keeps a one-seed study from collapsing when random mutation repeatedly selects an
+    unavailable operation.  The caller validates every returned expression, so this function can
+    generate broadly while remaining safe for BRAIN.
+    """
+    out: list[dict] = []; seen = set(expressions)
+    def add(expr: str, parent: str, mutation: str):
+        if expr and expr not in seen and len(out) < limit:
+            seen.add(expr); out.append({"expression": expr, "parent": parent, "mutation": mutation})
+    bases = list(expressions)
+    field_rows = _field_variants(expressions, fields)
+    for row in field_rows:
+        add(row["expression"], row["parent"], row["mutation"])
+    bases += [x["expression"] for x in field_rows]
+    for base in bases:
+        for match in list(re.finditer(r"(?<![\w.])(?:2|3|4|5|10|20|40|60|90|120|180|252)(?![\w.])", base)):
+            for window in WINDOWS:
+                if str(window) != match.group():
+                    add(base[:match.start()] + str(window) + base[match.end():], base,
+                        f"window {match.group()}→{window}")
+        for old in gen._operators_in(base):
+            for new in OP_ALTERNATIVES.get(old, []):
+                add(re.sub(r"(?<![\w.])" + re.escape(old) + r"(?=\s*\()", new, base, count=1),
+                    base, f"operator {old}→{new}")
+        for old in GROUPS:
+            if re.search(r"(?<![\w.])" + old + r"(?![\w])", base):
+                for new in GROUPS:
+                    if new != old: add(_replace_word(base, old, new), base, f"group {old}→{new}")
+        add(f"-({base})", base, "invert expected sign")
+        for wrapper in ("rank", "zscore", "scale"):
+            add(f"{wrapper}({base})", base, f"add {wrapper} normalization")
+        for op in ("ts_rank", "ts_zscore", "ts_mean", "ts_delta"):
+            for window in (5, 20, 60, 120, 252):
+                add(f"{op}({base}, {window})", base, f"add {op} horizon {window}")
+        if len(out) >= limit: break
+    return out
+
+
+def _build_unique_population(parents: list[str], fields: list[dict], size: int, offset: int,
+                             evaluated: set[str], max_ops: int, categories: dict,
+                             direction: dict, rng: random.Random) -> list[dict]:
+    """Fill a generation with validated, unseen and structurally distinct expressions."""
+    raw = _coverage_population(parents, fields, size, offset)
+    raw.extend(_systematic_variants(parents, fields, max(size * 30, 300)))
+    valid = _valid_candidates(raw, fields, max_ops, categories)
+    chosen, seen = [], set(evaluated)
+    for row in valid:
+        if row["expression"] not in seen:
+            chosen.append(row); seen.add(row["expression"])
+        if len(chosen) >= size: return chosen
+    attempts = 0
+    frontier = [x["expression"] for x in valid] or list(parents)
+    while len(chosen) < size and attempts < size * 100 and frontier:
+        attempts += 1
+        parent = rng.choice(frontier); mate = rng.choice(frontier)
+        child, mutation = _mutate(parent, fields, rng, mate, direction)
+        if child in seen: continue
+        row = {"expression": child, "parent": parent, "mutation": mutation}
+        checked = _valid_candidates([row], fields, max_ops, categories)
+        if checked:
+            chosen.append(checked[0]); frontier.append(child); seen.add(child)
+    return chosen
+
+
 def _valid_candidates(candidates: list[dict], fields: list, max_ops: int, categories: dict | None = None) -> list[dict]:
     multi = any(len(set(gen._fields_in(c["expression"], {f.get("id") for f in fields}))) > 1 for c in candidates)
     checked = gen.validate_expressions([c["expression"] for c in candidates], fields, max_ops, multi)
@@ -283,15 +350,23 @@ def _deep_values(value, keys: set[str], out=None):
 
 def import_alpha_seeds(alpha_ids: list[str], fields: list[dict], instrument: str, region: str,
                        delay: int, universe: str, progress=lambda **k: None) -> dict:
+    import llm_providers as L, keys as keymgr
     from app.research.service import fetch_alpha
     ids = list(dict.fromkeys(str(x).strip() for x in alpha_ids if str(x).strip()))
+    target_fields = [f for f in fields if f.get("id")]
+    if not target_fields:
+        raise RuntimeError("Select target datafields in Data Explorer before importing alpha IDs.")
+    chain = L.default_chain(keymgr.get_preferred())
+    if not chain:
+        raise RuntimeError("No LLM providers set up. Add an API key in Settings.")
+    multi = L.MultiLLM(chain)
     selected = {f.get("id"): f for f in fields}
     try:
         from app.catalog.service import local_fields
         catalog = {f["id"]: f for f in local_fields([], instrument, region, delay, universe)}
     except Exception:
         catalog = {}
-    sources = []
+    sources, generated, seed_errors = [], [], []
     group_ids = {"market", "sector", "industry", "subindustry", "country", "exchange"}
     for i, aid in enumerate(ids):
         progress(total=len(ids), done=i, message=f"fetching BRAIN alpha {aid}…")
@@ -302,11 +377,44 @@ def import_alpha_seeds(alpha_ids: list[str], fields: list[dict], instrument: str
         raw = source.get("raw", {})
         settings = _deep_values(raw, {"region", "delay", "universe", "neutralization", "decay", "truncation", "pasteurization", "nanhandling"})
         metrics = _deep_values(raw, {"sharpe", "fitness", "turnover", "returns", "margin", "drawdown"})
-        sources.append({"alpha_id": aid, "expression": expr, "fields": leaves, "resolved_fields": [f for f in resolved if f],
-                        "unresolved_fields": unresolved, "settings": settings, "metrics": metrics})
-    progress(total=len(ids), done=len(ids), message=f"imported {len(sources)} alpha seed(s)")
-    return {"sources": sources, "expressions": [x["expression"] for x in sources if x["expression"]],
-            "unresolved_fields": sorted({f for x in sources for f in x["unresolved_fields"]})}
+        source_fields = [f for f in resolved if f]
+        source_row = {"alpha_id": aid, "expression": expr, "fields": leaves, "resolved_fields": source_fields,
+                      "unresolved_fields": unresolved, "settings": settings, "metrics": metrics}
+        progress(total=len(ids), done=i, message=f"generating a target-field seed for {aid}…")
+        target_context = gen._field_summary(target_fields, {}, max_fields=len(target_fields))
+        source_context = gen._field_summary(source_fields, {}, max_fields=len(source_fields)) if source_fields else "(metadata unavailable; infer cautiously from identifiers)"
+        prompt = (
+            "You are translating one existing WorldQuant BRAIN alpha into a NEW research seed. "
+            "Preserve only the defensible mathematical and economic mechanism; do not copy the source formula, "
+            "fit to its reported metrics, or substitute fields merely because their names look similar. Read every "
+            "full field description. Return ONLY a JSON array containing 4 distinct FastExpr candidate strings. "
+            "Each candidate must use one or two IDs from TARGET FIELDS only, use valid positional arguments, contain "
+            "at most 8 operators, and scalarize every VECTOR with a vec_* operator before time-series or cross-sectional operators. "
+            "Candidates should vary the implementation while retaining the source mechanism so validation can choose one.\n"
+            f"Target market: {instrument} {region} D{delay} {universe}.\n"
+            f"Source alpha ID: {aid}\nSource expression (reference only): {expr}\n"
+            f"Source settings: {json.dumps(settings, ensure_ascii=False)}\nSource metrics (context, never an optimization target): {json.dumps(metrics, ensure_ascii=False)}\n"
+            f"Source field metadata:\n{source_context}\nTARGET FIELDS:\n{target_context}"
+        )
+        validator = gen._validator(target_fields, 8, True)
+        try:
+            out = L.generate_valid(multi, validator, prompt, repair_rounds=2, base_context="Use TARGET FIELDS only.")
+            target_ids = {f["id"] for f in target_fields}
+            valid = [e for e in out["valid"] if target_ids.intersection(gen._leaf_idents(e))]
+            if not valid:
+                raise RuntimeError("the LLM returned no expression that passed target-field validation")
+            seed = valid[0]
+            source_row.update({"generated_seed": seed, "seed_provider": out["provider"], "seed_model": out["model"]})
+            generated.append(seed)
+        except Exception as exc:
+            seed_errors.append({"alpha_id": aid, "error": str(exc)})
+        sources.append(source_row)
+    if seed_errors:
+        detail = "; ".join(f"{x['alpha_id']}: {x['error']}" for x in seed_errors)
+        raise RuntimeError("Could not create a validated LLM seed for every alpha ID. " + detail)
+    progress(total=len(ids), done=len(ids), message=f"created {len(generated)} validated alpha-derived seed(s)")
+    return {"sources": sources, "expressions": generated, "unresolved_fields": [],
+            "unresolved_source_fields": sorted({f for x in sources for f in x["unresolved_fields"]})}
 
 
 def available_alpha_seeds(limit: int = 100) -> list[dict]:
@@ -385,23 +493,14 @@ def run_evolution(*, run_id: int, protocol: dict, progress, should_cancel) -> di
     used_budget = 0
     history = []; final = []; archive: dict[str, dict] = {}; economic_flags = 0
     try:
-        for generation in range(protocol["generations"]):
+        expression_capacity = budget // configs_per_expression
+        planned_generations = min(20, max(protocol["generations"], math.ceil(expression_capacity / pop_size)))
+        for generation in range(planned_generations):
             if should_cancel() or used_budget >= budget: break
             # Selected-field coverage takes precedence over a long seed list. The offset rotates
             # pools larger than the population across later generations.
-            candidates = _coverage_population(parents, fields, pop_size, generation * pop_size)
-            attempts = 0
-            while len(candidates) < pop_size and attempts < pop_size * 15:
-                attempts += 1; parent = rng.choice(parents); mate = rng.choice(parents)
-                # Crossover needs two distinct parents. Combining a sole parent with itself creates
-                # an identity-equivalent expression that can look novel syntactically without adding signal.
-                if mate == parent or rng.random() <= float(protocol.get("mutation_rate", .8)):
-                    child, mutation = _mutate(parent, fields, rng, mate, protocol.get("direction"))
-                else:
-                    child, mutation = f"add({parent}, {mate})", "crossover: combine same-thesis parents"
-                if child not in evaluated and all(c["expression"] != child for c in candidates):
-                    candidates.append({"expression": child, "parent": parent, "mutation": mutation})
-            candidates = _valid_candidates(candidates, fields, max_ops, protocol.get("categories"))
+            candidates = _build_unique_population(parents, fields, pop_size, generation * pop_size,
+                evaluated, max_ops, protocol.get("categories") or {}, protocol.get("direction") or {}, rng)
             remaining_exprs = max(0, (budget - used_budget) // configs_per_expression)
             candidates = [c for c in candidates if c["expression"] not in evaluated][:remaining_exprs]
             if not candidates: break
@@ -474,9 +573,11 @@ def run_evolution(*, run_id: int, protocol: dict, progress, should_cancel) -> di
                 survivor["baseline"] = {"alpha_id": base.get("alpha_id"), "expression": base.get("expression"), "metrics": metrics}
                 survivor["baseline_delta"] = {k: survivor.get(k, 0) - float(metrics.get(k) or 0)
                     for k in ("sharpe", "fitness", "turnover", "returns", "margin", "drawdown")}
+        evolved = sorted(archive.values(), key=lambda x: (x.get("pareto_rank", 999), -x.get("selection_score", 0)))
         out = {"run_id": run_id, "hypothesis": protocol["hypothesis"], "evaluations": used_budget,
                "evaluated_expressions": len(evaluated), "economic_review_flags": economic_flags,
                "budget": budget, "generations": history, "pareto_survivors": final[:elite_n],
+               "evolved_expressions": evolved, "search_exhausted": used_budget < budget and not should_cancel(),
                "robustness": robustness, "cancelled": should_cancel()}
         with SessionLocal() as db:
             row = db.get(M.EvolutionRun, run_id); row.status = "cancelled" if should_cancel() else "done"
