@@ -114,6 +114,16 @@ def import_backup(req: ImportReq):
 def graph(limit: int = 500): return service.graph(limit)
 
 
+@router.delete("/reset")
+def reset(): return service.reset_catalog()
+
+
+@router.get("/transfer")
+def transfer(dataset_ids: str = "", field_ids: str = "", instrument: str = "EQUITY"):
+    return {"contexts": service.transfer_contexts([x for x in dataset_ids.split(",") if x],
+        [x for x in field_ids.split(",") if x], instrument)}
+
+
 def on_startup():
     # A process restart cannot retain worker threads. Preserve tasks and make the interrupted run
     # explicitly resumable by the user instead of silently issuing account requests.

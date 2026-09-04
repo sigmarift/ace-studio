@@ -360,6 +360,36 @@ def graph(limit: int = 500) -> dict:
     return {"nodes": nodes, "edges": edges, "truncated": len(nodes) >= limit}
 
 
+def reset_catalog() -> dict:
+    """Clear only the local metadata catalog and its sync history; research and results remain."""
+    with SessionLocal() as db:
+        counts = {"fields": db.scalar(select(func.count()).select_from(M.FieldConcept)) or 0,
+                  "datasets": db.scalar(select(func.count()).select_from(M.DatasetConcept)) or 0}
+        for model in (M.CatalogSyncTask, M.CatalogSyncRun, M.FieldAvailability, M.FieldConcept,
+                      M.DatasetAvailability, M.DatasetConcept):
+            db.execute(delete(model))
+        db.commit()
+    return {"deleted": counts, "health": health()}
+
+
+def transfer_contexts(dataset_ids: list[str], field_ids: list[str], instrument: str = "EQUITY") -> list[dict]:
+    """Contexts where every requested dataset and field is present according to the local catalog."""
+    datasets, fields = set(dataset_ids), set(field_ids)
+    with SessionLocal() as db:
+        ds_rows = db.scalars(select(M.DatasetAvailability).where(M.DatasetAvailability.instrument == instrument,
+            M.DatasetAvailability.dataset_id.in_(datasets))).all() if datasets else []
+        f_rows = db.scalars(select(M.FieldAvailability).where(M.FieldAvailability.instrument == instrument,
+            M.FieldAvailability.field_id.in_(fields))).all() if fields else []
+    by_ctx: dict[tuple, dict] = {}
+    for row in ds_rows:
+        key = (row.region, row.delay, row.universe); by_ctx.setdefault(key, {"datasets": set(), "fields": set()})["datasets"].add(row.dataset_id)
+    for row in f_rows:
+        key = (row.region, row.delay, row.universe); by_ctx.setdefault(key, {"datasets": set(), "fields": set()})["fields"].add(row.field_id)
+    return [{"region": k[0], "delay": k[1], "universe": k[2], "datasets": sorted(v["datasets"]),
+             "fields": sorted(v["fields"])} for k, v in sorted(by_ctx.items())
+            if v["datasets"] >= datasets and v["fields"] >= fields]
+
+
 def local_datasets_export():
     with SessionLocal() as db:
         concepts = [{k: getattr(x, k) for k in ("dataset_id", "name", "description", "category", "subcategory")}

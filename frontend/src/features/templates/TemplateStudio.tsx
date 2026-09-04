@@ -21,22 +21,6 @@ function subseq(needle: string, hay: string): boolean {
 
 // Unwrap vec_*( … ) → its inner expression (templates must not carry vec_*; it's re-applied at
 // expansion). Balanced-paren, repeated until none remain.
-function stripVec(s: string): string {
-  const re = /vec_[a-z0-9_]+\s*\(/i;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(s))) {
-    const start = m.index, open = m.index + m[0].length - 1;
-    let depth = 0, close = -1;
-    for (let i = open; i < s.length; i++) {
-      if (s[i] === "(") depth++;
-      else if (s[i] === ")") { depth--; if (depth === 0) { close = i; break; } }
-    }
-    if (close === -1) break;
-    s = s.slice(0, start) + s.slice(open + 1, close) + s.slice(close + 1);
-  }
-  return s;
-}
-
 // The starting example switches with the mode so the placeholders always match: one {field}
 // for single-field, {field} + {field2} for multi-field.
 const SINGLE_EX = "group_zscore(ts_rank({field}, 60), subindustry)";
@@ -73,10 +57,11 @@ export function TemplateStudio() {
   const [ops, setOps] = useState<Op[]>([]);
   const [busy, setBusy] = useState(false);       // Preview & validate
   const [busyS, setBusyS] = useState(false);     // Suggest from data
-  const [busyP, setBusyP] = useState(false);     // LLM field picks
-  const [picks, setPicks] = usePersistentState<any[]>("tpl:picks", []);
-  const [pickN, setPickN] = usePersistentState("tpl:pickn", 6);
   const [suggestN, setSuggestN] = usePersistentState("tpl:suggestn", 8);   // how many templates to suggest
+  const [variants,setVariants]=usePersistentState<string[]>("tpl:variants",["original"]);
+  const [assetName,setAssetName]=usePersistentState("tpl:asset-name","");
+  const [nugget,setNugget]=usePersistentState("tpl:nugget","");
+  const [assets,setAssets]=useState<any[]>([]);
   // Datasets to retry with, set when a near-miss result is reused as a template.
   const [retryDs, setRetryDs] = useState<string[]>(() => { try { return JSON.parse(localStorage.getItem("ace2:tpl:retry") || "[]"); } catch { return []; } });
   const taRef = useRef<HTMLTextAreaElement>(null);
@@ -85,7 +70,8 @@ export function TemplateStudio() {
   const [ac, setAc] = useState<{ open: boolean; matches: Op[]; idx: number; start: number; end: number }>(
     { open: false, matches: [], idx: 0, start: 0, end: 0 });
 
-  useEffect(() => { api.get<{ operators: Op[] }>("/generate/operators").then((d) => setOps(d.operators || [])); }, []);
+  const loadAssets=()=>api.get<any>("/generate/templates/saved").then(d=>!d.error&&setAssets(d.templates||[]));
+  useEffect(() => { api.get<{ operators: Op[] }>("/generate/operators").then((d) => setOps(d.operators || [])); loadAssets(); }, []);
   const VEC = ["vec_avg", "vec_max", "vec_min", "vec_norm", "vec_sum", "vec_count", "vec_stddev", "vec_range"];
 
   const selFields = R.fields.filter((f) => R.selFields.includes(f.id));
@@ -182,7 +168,7 @@ export function TemplateStudio() {
     const f2 = field2Src === "same" ? lim(field2Ids) : field2Ids;
     setBusy(true);
     const d = await api.post<any>("/generate/templates/expand", {
-      templates: lines(tmpl), field_ids: fieldIds,
+      templates: applyVariants(lines(tmpl)), field_ids: fieldIds,
       field2_ids: multi ? f2 : [],
       fields: allFieldsPayload, vec_ops: vecOps,
       max_operators: maxOps, multi_field: multi,
@@ -194,36 +180,10 @@ export function TemplateStudio() {
     toast(`${d.report.valid} valid of ${d.report.total} expansions.`);
   }
 
-  async function pickFields() {
-    if (!selFields.length) return toast("Select some datafields first — the LLM picks from them.", "warn");
-    setBusyP(true); setPicks([]);
-    const start = await api.post<any>("/generate/fields/suggest", {
-      region: R.ctx.region, delay: R.ctx.delay, instrument: R.ctx.instrument, universe: R.ctx.universe,
-      dataset_names: R.datasets.filter((d) => R.selDatasets.includes(d.id)).map((d) => d.name || d.id),
-      fields: selFields.map((f) => ({ id: f.id, type: f.type, description: f.description, dataset_id: f.dataset_id })),
-      categories: fieldCats, max_operators: maxOps, n: pickN, multi_field: multi,
-    });
-    if (start.error || !start.job_id) { setBusyP(false); return toastErr(start.error || "Could not start."); }
-    let s: any = {};
-    for (; ;) { s = await api.get(`/generate/jobs/${start.job_id}`); if (s.status !== "running") break; await new Promise((r) => setTimeout(r, 1400)); }
-    setBusyP(false);
-    if (s.status !== "done") return toastErr(s.error || s.status);
-    const p = s.result?.picks || [];
-    setPicks(p);
-    toast(p.length ? `${p.length} field ideas via ${s.result.provider} — pick the ones to use.` : "No field ideas returned.", p.length ? "ok" : "warn");
-  }
-  function usePick(p: any) {
-    if (p.fields?.length) R.setSelFields([...new Set([...R.selFields, ...p.fields])]);
-    if (p.template) {
-      const t = stripVec(p.template);   // never carry a vec_* into the template box
-      setTmpl((cur) => {
-        // Append below what's there (unless it's empty or the untouched starter example).
-        const keep = cur && cur.trim() && cur.trim() !== SINGLE_EX && cur.trim() !== MULTI_EX;
-        return (keep ? cur.replace(/\s+$/, "") + "\n" : "") + t;
-      });
-    }
-    toast(`Added ${(p.fields || []).join(", ")} — template appended. Preview to expand.`, "ok");
-  }
+  function applyVariants(input:string[]){const out:string[]=[];for(const e of input){if(variants.includes("original"))out.push(e);if(variants.includes("invert"))out.push(`-(${e})`);if(variants.includes("rank"))out.push(`rank(${e})`);if(variants.includes("zscore"))out.push(`zscore(${e})`);if(variants.includes("scale"))out.push(`scale(${e})`);if(variants.includes("ts_rank20"))out.push(`ts_rank(${e}, 20)`);if(variants.includes("ts_rank60"))out.push(`ts_rank(${e}, 60)`);if(variants.includes("ts_zscore20"))out.push(`ts_zscore(${e}, 20)`);if(variants.includes("delta5"))out.push(`ts_delta(${e}, 5)`);if(variants.includes("industry"))out.push(`group_rank(${e}, industry)`)}return [...new Set(out.length?out:input)]}
+  async function saveAsset(){const d=await api.post<any>("/generate/templates/saved",{name:assetName||`Template ${assets.length+1}`,template_text:tmpl,nugget,context:{region:R.ctx.region,delay:R.ctx.delay,instrument:R.ctx.instrument,universe:R.ctx.universe,datasets:R.selDatasets,fields:R.selFields,vec_ops:vecOps,variants,multi}});if(d.error)return toastErr(d.error);await loadAssets();toast(`Saved ${d.name} with its data nugget.`,"ok")}
+  async function deleteAsset(id:number){const d=await api.del<any>(`/generate/templates/saved/${id}`);if(d.error)return toastErr(d.error);await loadAssets()}
+  function useAsset(a:any){setTmpl(a.template_text);setNugget(a.nugget||"");setAssetName(a.name);if(a.context?.vec_ops)setVecOps(a.context.vec_ops);if(a.context?.variants)setVariants(a.context.variants);if(a.context?.multi!=null)setMulti(a.context.multi);toast(`Loaded ${a.name}.`,"ok")}
 
   async function suggest() {
     if (!selFields.length) return toast("Select datafields first.", "warn");
@@ -337,9 +297,9 @@ export function TemplateStudio() {
           </div>
 
           <div className="dx-filters" style={{ marginTop: 12, alignItems: "center" }}>
-            <button className="btn" onClick={expand} disabled={busy || busyS || busyP}>
+            <button className="btn" onClick={expand} disabled={busy || busyS}>
               {busy ? <><span className="spin" /> Expanding…</> : "Preview & Validate"}</button>
-            <button className="btn ghost" onClick={suggest} disabled={busy || busyS || busyP}>
+            <button className="btn ghost" onClick={suggest} disabled={busy || busyS}>
               {busyS ? <><span className="spin" /> Suggesting…</> : "✦ Suggest From Data"}</button>
             <span className="mut" style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12 }}>
               how many
@@ -347,27 +307,8 @@ export function TemplateStudio() {
             </span>
           </div>
 
-          {/* LLM picks the datafields (from their descriptions) + a template, to shrink the search. */}
-          <div style={{ display: "flex", alignItems: "center", gap: 10, marginTop: 10, flexWrap: "wrap" }}>
-            <button className="btn ghost sm" onClick={pickFields} disabled={busy || busyS || busyP}
-              title="The LLM reads your selected fields' descriptions and proposes concrete field + template ideas that make economic sense — pick the ones to use.">
-              {busyP ? <><span className="spin" /> Choosing…</> : "🎯 Let the LLM pick fields"}</button>
-            <span className="mut" style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12 }}>
-              how many
-              <span style={{ width: 60 }}><NumberInput min={1} max={20} fallback={6} value={pickN} onChange={setPickN} /></span>
-            </span>
-          </div>
-          {picks.length ? <div style={{ marginTop: 6 }}>
-            {picks.map((p, i) => (
-              <div key={i} style={{ border: "1px solid var(--line)", borderRadius: 8, padding: "8px 10px", marginBottom: 6 }}>
-                <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                  <b style={{ fontSize: 12 }}>{(p.fields || []).join(" + ")}</b>
-                  <button className="btn sm" style={{ marginLeft: "auto" }} onClick={() => usePick(p)}>Use</button>
-                </div>
-                <code style={{ display: "block", fontSize: 12, marginTop: 3, wordBreak: "break-all" }}>{p.template}</code>
-                {p.reason ? <div className="mut" style={{ fontSize: 11, marginTop: 2 }}>{p.reason}</div> : null}
-              </div>))}
-          </div> : null}
+          <div className="panel" style={{padding:10,marginTop:10,background:"var(--surface-2)"}}><b>Apply structural variants</b><div className="mut" style={{fontSize:11}}>Each transformation is validated after expansion. Invalid, redundant, or over-complex results are rejected.</div><div className="dx-filters wrap" style={{marginTop:6}}>{[["original","Original"],["invert","Invert sign"],["rank","Rank"],["zscore","Z-score"],["scale","Scale"],["ts_rank20","TS rank 20"],["ts_rank60","TS rank 60"],["ts_zscore20","TS z-score 20"],["delta5","Delta 5"],["industry","Industry rank"]].map(([id,label])=><span key={id} className={"pill"+(variants.includes(id)?" on":"")} onClick={()=>setVariants(x=>x.includes(id)?x.filter(v=>v!==id):[...x,id])}>{label}</span>)}</div></div>
+          <div className="panel" style={{padding:10,marginTop:10}}><div className="dx-head"><b>Saved templates and data nuggets</b><button className="btn sm" onClick={saveAsset}>Save current</button></div><div className="form-grid cols-2"><label className="fld"><span>Name</span><input value={assetName} onChange={e=>setAssetName(e.target.value)} placeholder="Revision persistence template"/></label><label className="fld"><span>Data nugget</span><input value={nugget} onChange={e=>setNugget(e.target.value)} placeholder="When this structure makes economic sense…"/></label></div>{assets.slice(0,8).map(a=><div className="dx-head" key={a.id} style={{paddingTop:6,borderTop:"1px solid var(--line)",marginTop:6}}><button className="btn ghost sm" onClick={()=>useAsset(a)}>{a.name}</button><span className="mut" style={{fontSize:11,flex:1}}>{a.nugget}</span><button className="btn ghost sm" onClick={()=>deleteAsset(a.id)}>×</button></div>)}</div>
         </div>
       </div>
 

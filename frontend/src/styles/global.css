@@ -117,7 +117,9 @@ input, select, textarea {
 }
 input:focus, select:focus, textarea:focus { border-color: var(--acc); box-shadow: var(--ring); }
 input[type="checkbox"] { width: auto; accent-color: var(--acc); }
-select { cursor: pointer; }
+select { cursor: pointer; color-scheme: dark; }
+select option { background: var(--surface-2); color: var(--fg); }
+[data-theme="light"] select { color-scheme: light; }
 
 .pill {
   display: inline-flex; align-items: center; gap: 5px; cursor: pointer;

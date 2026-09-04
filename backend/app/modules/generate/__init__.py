@@ -173,6 +173,29 @@ def operators():
     return {"count": len(ops), "operators": ops}
 
 
+class TemplateAssetReq(BaseModel):
+    name: str = ""
+    template_text: str
+    nugget: str = ""
+    context: dict = {}
+
+
+@router.get("/templates/saved")
+def saved_templates(limit: int = 100): return {"templates": service.list_template_assets(limit)}
+
+
+@router.post("/templates/saved")
+def save_template(req: TemplateAssetReq):
+    try: return service.save_template_asset(req.model_dump())
+    except ValueError as e: raise HTTPException(400, str(e))
+
+
+@router.delete("/templates/saved/{asset_id}")
+def delete_template(asset_id: int):
+    if not service.delete_template_asset(asset_id): raise HTTPException(404, "No such template")
+    return {"ok": True}
+
+
 # ── prompt library ───────────────────────────────────────────────────────────────────
 
 @router.get("/prompts")

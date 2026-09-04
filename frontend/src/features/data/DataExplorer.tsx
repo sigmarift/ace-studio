@@ -4,6 +4,7 @@ import { api } from "../../lib/api";
 import { useResearch, type Dataset } from "../../lib/store";
 import { NumberInput } from "../../lib/NumberInput";
 import { useToast } from "../../lib/toast";
+import { usePersistentState } from "../../lib/persist";
 import "./data.css";
 
 // Delay 0 is a real, valid delay but 0 is falsy — parse without the `|| default` trap.
@@ -32,7 +33,7 @@ export function DataExplorer() {
   const { toast, toastErr } = useToast();
   const [busyDs, setBusyDs] = useState(false);
   const [busyF, setBusyF] = useState(false);
-  const [source, setSource] = useState<"local" | "hybrid" | "live">(() => (localStorage.getItem("ace2:data-source") as any) || "hybrid");
+  const [source, setSource] = usePersistentState<"local" | "hybrid" | "live">("data:source", "hybrid");
 
   // Guided flow: carry a pushed strategy's prompt into Generation once its data is ready.
   function continueToGeneration() {
@@ -43,16 +44,16 @@ export function DataExplorer() {
   }
 
   // dataset panel state
-  const [dsFilter, setDsFilter] = useState("");
-  const [dsCat, setDsCat] = useState("");        // category filter ("" = all)
-  const [covMin, setCovMin] = useState(0);       // min coverage
-  const [valMin, setValMin] = useState(0);       // min valueScore
+  const [dsFilter, setDsFilter] = usePersistentState("data:dataset-filter", "");
+  const [dsCat, setDsCat] = usePersistentState("data:dataset-category", "");
+  const [covMin, setCovMin] = usePersistentState("data:coverage-min", 0);
+  const [valMin, setValMin] = usePersistentState("data:value-min", 0);
   // field panel state
-  const [fQuery, setFQuery] = useState("");
-  const [fType, setFType] = useState<"ALL" | "VECTOR" | "MATRIX" | "GROUP">("ALL");
-  const [fVirgin, setFVirgin] = useState(false);
-  const [fPrefix, setFPrefix] = useState<string[]>([]);
-  const [sampleN, setSampleN] = useState(50);
+  const [fQuery, setFQuery] = usePersistentState("data:field-filter", "");
+  const [fType, setFType] = usePersistentState<"ALL" | "VECTOR" | "MATRIX" | "GROUP">("data:field-type", "ALL");
+  const [fVirgin, setFVirgin] = usePersistentState("data:virgin", false);
+  const [fPrefix, setFPrefix] = usePersistentState<string[]>("data:prefixes", []);
+  const [sampleN, setSampleN] = usePersistentState("data:sample", 50);
 
   const insts = R.instruments();
   const regions = R.regions(R.ctx.instrument);
@@ -122,6 +123,14 @@ export function DataExplorer() {
     toast(`Loaded ${d.count || 0} fields (${nv}V / ${(d.count || 0) - nv}M) from ${source}.`);
   }
 
+  // Selecting a catalogued dataset reveals its cached fields immediately. Live mode remains
+  // explicitly user-triggered because it spends a BRAIN metadata request.
+  useEffect(() => {
+    if (source === "live" || !R.selDatasets.length) return;
+    const q = `dataset_ids=${encodeURIComponent(R.selDatasets.join(","))}&instrument=${encodeURIComponent(R.ctx.instrument)}&region=${encodeURIComponent(R.ctx.region)}&delay=${R.ctx.delay}&universe=${encodeURIComponent(R.ctx.universe)}`;
+    api.get<any>(`/catalog/fields?${q}`).then((d)=>{ if(!d.error) R.setFields(d.fields||[]); });
+  }, [source,R.selDatasets.join("|"),R.ctx.instrument,R.ctx.region,R.ctx.delay,R.ctx.universe]);
+
   // ── dataset list (text filter + category + coverage/value floors) ───────────────────
   const dsCategories = useMemo(() => [...new Set(R.datasets.map((d) => catOf(d)).filter(Boolean))].sort(), [R.datasets]);
   const shownDatasets = R.datasets.filter((x) => {
@@ -138,7 +147,7 @@ export function DataExplorer() {
     s.has(id) ? s.delete(id) : s.add(id);
     R.setSelDatasets([...s]);
   };
-  const [dsN, setDsN] = useState(20);
+  const [dsN, setDsN] = usePersistentState("data:dataset-sample", 20);
   const selectAllDs = () => R.setSelDatasets([...new Set([...R.selDatasets, ...shownDatasets.map((d) => d.id)])]);
   const randomDs = () => {
     const pool = shownDatasets.map((d) => d.id).sort(() => Math.random() - 0.5).slice(0, Math.max(1, dsN));
@@ -166,7 +175,6 @@ export function DataExplorer() {
     fPrefix.length ? fieldsBase.filter((f) => fPrefix.includes((f.prefix || String(f.id).slice(0, 3)).toLowerCase())) : fieldsBase,
     [fieldsBase, fPrefix]);
 
-  const togglePrefix = (p: string) => setFPrefix((x) => x.includes(p) ? x.filter((v) => v !== p) : [...x, p]);
   const toggleField = (id: string) => {
     const s = new Set(R.selFields);
     s.has(id) ? s.delete(id) : s.add(id);
@@ -211,7 +219,7 @@ export function DataExplorer() {
       {/* context bar */}
       <div className="panel dx-ctx">
         <div className="dx-ctx-row">
-          <label className="fld"><span>Data source</span><select value={source} onChange={(e) => { const v=e.target.value as any; setSource(v); localStorage.setItem("ace2:data-source",v); }}>
+          <label className="fld"><span>Data source</span><select value={source} onChange={(e) => setSource(e.target.value as any)}>
             <option value="hybrid">Local + refresh missing</option><option value="local">Local catalog</option><option value="live">Live BRAIN</option>
           </select></label>
           <label className="fld"><span>Instrument</span>
@@ -230,7 +238,7 @@ export function DataExplorer() {
             <select value={R.ctx.universe} onChange={(e) => R.setCtx({ universe: e.target.value })}>
               {universes.map((u) => <option key={u}>{u}</option>)}
             </select></label>
-          <button className="btn" style={{ alignSelf: "end" }} onClick={fetchDatasets} disabled={busyDs}>
+          <button className="btn" style={{ alignSelf: "end", marginLeft:"auto" }} onClick={fetchDatasets} disabled={busyDs}>
             {busyDs ? <span className="spin" /> : null} Fetch datasets
           </button>
         </div>
@@ -273,7 +281,7 @@ export function DataExplorer() {
               <label className="fld" style={{ width: 96 }}><span>Coverage ≥</span>
                 <NumberInput min={0} fallback={0} step="0.05" value={covMin} onChange={setCovMin} /></label>
               <label className="fld" style={{ width: 96 }}><span>Value ≥</span>
-                <NumberInput min={0} fallback={0} step="0.5" value={valMin} onChange={setValMin} /></label>
+                <NumberInput min={0} fallback={0} step="1" value={valMin} onChange={(v)=>setValMin(Math.round(v))} /></label>
               <span className="mut" style={{ fontSize: 11, alignSelf: "center" }}>{shownDatasets.length} shown</span>
             </div>
             <div className="dx-filters">
@@ -288,10 +296,10 @@ export function DataExplorer() {
                 <tbody>{shownDatasets.map((d) => (
                   <tr key={d.id}>
                     <td><input type="checkbox" checked={R.selDatasets.includes(d.id)} onChange={() => toggleDs(d.id)} /></td>
-                    <td><code>{d.id}</code>
+                    <td title={d.description || d.name || d.id}><code>{d.id}</code>
                       {catOf(d) ? <span className="cat-tag" title="category">{catOf(d)}</span> : null}
                       <div className="mut sub">{(d.name || d.description || "").slice(0, 46)}</div></td>
-                    <td>{d.valueScore ?? "—"}</td><td>{d.alphaCount ?? "—"}</td>
+                    <td>{d.valueScore == null ? "—" : Math.round(Number(d.valueScore))}</td><td>{d.alphaCount ?? "—"}</td>
                   </tr>))}</tbody></table>}
           </div>
         </div>
@@ -308,14 +316,7 @@ export function DataExplorer() {
               <span key={t} className={"pill" + (fType === t ? " on" : "")} onClick={() => setFType(t)}>{t.toLowerCase()}</span>)}
             <span className={"pill" + (fVirgin ? " on" : "")} onClick={() => setFVirgin((v) => !v)}>virgin</span>
           </div>
-          {prefixKeys.length > 1 &&
-            <div className="dx-filters wrap">
-              <span className="mut" style={{ fontSize: 11, textTransform: "uppercase", letterSpacing: ".5px" }}>prefix</span>
-              <span className={"pill" + (fPrefix.length ? "" : " on")} onClick={() => setFPrefix([])}>all</span>
-              {prefixKeys.slice(0, 10).map((p) =>
-                <span key={p} className={"pill" + (fPrefix.includes(p) ? " on" : "")} onClick={() => togglePrefix(p)}>
-                  {p} <span className="mut">{prefixCounts[p]}</span></span>)}
-            </div>}
+          {prefixKeys.length > 1 && <div className="dx-filters"><label className="fld" style={{minWidth:190}}><span>Field prefix</span><select value={fPrefix[0]||""} onChange={(e)=>setFPrefix(e.target.value?[e.target.value]:[])}><option value="">All prefixes ({prefixKeys.length})</option>{prefixKeys.map((p)=><option value={p} key={p}>{p} · {prefixCounts[p]} fields</option>)}</select></label></div>}
           <div className="dx-filters">
             <button className="btn ghost sm" onClick={selectShown}>Select shown</button>
             <button className="btn ghost sm" onClick={() => R.setSelFields([])}>Clear</button>
@@ -331,7 +332,7 @@ export function DataExplorer() {
                     const t = String(f.type).toUpperCase();
                     return <tr key={f.id}>
                       <td><input type="checkbox" checked={R.selFields.includes(f.id)} onChange={() => toggleField(f.id)} /></td>
-                      <td><code>{f.id}</code><div className="mut sub">{(f.description || "").slice(0, 50)}</div></td>
+                      <td title={f.description || f.id}><code>{f.id}</code><div className="mut sub">{(f.description || "").slice(0, 50)}</div></td>
                       <td><span className={"badge " + (t === "VECTOR" ? "vec" : "mat")}>{t}</span>
                         <span className="badge" style={{ marginLeft: 4, opacity: 0.85 }} title="Data nature — pick operators that fit it">{fieldNature(f)}</span>
                         {f.is_virgin ? <span className="badge virgin">virgin</span> : null}</td>

@@ -214,6 +214,7 @@ def reset_all() -> dict:
     out = {}
     with SessionLocal() as db:
         for label, model in (("results", M.SimResult), ("usage", M.Usage), ("prompts", M.Prompt),
+                             ("templates", M.TemplateAsset),
                              ("research_sessions", M.ResearchSession), ("datasets", M.Dataset),
                              ("fields", M.Field)):
             try:

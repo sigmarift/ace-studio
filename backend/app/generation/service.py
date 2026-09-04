@@ -18,6 +18,7 @@ Reuses the studio engine (validator, llm_providers, wqb_llm, keys) via the brain
 
 from __future__ import annotations
 
+import json
 import time
 
 from app.brain import engine  # loads the vendored engine + gives cached operators
@@ -29,7 +30,7 @@ import keys as keymgr      # noqa: E402
 
 from app.db.base import SessionLocal
 from app.db import models as M
-from sqlalchemy import select
+from sqlalchemy import desc, select
 
 
 # ── registry / validator ─────────────────────────────────────────────────────────────
@@ -1130,6 +1131,30 @@ def templatize(expr: str) -> dict:
 
 
 # ── prompt library ───────────────────────────────────────────────────────────────────
+
+def save_template_asset(payload: dict) -> dict:
+    name = str(payload.get("name") or "Untitled template").strip()[:200]
+    text = str(payload.get("template_text") or "").strip()
+    if not text: raise ValueError("Template text is required.")
+    with SessionLocal() as db:
+        row = M.TemplateAsset(name=name, template_text=text, nugget=str(payload.get("nugget") or ""),
+                              context_json=json.dumps(payload.get("context") or {}))
+        db.add(row); db.commit(); db.refresh(row)
+        return {"id": row.id, "name": row.name}
+
+
+def list_template_assets(limit: int = 100) -> list[dict]:
+    with SessionLocal() as db:
+        rows = db.scalars(select(M.TemplateAsset).order_by(desc(M.TemplateAsset.updated_at)).limit(limit)).all()
+    return [{"id": x.id, "name": x.name, "template_text": x.template_text, "nugget": x.nugget,
+             "context": json.loads(x.context_json or "{}"), "updated_at": x.updated_at} for x in rows]
+
+
+def delete_template_asset(asset_id: int) -> bool:
+    with SessionLocal() as db:
+        row = db.get(M.TemplateAsset, asset_id)
+        if not row: return False
+        db.delete(row); db.commit(); return True
 
 def list_prompts(scope: str = "") -> list:
     with SessionLocal() as db:

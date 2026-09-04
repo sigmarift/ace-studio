@@ -167,9 +167,12 @@ export function Simulation() {
   const regionDelays = R.delays(R.ctx.instrument, R.ctx.region);
   const hasBothDelays = regionDelays.includes(0) && regionDelays.includes(1);
   const [sweepRegions, setSweepRegions] = usePersistentState<string[]>("sim:sweepregions", []);
+  const [transferContexts,setTransferContexts]=useState<any[]>([]);
   const [sweepBusy, setSweepBusy] = useState(false);
   const [sweepProg, setSweepProg] = useState("");
   const [sweepRes, setSweepRes] = usePersistentState<any[] | null>("sim:sweepres", null);
+  useEffect(()=>{const q=`dataset_ids=${encodeURIComponent(R.selDatasets.join(","))}&field_ids=${encodeURIComponent(R.selFields.join(","))}&instrument=${encodeURIComponent(R.ctx.instrument)}`;api.get<any>(`/catalog/transfer?${q}`).then(d=>!d.error&&setTransferContexts(d.contexts||[]))},[R.selDatasets.join("|"),R.selFields.join("|"),R.ctx.instrument]);
+  const compatibleRegions=[...new Set(transferContexts.map((x:any)=>x.region))].filter(x=>x!==R.ctx.region) as string[];
 
   async function runSweep() {
     if (!exprs.length) return toast("Add expressions to sweep.", "warn");
@@ -339,17 +342,18 @@ export function Simulation() {
 
           <div className="section" style={{ fontSize: 11, color: "var(--mut)", textTransform: "uppercase", letterSpacing: ".5px", marginTop: 14 }}>Cross-Region Sweep</div>
           <div className="mut" style={{ fontSize: 12, marginBottom: 6 }}>Run the same {exprs.length} expression(s) across other regions to diversify fast. Each region first has its <b>datafields verified against BRAIN</b> (in a valid universe); regions missing a field are skipped, not guessed.</div>
+          {compatibleRegions.length?<div className="dx-head" style={{marginBottom:6}}><span className="badge ok">{compatibleRegions.length} catalog-compatible region(s)</span><button className="btn ghost sm" onClick={()=>setSweepRegions(compatibleRegions)}>Select compatible</button></div>:<div className="mut" style={{fontSize:11,marginBottom:6}}>Sync the selected datasets and fields in other regions to identify exact local transfer candidates.</div>}
           <div className="dx-filters wrap">
             {allRegions.filter((rg) => rg !== R.ctx.region).map((rg) =>
-              <span key={rg} className={"pill" + (sweepRegions.includes(rg) ? " on" : "")} onClick={() => setSweepRegions((x) => x.includes(rg) ? x.filter((y) => y !== rg) : [...x, rg])}>{rg}</span>)}
+              <span key={rg} title={compatibleRegions.includes(rg)?"Selected datasets and fields exist here in the local catalog":"BRAIN will verify fields before simulation"} className={"pill" + (sweepRegions.includes(rg) ? " on" : "")} onClick={() => setSweepRegions((x) => x.includes(rg) ? x.filter((y) => y !== rg) : [...x, rg])}>{rg}{compatibleRegions.includes(rg)?" ✓":""}</span>)}
           </div>
           <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
             <button className="btn ghost sm" onClick={runSweep} disabled={sweepBusy || busy}>{sweepBusy ? <><span className="spin" /> Sweeping…</> : "▶ Run Cross-Region Sweep"}</button>
           </div>
           {sweepProg ? <div className="mut" style={{ fontSize: 12, marginTop: 6 }}><span className="spin" /> {sweepProg}</div> : null}
-          {sweepRes ? <table style={{ marginTop: 8 }}><thead><tr><th>Region</th><th>Universe</th><th>Passed</th><th>Simulated</th></tr></thead>
+          {sweepRes ? <table style={{ marginTop: 8 }}><thead><tr><th>Region</th><th>Universe / neutralization</th><th>Passed</th><th>Simulated</th></tr></thead>
             <tbody>{sweepRes.map((rg: any, i: number) => (
-              <tr key={i}><td><b>{rg.region}</b></td><td className="mut">{rg.universe || "—"}</td>
+              <tr key={i}><td><b>{rg.region}</b></td><td className="mut">{rg.universe || "—"}<br/>{(rg.neutralizations||[]).join(", ")}</td>
                 <td style={{ color: rg.passed ? "var(--ok)" : undefined }}>{rg.error || rg.skipped ? "—" : rg.passed}</td>
                 <td className="mut" style={{ fontSize: 11 }}>
                   {rg.error ? <span style={{ color: "var(--bad)" }}>{rg.error}</span>

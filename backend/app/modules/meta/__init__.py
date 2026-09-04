@@ -18,11 +18,11 @@ router = APIRouter()
 # placeholder until their module lands in a later phase.
 NAV = [
     {"group": "Overview", "items": [
-        {"id": "command", "path": "/", "label": "Command Center", "icon": "grid", "ready": True},
+        {"id": "command", "path": "/", "label": "System Overview", "icon": "grid", "ready": True},
     ]},
     {"group": "Research", "items": [
-        {"id": "data", "path": "/data", "label": "Data Explorer", "icon": "database", "ready": True},
         {"id": "catalog", "path": "/catalog", "label": "Data Catalog Sync", "icon": "database", "ready": True},
+        {"id": "data", "path": "/data", "label": "Data Explorer", "icon": "database", "ready": True},
         # Strategy Lab absorbs the old Knowledge Graph + Strategy Atlas: semantic + AI per-field
         # hypotheses/operators, composed straight into Alpha Lab.
         {"id": "strategies", "path": "/strategies", "label": "Strategy Lab", "icon": "share", "ready": True},
@@ -36,7 +36,7 @@ NAV = [
     ]},
     {"group": "Run", "items": [
         {"id": "simulate", "path": "/simulate", "label": "Simulation", "icon": "play", "ready": True},
-        {"id": "evolve", "path": "/evolve", "label": "Genetic Optimizer", "icon": "share", "ready": True},
+        {"id": "evolve", "path": "/evolve", "label": "Evolution Lab", "icon": "share", "ready": True},
         {"id": "super", "path": "/super", "label": "SuperAlpha", "icon": "star", "ready": True},
     ]},
     {"group": "Analyse", "items": [

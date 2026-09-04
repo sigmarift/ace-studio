@@ -278,3 +278,14 @@ class Prompt(Base):
     body: Mapped[str] = mapped_column(Text, default="")
     datasets_json: Mapped[str] = mapped_column(Text, default="[]")
     source_research_id: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class TemplateAsset(Base):
+    __tablename__ = "template_assets"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    created_at: Mapped[float] = mapped_column(Float, default=_now, index=True)
+    updated_at: Mapped[float] = mapped_column(Float, default=_now)
+    name: Mapped[str] = mapped_column(String, default="")
+    template_text: Mapped[str] = mapped_column(Text, default="")
+    nugget: Mapped[str] = mapped_column(Text, default="")
+    context_json: Mapped[str] = mapped_column(Text, default="{}")
