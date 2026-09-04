@@ -46,6 +46,30 @@ def test_preview_generates_full_review_population_without_simulation(monkeypatch
     assert all(x["status"] == "generated" for x in report["generated_candidates"])
 
 
+def test_atlas_variants_cover_families_lookbacks_and_keyword_parameters():
+    atlas = [
+        {"name": "ts_rank", "family": "time-series", "params": [
+            {"name": "x", "kind": "positional", "required": True},
+            {"name": "d", "kind": "positional", "required": True},
+            {"name": "constant", "kind": "keyword", "required": False}]},
+        {"name": "group_zscore", "family": "group", "params": [
+            {"name": "x", "kind": "positional", "required": True},
+            {"name": "group", "kind": "positional", "required": True}]},
+        {"name": "winsorize", "family": "cross-sectional", "params": [
+            {"name": "x", "kind": "positional", "required": True},
+            {"name": "std", "kind": "keyword", "required": False}]},
+        {"name": "regression_neut", "family": "regression", "params": [
+            {"name": "y", "kind": "positional", "required": True},
+            {"name": "x", "kind": "positional", "required": True}]},
+    ]
+    rows = service._atlas_variants(["rank(field_a)", "rank(field_b)"], atlas, [5, 20], 200)
+    expressions = {x["expression"] for x in rows}
+    assert "ts_rank(rank(field_a), 20, constant=1)" in expressions
+    assert "group_zscore(rank(field_a), industry)" in expressions
+    assert "winsorize(rank(field_a), std=4)" in expressions
+    assert "regression_neut(rank(field_a), rank(field_b))" in expressions
+
+
 def test_fixed_random_seed_reproduces_unique_population():
     args = (["rank(ts_delta(field_a, 20))"], FIELDS, 20, 0, set(), 6,
             {x["id"]: x["category"] for x in FIELDS},

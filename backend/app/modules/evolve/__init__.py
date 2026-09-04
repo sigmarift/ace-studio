@@ -2,13 +2,13 @@ from __future__ import annotations
 
 import secrets
 import hashlib
+import json
 import time
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 from app.core.jobs import jobs
 from app.evolution import service
 from app import __version__
-from app.generation import service as generation
 
 PREFIX = "/api/evolution"
 router = APIRouter()
@@ -19,6 +19,7 @@ class StudyReq(BaseModel):
     categories: dict[str, str] = Field(default_factory=dict)
     scope: str = "selected"
     mutation_methods: list[str] = Field(default_factory=lambda: list(service.MUTATION_METHODS))
+    lookbacks: list[int] = Field(default_factory=lambda: list(service.WINDOWS))
     preset: str = "balanced"
     candidate_count: int = Field(30, ge=4, le=400)
     hypothesis: str = ""
@@ -43,6 +44,9 @@ def _protocol(req: StudyReq) -> dict:
     unknown = set(req.mutation_methods) - set(service.MUTATION_METHODS)
     if unknown: raise HTTPException(400, f"Unknown mutation methods: {', '.join(sorted(unknown))}")
     if not req.mutation_methods: raise HTTPException(400, "Choose at least one evolution method.")
+    lookbacks = sorted({int(x) for x in req.lookbacks if 1 <= int(x) <= 1000})
+    if "horizon" in req.mutation_methods and not lookbacks:
+        raise HTTPException(400, "Choose at least one lookback for horizon evolution.")
     p = req.model_dump(); expanded = dict(service.PRESETS[req.preset])
     unis = req.universes or [req.universe]
     if req.preset == "quick": unis, neuts = unis[:1], req.neutralizations[:1]
@@ -75,15 +79,18 @@ def _protocol(req: StudyReq) -> dict:
     p["fields"] = resolved_fields
     p["categories"] = {**req.categories,
         **{f["id"]: f.get("category", "") for f in resolved_fields if f.get("id")}}
+    atlas = service.operator_atlas_catalog()
     p.update({"universes": unis, "neutralizations": neuts,
         "max_evaluations": max_evaluations,
         "catalog_policy": "selected",
         "max_catalog_fields": req.candidate_count, "economic_review": False,
-        "concurrency": 3, "baselines": [], "direction": {"allowed_mutations": mutations},
+        "concurrency": 3, "baselines": [], "direction": {"allowed_mutations": mutations,
+            "operator_atlas": atlas, "windows": lookbacks or service.WINDOWS},
         "random_seed": req.random_seed if req.random_seed is not None else secrets.randbelow(2**31),
         "specification": {"application_version": __version__, "created_at": time.time(),
             "mutation_grammar": service.MUTATION_GRAMMAR_VERSION,
-            "operator_reference_hash": hashlib.sha256(generation.operator_summary().encode("utf-8")).hexdigest()}})
+            "operator_reference_hash": hashlib.sha256(json.dumps(atlas, sort_keys=True).encode("utf-8")).hexdigest(),
+            "operator_count": len(atlas)}})
     return p
 
 @router.post("/preview")

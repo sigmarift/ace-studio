@@ -67,6 +67,8 @@ MUTATION_METHODS = {
     "horizon": "Change lookback windows while preserving the operator structure.",
     "field": "Replace a field inside the chosen dataset/category boundary.",
     "operator": "Swap an operator for a compatible operator from the same family.",
+    "atlas": "Introduce compatible operators from the user's complete Operator Atlas.",
+    "parameter": "Vary supported keyword parameters declared by Operator Atlas signatures.",
     "sign": "Test whether the economic direction is reversed.",
     "group": "Change the grouping level used by a group operation.",
     "normalize": "Add rank, z-score, or scale normalization.",
@@ -75,6 +77,118 @@ MUTATION_METHODS = {
     "simplify": "Remove a removable outer transform to test a simpler descendant.",
     "crossover": "Combine two validated parents and revalidate the resulting type flow.",
 }
+
+PARAMETER_VALUES = {
+    "constant": [0, 0.5, 1], "rate": [1, 2, 3], "std": [2, 3, 4, 6],
+    "tolerance": [0.001, 0.01, 0.05], "scale": [0.5, 1, 2], "hump": [0.001, 0.01, 0.05],
+    "maxpercent": [0.005, 0.01, 0.02, 0.05], "lag": [0, 1, 2], "rettype": [0, 1, 2],
+    "mode": [0, 1, 2], "dense": ["false", "true"], "driver": ['"gaussian"', '"uniform"', '"cauchy"'],
+    "factor": [0.25, 0.5, 0.75], "sensitivity": [0.25, 0.5, 0.75], "force": [0.05, 0.1, 0.2],
+    "k": [1, 2, 5], "period": [2, 5, 10, 20], "target_tvr": [0.05, 0.1, 0.2],
+    "lambda_min": [0, 0.01, 0.05], "lambda_max": [0.5, 0.75, 1],
+    "lower": [-1, 0, 0.01], "upper": [0, 0.01, 1], "minimum": [-1, 0, 0.01],
+    "maximum": [0, 0.01, 1], "newval": [-1, 0, 1], "value": [-1, 0, 1],
+}
+
+
+def _operator_family(name: str) -> str:
+    if name.startswith("vec_"): return "vector"
+    if name.startswith("group_"): return "group"
+    if "tvr" in name or name in {"hump", "keep", "jump_decay"}: return "turnover-control"
+    if name.startswith("ts_"): return "time-series"
+    if "regression" in name or name.endswith("_proj") or name.endswith("_neut"): return "regression"
+    if name in {"add", "subtract", "multiply", "divide", "power", "signed_power", "max", "min"}: return "arithmetic"
+    if name in {"and", "or", "not", "equal", "not_equal", "greater", "greater_equal", "less", "less_equal", "if_else", "trade_when"}: return "logical"
+    if name in {"rank", "zscore", "scale", "normalize", "quantile", "winsorize", "truncate", "clamp", "tail", "left_tail", "right_tail"}: return "cross-sectional"
+    return "transform"
+
+
+def operator_atlas_catalog() -> list[dict]:
+    """Freeze the user's REGULAR Operator Atlas into a compact, mutation-safe run snapshot."""
+    try:
+        from app.operators import service as operators
+        rows = operators.list_ops("REGULAR")
+    except Exception:
+        return []
+    out = []
+    for row in rows:
+        params = [{"name": str(p.get("name") or "").strip(), "kind": p.get("kind", "positional"),
+                   "required": bool(p.get("required", False)), "default": str(p.get("default") or "")}
+                  for p in row.get("params", []) if str(p.get("name") or "").strip()]
+        out.append({"name": row["name"], "family": _operator_family(row["name"]),
+                    "signature": row.get("signature", ""), "params": params,
+                    "user_edited": bool(row.get("user_edited"))})
+    return out
+
+
+def _atlas_variants(expressions: list[str], atlas: list[dict], windows: list[int], limit: int) -> list[dict]:
+    """Build broad Atlas-driven wrappers using signature shape; validation remains authoritative."""
+    out: list[dict] = []; seen: set[str] = set()
+    cap = max(1, int(limit * .65))  # reserve the remainder for valid multi-input operators
+    def add(expr, parent, mutation):
+        if expr not in seen and len(out) < cap:
+            seen.add(expr); out.append({"expression": expr, "parent": parent, "mutation": mutation})
+    unsafe = {"bucket", "densify", "ts_step", "group_cartesian_product", "group_multi_regression", "multi_regression"}
+    def add_parameterized(name, args, params, base, mutation):
+        add(f"{name}({', '.join(args)})", base, mutation)
+        for param in [p for p in params if p["kind"] == "keyword"]:
+            for value in PARAMETER_VALUES.get(param["name"].lower(), [])[:3]:
+                add(f"{name}({', '.join(args)}, {param['name']}={value})", base,
+                    mutation + f" · {param['name']}={value}")
+    family_order = ["time-series", "cross-sectional", "group", "regression", "arithmetic",
+                    "logical", "turnover-control", "transform", "vector"]
+    family_buckets = {family: [op for op in atlas if op["family"] == family] for family in family_order}
+    ordered_atlas = []
+    while any(family_buckets.values()):
+        for family in family_order:
+            if family_buckets[family]: ordered_atlas.append(family_buckets[family].pop(0))
+    for base in expressions:
+        for op in ordered_atlas:
+            name, family, params = op["name"], op["family"], op["params"]
+            if name in unsafe or name in gen._operators_in(base): continue
+            positional = [p for p in params if p["kind"] == "positional"]
+            required = [p for p in positional if p.get("required", True)]
+            if family == "vector": continue  # introduced only when scalarizing a VECTOR field
+            if family == "time-series" and len(required) == 2 and required[1]["name"].lower() in {"d", "days", "window", "lookback", "period", "periods", "l", "length", "lag"}:
+                for window in windows: add_parameterized(name, [base, str(window)], params, base, f"atlas {family}: {name} · d={window}")
+            elif family == "group" and len(required) == 2 and required[1]["name"].lower() in {"group", "g", "by"}:
+                for group in GROUPS: add_parameterized(name, [base, group], params, base, f"atlas {family}: {name} · group={group}")
+            elif len(required) == 1 and required[0]["name"].lower() not in {"group", "g"}:
+                add_parameterized(name, [base], params, base, f"atlas {family}: {name}")
+    cap = limit
+    pairs = [(left, right) for i, left in enumerate(expressions[:20]) for right in expressions[i + 1:20]]
+    for op in ordered_atlas:
+        name, family = op["name"], op["family"]
+        required = [p for p in op["params"] if p["kind"] == "positional" and p.get("required", True)]
+        for left, right in pairs:
+            if family in {"arithmetic", "logical", "regression"} and len(required) == 2:
+                add_parameterized(name, [left, right], op["params"], left, f"atlas {family}: {name} · paired input")
+            elif family == "time-series" and len(required) == 3 and required[-1]["name"].lower() in {"d", "days", "window", "lookback", "period", "periods", "l", "length"}:
+                for window in windows: add_parameterized(name, [left, right, str(window)], op["params"], left, f"atlas {family}: {name} · paired · d={window}")
+            elif family == "group" and len(required) == 3 and required[-1]["name"].lower() in {"group", "g", "by"}:
+                for group in GROUPS: add_parameterized(name, [left, right, group], op["params"], left, f"atlas {family}: {name} · paired · group={group}")
+            if len(out) >= limit: return out
+    return out
+
+
+def _parameter_variants(expressions: list[str], atlas: list[dict], limit: int) -> list[dict]:
+    out: list[dict] = []; seen: set[str] = set()
+    declared = {o["name"]: {p["name"].lower() for p in o["params"]} for o in atlas}
+    for base in expressions:
+        for op in gen._operators_in(base):
+            for param in declared.get(op, set()):
+                values = PARAMETER_VALUES.get(param)
+                if not values: continue
+                pattern = re.compile(r"(?i)(?<![\w])" + re.escape(param) + r"\s*=\s*([^,\)]+)")
+                match = pattern.search(base)
+                if not match: continue
+                for value in values:
+                    child = base[:match.start(1)] + str(value) + base[match.end(1):]
+                    if child != base and child not in seen:
+                        seen.add(child); out.append({"expression": child, "parent": base,
+                            "mutation": f"parameter {op}.{param}→{value}"})
+                    if len(out) >= limit: return out
+    return out
 
 
 def preview(protocol: dict) -> dict:
@@ -129,9 +243,15 @@ def preview(protocol: dict) -> dict:
                 generated.append(row); generated_ids.add(row["expression"])
             if not batch: break
             parents = [x["expression"] for x in batch]
+    atlas = protocol.get("direction", {}).get("operator_atlas") or []
+    family_by_name = {x["name"]: x["family"] for x in atlas}
+    operators_used = sorted({op for row in generated for op in gen._operators_in(row["expression"])})
+    families_used = sorted({family_by_name[op] for op in operators_used if op in family_by_name})
     return {"preset": preset_name, "expanded": preset, "valid_seeds": valid, "invalid_seeds": invalid,
             "seed_profiles": seed_profiles[:8], "relationship_counts": relationship_counts,
             "generated_candidates": generated, "generated_count": len(generated),
+            "operator_atlas_count": len(atlas), "operators_used": operators_used,
+            "operator_families_used": families_used,
             "field_count": len(fields), "candidate_count": candidate_count,
             "pilot_configurations": candidate_count, "promoted_candidates": promoted,
             "max_configurations": max_configurations,
@@ -175,7 +295,7 @@ def _mutate(expr: str, fields: list, rng: random.Random, mate: str = "", directi
         nums = list(re.finditer(r"(?<![\w.])(?:2|3|4|5|10|20|40|60|90|120|180|252)(?![\w.])", expr))
         if nums:
             m = rng.choice(nums)
-            allowed_windows = [int(x) for x in direction.get("windows", WINDOWS) if int(x) in WINDOWS]
+            allowed_windows = [int(x) for x in direction.get("windows", WINDOWS) if 1 <= int(x) <= 1000]
             pool = [x for x in (allowed_windows or WINDOWS) if str(x) != m.group()]
             if not pool: return expr, "window unchanged"
             new = str(rng.choice(pool))
@@ -190,11 +310,16 @@ def _mutate(expr: str, fields: list, rng: random.Random, mate: str = "", directi
             if pool:
                 new = rng.choice(pool); return _replace_word(expr, old, new), f"field {old}→{new}"
     elif kind == "operator":
-        used = [o for o in gen._operators_in(expr) if o in OP_ALTERNATIVES]
+        atlas = direction.get("operator_atlas") or []
+        family_by_name = {x["name"]: x["family"] for x in atlas}
+        used = [o for o in gen._operators_in(expr) if o in OP_ALTERNATIVES or o in family_by_name]
         if used:
             old = rng.choice(used)
             allowed_ops = set(direction.get("operators", []))
-            pool = [x for x in OP_ALTERNATIVES[old] if not allowed_ops or x in allowed_ops]
+            pool = list(OP_ALTERNATIVES.get(old, []))
+            if old in family_by_name:
+                pool += [x["name"] for x in atlas if x["family"] == family_by_name[old] and x["name"] != old]
+            pool = list(dict.fromkeys(x for x in pool if not allowed_ops or x in allowed_ops))
             if not pool: return expr, "operator unchanged"
             new = rng.choice(pool)
             return re.sub(r"(?<![\w.])" + re.escape(old) + r"(?=\s*\()", new, expr, count=1), f"operator {old}→{new}"
@@ -214,6 +339,15 @@ def _mutate(expr: str, fields: list, rng: random.Random, mate: str = "", directi
     elif kind == "difference":
         op = rng.choice(["ts_delta", "ts_av_diff"]); window = rng.choice(WINDOWS)
         return f"{op}({expr}, {window})", f"difference with {op} over {window}"
+    elif kind == "atlas":
+        variants = _atlas_variants([expr], direction.get("operator_atlas") or [],
+            direction.get("windows") or WINDOWS, 200)
+        if variants:
+            row = rng.choice(variants); return row["expression"], row["mutation"]
+    elif kind == "parameter":
+        variants = _parameter_variants([expr], direction.get("operator_atlas") or [], 100)
+        if variants:
+            row = rng.choice(variants); return row["expression"], row["mutation"]
     elif kind == "simplify":
         try:
             root = V.parse(expr)
@@ -229,7 +363,8 @@ def _mutate(expr: str, fields: list, rng: random.Random, mate: str = "", directi
     return f"rank({expr})", "cross-sectional normalization"
 
 
-def _field_variants(expressions: list[str], fields: list[dict], offset: int = 0) -> list[dict]:
+def _field_variants(expressions: list[str], fields: list[dict], offset: int = 0,
+                    vector_ops: list[str] | None = None) -> list[dict]:
     """Create deterministic field substitutions before random mutations.
 
     A single-field seed otherwise leaves field exploration to chance. Matrix inputs may be
@@ -240,6 +375,7 @@ def _field_variants(expressions: list[str], fields: list[dict], offset: int = 0)
     targets = list(ids)
     if targets: targets = targets[offset % len(targets):] + targets[:offset % len(targets)]
     out: list[dict] = []
+    reducers = vector_ops or ["vec_avg"]
     for expr in expressions:
         used = gen._fields_in(expr, set(ids))
         for old in used:
@@ -247,14 +383,16 @@ def _field_variants(expressions: list[str], fields: list[dict], offset: int = 0)
                 if new == old: continue
                 old_type, new_type = ids.get(old, "MATRIX"), ids.get(new, "MATRIX")
                 if old_type == "VECTOR" and new_type != "VECTOR": continue
-                replacement = new if old_type == new_type else f"vec_avg({new})"
-                child = _replace_word(expr, old, replacement)
-                out.append({"expression": child, "parent": expr,
-                            "mutation": f"field {old}→{replacement} (selected pool)"})
+                replacements = [new] if old_type == new_type else [f"{op}({new})" for op in reducers]
+                for replacement in replacements:
+                    child = _replace_word(expr, old, replacement)
+                    out.append({"expression": child, "parent": expr,
+                                "mutation": f"field {old}→{replacement} (selected pool)"})
     return out
 
 
-def _coverage_population(expressions: list[str], fields: list[dict], size: int, offset: int = 0) -> list[dict]:
+def _coverage_population(expressions: list[str], fields: list[dict], size: int, offset: int = 0,
+                         vector_ops: list[str] | None = None) -> list[dict]:
     """Build a population that covers selected fields before adding redundant seed shapes."""
     ids = {str(f.get("id")): str(f.get("type") or "MATRIX").upper() for f in fields if f.get("id")}
     targets = list(ids)
@@ -270,7 +408,8 @@ def _coverage_population(expressions: list[str], fields: list[dict], size: int, 
             else:
                 old = next((x for x in used if ids.get(x) != "VECTOR" or ids[target] == "VECTOR"), None)
                 if not old: continue
-                replacement = target if ids.get(old) == ids[target] else f"vec_avg({target})"
+                reducers = vector_ops or ["vec_avg"]
+                replacement = target if ids.get(old) == ids[target] else f"{reducers[index % len(reducers)]}({target})"
                 child, mutation = _replace_word(seed, old, replacement), f"field {old}→{replacement} (selected pool)"
             if child not in seen:
                 population.append({"expression": child, "parent": "" if child == seed else seed, "mutation": mutation})
@@ -282,14 +421,15 @@ def _coverage_population(expressions: list[str], fields: list[dict], size: int, 
             population.append({"expression": seed, "parent": "", "mutation": "seed"})
             seen.add(seed)
         if len(population) >= size: return population
-    for variant in _field_variants(expressions, fields, offset):
+    for variant in _field_variants(expressions, fields, offset, vector_ops):
         if variant["expression"] not in seen:
             population.append(variant); seen.add(variant["expression"])
         if len(population) >= size: break
     return population
 
 
-def _systematic_variants(expressions: list[str], fields: list[dict], limit: int = 1000) -> list[dict]:
+def _systematic_variants(expressions: list[str], fields: list[dict], limit: int = 1000,
+                         vector_ops: list[str] | None = None, windows: list[int] | None = None) -> list[dict]:
     """Enumerate useful one-step mutations before relying on random sampling.
 
     This keeps a one-seed study from collapsing when random mutation repeatedly selects an
@@ -301,13 +441,14 @@ def _systematic_variants(expressions: list[str], fields: list[dict], limit: int 
         if expr and expr not in seen and len(out) < limit:
             seen.add(expr); out.append({"expression": expr, "parent": parent, "mutation": mutation})
     bases = list(expressions)
-    field_rows = _field_variants(expressions, fields)
+    horizon_values = windows or WINDOWS
+    field_rows = _field_variants(expressions, fields, vector_ops=vector_ops)
     for row in field_rows:
         add(row["expression"], row["parent"], row["mutation"])
     bases += [x["expression"] for x in field_rows]
     for base in bases:
         for match in list(re.finditer(r"(?<![\w.])(?:2|3|4|5|10|20|40|60|90|120|180|252)(?![\w.])", base)):
-            for window in WINDOWS:
+            for window in horizon_values:
                 if str(window) != match.group():
                     add(base[:match.start()] + str(window) + base[match.end():], base,
                         f"horizon {match.group()}→{window}")
@@ -343,21 +484,43 @@ def _build_unique_population(parents: list[str], fields: list[dict], size: int, 
                              direction: dict, rng: random.Random) -> list[dict]:
     """Fill a generation with validated, unseen and structurally distinct expressions."""
     allowed = set(direction.get("allowed_mutations", MUTATION_METHODS))
+    vector_ops = [x["name"] for x in direction.get("operator_atlas", []) if x.get("family") == "vector"]
     if "field" in allowed:
         coverage_size = min(size, max(len(parents), min(len(fields), max(2, math.ceil(size / 3)))))
-        raw = _coverage_population(parents, fields, coverage_size, offset)
+        raw = _coverage_population(parents, fields, coverage_size, offset, vector_ops)
     else:
         raw = [{"expression": x, "parent": "", "mutation": "seed"} for x in parents]
     systematic_fields = fields
     if "field" not in allowed:
         used_ids = {fid for expr in parents for fid in gen._fields_in(expr, {f.get("id") for f in fields})}
         systematic_fields = [f for f in fields if f.get("id") in used_ids]
-    systematic = _systematic_variants(parents, systematic_fields, max(size * 30, 300))
+    systematic = _systematic_variants(parents, systematic_fields, max(size * 30, 300), vector_ops,
+        direction.get("windows") or WINDOWS)
+    atlas = direction.get("operator_atlas") or []
+    if "atlas" in allowed and atlas:
+        atlas_rows = _atlas_variants(parents, atlas, direction.get("windows") or WINDOWS,
+            max(size * 30, 900))
+        atlas_buckets: dict[str, list[dict]] = {}
+        for row in atlas_rows:
+            family = row["mutation"].split(":", 1)[0]
+            atlas_buckets.setdefault(family, []).append(row)
+        diverse_atlas: list[dict] = []
+        while any(atlas_buckets.values()):
+            for family in sorted(atlas_buckets):
+                if atlas_buckets[family]: diverse_atlas.append(atlas_buckets[family].pop(0))
+        atlas_rows = diverse_atlas
+        if atlas_rows:
+            pivot = offset % len(atlas_rows); atlas_rows = atlas_rows[pivot:] + atlas_rows[:pivot]
+        systematic.extend(atlas_rows)
+    if "parameter" in allowed and atlas:
+        systematic.extend(_parameter_variants(parents, atlas, max(size * 20, 200)))
     def method(row):
         text = row["mutation"]
         if text.startswith("field "): return "field"
         if text.startswith("horizon "): return "horizon"
         if text.startswith("operator "): return "operator"
+        if text.startswith("atlas "): return "atlas"
+        if text.startswith("parameter "): return "parameter"
         if text.startswith("group "): return "group"
         if text.startswith("sign "): return "sign"
         if text.startswith("normalize "): return "normalize"
@@ -379,7 +542,9 @@ def _build_unique_population(parents: list[str], fields: list[dict], size: int, 
     ordered: list[dict] = []
     while any(buckets.values()):
         for name in direction.get("allowed_mutations", list(MUTATION_METHODS)):
-            if buckets.get(name): ordered.append(buckets[name].pop(0))
+            quota = 4 if name == "atlas" else 2 if name in {"operator", "parameter"} else 1
+            for _ in range(quota):
+                if buckets.get(name): ordered.append(buckets[name].pop(0))
         if buckets.get("seed"): ordered.append(buckets["seed"].pop(0))
     raw.extend(ordered)
     valid = _valid_candidates(raw, fields, max_ops, categories)
