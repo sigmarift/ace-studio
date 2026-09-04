@@ -36,7 +36,6 @@ NAV = [
     ]},
     {"group": "Run", "items": [
         {"id": "simulate", "path": "/simulate", "label": "Simulation", "icon": "play", "ready": True},
-        {"id": "evolve", "path": "/evolve", "label": "Evolution Lab", "icon": "share", "ready": True},
         {"id": "super", "path": "/super", "label": "SuperAlpha", "icon": "star", "ready": True},
     ]},
     {"group": "Analyse", "items": [

@@ -1,6 +1,6 @@
 # ACE Studio
 
-ACE Studio is a local-first research workspace for WorldQuant BRAIN consultants. It connects data discovery, hypothesis formation, FastExpr generation, template reuse, evolutionary search, BRAIN simulation, result review, and portfolio correlation around the user's own BRAIN account.
+ACE Studio is a local-first research workspace for WorldQuant BRAIN consultants. It connects data discovery, hypothesis formation, FastExpr generation, template reuse, BRAIN simulation, result review, and portfolio correlation around the user's own BRAIN account.
 
 This README is the developer handoff. Start here if you have never run or modified the project. For the product rationale, read [`docs/HOW_I_THINK_ABOUT_ACE_STUDIO.md`](docs/HOW_I_THINK_ABOUT_ACE_STUDIO.md). [`docs/ACE_STUDIO_V2_PLAN.md`](docs/ACE_STUDIO_V2_PLAN.md) is an older design plan; some names and ambitions there are historical. Running code and this README describe current behavior.
 
@@ -46,7 +46,6 @@ backend/
     knowledge/                 Dataset/field relationships and matching
     research/                  Hypotheses, papers, saved research, alpha replication
     generation/                Prompts, templates, validation, repair, data nuggets
-    evolution/                 Evolutionary expression search and genealogy
     simulation/                Simulation, sweeps, walk-forward and result gate
     strategy/                  Category and field research guidance
     operators/                 Operator reference and user annotations
@@ -143,13 +142,12 @@ Navigation comes from `backend/app/modules/meta/__init__.py`; React routes are d
 
 | Route | Screen | Responsibility |
 |---|---|---|
-| `/` | System Overview | Research results, catalog coverage, Evolution Lab runs, active jobs, and next actions. The component retains the historical name `CommandCenter.tsx`. |
+| `/` | System Overview | Research results, catalog coverage, active jobs, and next actions. The component retains the historical name `CommandCenter.tsx`. |
 | `/catalog` | Data Catalog Sync | Bounded sync plans across instruments, regions, delays, universes and categories; missing/stale modes, resume, backup and reset. |
 | `/data` | Data Explorer | Local, hybrid or live datasets/fields; persistent filters and selections; MATRIX, VECTOR and GROUP awareness. |
 | `/strategies` | Strategy Lab | Economic uses for categories/fields and reusable research directions. |
 | `/generate` | Alpha Lab | Data-grounded/general hypotheses, candidate generation, papers, saved hypotheses and alpha-by-ID replication. |
 | `/templates` | Template Studio | `{field}`/`{field2}` templates, transformation variants, validation, saved templates and data nuggets. |
-| `/evolve` | Evolution Lab | Bounded expression evolution, selected-field coverage, optional LLM direction, Pareto ranking and genealogy. The component filename remains `GeneticOptimizer.tsx`. |
 | `/simulate` | Simulation | Regular runs, batch queues, cross-region sweeps and eligible D0/D1 checks. |
 | `/results` | Results & Analytics | Stored results, gate verdicts, comparisons and exports. |
 | `/portfolio` | Correlation & Portfolio | PnL correlation, compatible groups and production-correlation checks. |
@@ -172,7 +170,7 @@ A sync is a persisted plan with tasks and a request ceiling:
 - **Stale** refreshes records older than the configured age.
 - **All** intentionally refetches matching contexts.
 
-Catalog tasks left running during shutdown become resumable at startup. Catalog reset deletes only catalog concepts, availability, tasks and sync history; it must preserve prompts, hypotheses, templates, evolution studies and simulation results.
+Catalog tasks left running during shutdown become resumable at startup. Catalog reset deletes only catalog concepts, availability, tasks and sync history; it must preserve prompts, hypotheses, templates and simulation results.
 
 Data Explorer's local and hybrid modes use the catalog for fast retrieval. BRAIN remains authoritative for current availability and final simulation validity.
 
@@ -198,26 +196,6 @@ Alpha replication fetches an accessible BRAIN alpha by ID, extracts its durable 
 Templates contain `{field}` and optionally `{field2}`. Template Studio applies structural transformations, expands compatible fields, validates every expression and hands valid output to Simulation. A saved asset includes its name, template, data nugget, context, datasets, fields, vector operators, variants and multi-field settings.
 
 `Let the LLM pick fields` was deliberately removed. Field selection remains explicit and catalog-grounded.
-
-### Evolution Lab
-
-Evolution can start from Alpha Lab/Template Studio expressions or an accessible simulated/submitted BRAIN alpha ID. Imported alphas remain immutable baselines with code, settings and metrics.
-
-The field pool is hydrated from Data Explorer and the local catalog. Population construction covers selected fields before adding extra seed shapes. A long seed list cannot fill the population with one seed field. MATRIX replacements preserve scalar structure; VECTOR substitutions into scalar positions receive a valid scalarizer. Pools larger than a population rotate across generations.
-
-The hard budget counts simulation configurations:
-
-```text
-configurations per expression = universes × neutralizations
-expression capacity = floor(configuration budget / configurations per expression)
-minimum full population = population × universes × neutralizations
-```
-
-Example: 240 configurations with two universes and four neutralizations support 30 expressions, exactly one generation when population is 30.
-
-The optional LLM call suggests a bounded thesis and mutation protocol; deterministic code runs the search. The optional economic review flags and orders candidates without collapsing the population. Pareto ranking considers performance, turnover/risk, stability, novelty and complexity. Stored individuals retain their parent, mutation, generation, metrics, rank and survival state.
-
-A final D0/D1 check runs only where both delays exist and all used fields exist at both delays.
 
 ### Simulation and evidence
 
@@ -258,7 +236,6 @@ Router files and `/docs` are authoritative:
 /api/knowledge    relationships, equivalents and judgments
 /api/research     goals, papers, hypotheses and alpha replication
 /api/generate     generation, validation, templates and prompts
-/api/evolve       alpha seeds, direction, runs and genealogy
 /api/simulate     runs, batches, sweeps, walk-forward and jobs
 /api/analytics    summaries, results, PnL and correlations
 /api/operators    operator references
@@ -271,7 +248,7 @@ Router files and `/docs` are authoritative:
 
 ### Persistence and schema changes
 
-Source runs use `data/`; frozen builds use a `data/` folder next to the executable. The main database is `data/ace_studio_v2.db`. Models cover catalog concepts/availability/tasks, usage counters, research sessions, unique hypotheses, prompts, template assets, evolution runs/individuals, simulation results and operator references.
+Source runs use `data/`; frozen builds use a `data/` folder next to the executable. The main database is `data/ace_studio_v2.db`. Models cover catalog concepts/availability/tasks, usage counters, research sessions, unique hypotheses, prompts, template assets, retired evolution run history, simulation results and operator references.
 
 `init_db()` calls `Base.metadata.create_all()` and `_ensure_columns()`. There is no active Alembic workflow despite the dependency. `create_all()` does not add columns to an existing table, so add safe upgrades to `_ensure_columns()` or introduce migrations. Never solve an upgrade by deleting a user's only research database.
 
@@ -316,9 +293,9 @@ git diff --check
 git status --short
 ```
 
-Tests must not contact real BRAIN or LLM services; monkeypatch those boundaries. Current tests cover catalog behavior, template assets, vector expansion, Pareto/evolution rules, alpha imports, LLM protocol parsing and protection against long seed lists displacing field coverage.
+Tests must not contact real BRAIN or LLM services; monkeypatch those boundaries. Current tests cover catalog behavior, template assets, vector expansion, saved research and alpha replication.
 
-Add a regression test when changing expression validation, VECTOR handling, catalog uniqueness, budget accounting, saved assets, or population construction. Run the UI at representative viewport sizes for visual changes.
+Add a regression test when changing expression validation, VECTOR handling, catalog uniqueness, budget accounting, or saved assets. Run the UI at representative viewport sizes for visual changes.
 
 ## Configuration
 
@@ -537,7 +514,6 @@ Confirm the established signing seed was used, the hardcoded public key matches,
 - Private distribution tokens are readable by recipients.
 - PyInstaller/bytecode packaging does not make local code secret.
 - Internal gate success does not guarantee BRAIN submission.
-- Evolution can overfit repeated in-sample feedback; use robustness, correlation and untouched evidence.
 
 ## Product intent
 
@@ -546,7 +522,6 @@ data availability
 → economic hypothesis and falsification
 → field binding
 → controlled generation or templates
-→ bounded evolution where useful
 → BRAIN simulation
 → gate, robustness and correlation evidence
 → saved research memory

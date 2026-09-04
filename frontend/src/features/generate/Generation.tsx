@@ -474,7 +474,6 @@ export function Generation() {
           {otab === "expr" && valid.length ? <>
             <span className="mut" style={{ marginLeft: "auto" }}>{valid.length} valid · {rejected.length} rejected</span>
             <button className="btn ghost sm" onClick={() => { navigator.clipboard?.writeText(valid.join("\n")); toast("Copied."); }}>Copy</button>
-            <button className="btn ghost sm" onClick={() => { R.setEvolvePending(valid); R.setEvolveHypothesis(goal || prompt); nav("/evolve"); }}>Evolve</button>
             <button className="btn sm" onClick={() => { R.setPending(valid); nav("/simulate"); }}>Send {valid.length} →</button>
           </> : null}
         </div>
