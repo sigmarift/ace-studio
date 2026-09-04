@@ -83,8 +83,9 @@ def datasets(instrument: str="EQUITY", region: str="USA", delay: int=1, universe
 
 @router.get("/fields")
 def fields(dataset_ids: str="", instrument: str="EQUITY", region: str="USA", delay: int=1,
-           universe: str="TOP3000", search: str="", data_type: str="ALL"):
-    rows = service.local_fields([x for x in dataset_ids.split(",") if x], instrument, region, delay, universe, search, data_type)
+           universe: str="TOP3000", search: str="", data_type: str="ALL", field_ids: str=""):
+    rows = service.local_fields([x for x in dataset_ids.split(",") if x], instrument, region, delay, universe,
+                                search, data_type, [x for x in field_ids.split(",") if x])
     return {"count": len(rows), "fields": rows, "source": "local"}
 
 

@@ -91,6 +91,31 @@ def _mutate(expr: str, fields: list, rng: random.Random, mate: str = "", directi
     return f"rank({expr})", "cross-sectional normalization"
 
 
+def _field_variants(expressions: list[str], fields: list[dict], offset: int = 0) -> list[dict]:
+    """Create deterministic field substitutions before random mutations.
+
+    A single-field seed otherwise leaves field exploration to chance. Matrix inputs may be
+    replaced by a VECTOR after scalarizing it; VECTOR-to-MATRIX substitution is avoided because
+    the surrounding vec_* operator would no longer type-check.
+    """
+    ids = {str(f.get("id")): str(f.get("type") or "MATRIX").upper() for f in fields if f.get("id")}
+    targets = list(ids)
+    if targets: targets = targets[offset % len(targets):] + targets[:offset % len(targets)]
+    out: list[dict] = []
+    for expr in expressions:
+        used = gen._fields_in(expr, set(ids))
+        for old in used:
+            for new in targets:
+                if new == old: continue
+                old_type, new_type = ids.get(old, "MATRIX"), ids.get(new, "MATRIX")
+                if old_type == "VECTOR" and new_type != "VECTOR": continue
+                replacement = new if old_type == new_type else f"vec_avg({new})"
+                child = _replace_word(expr, old, replacement)
+                out.append({"expression": child, "parent": expr,
+                            "mutation": f"field {old}→{replacement} (selected pool)"})
+    return out
+
+
 def _valid_candidates(candidates: list[dict], fields: list, max_ops: int, categories: dict | None = None) -> list[dict]:
     multi = any(len(set(gen._fields_in(c["expression"], {f.get("id") for f in fields}))) > 1 for c in candidates)
     checked = gen.validate_expressions([c["expression"] for c in candidates], fields, max_ops, multi)
@@ -328,6 +353,12 @@ def run_evolution(*, run_id: int, protocol: dict, progress, should_cancel) -> di
         for generation in range(protocol["generations"]):
             if should_cancel() or used_budget >= budget: break
             candidates = [{"expression": e, "parent": "", "mutation": "seed" if generation == 0 else "elite"} for e in parents]
+            # Cover the user-selected field pool deliberately. The generation offset rotates a
+            # large pool across generations when it cannot fit into one population.
+            for variant in _field_variants(parents, fields, generation * max(1, pop_size - len(candidates))):
+                if len(candidates) >= pop_size: break
+                if variant["expression"] not in evaluated and all(c["expression"] != variant["expression"] for c in candidates):
+                    candidates.append(variant)
             attempts = 0
             while len(candidates) < pop_size and attempts < pop_size * 15:
                 attempts += 1; parent = rng.choice(parents); mate = rng.choice(parents)

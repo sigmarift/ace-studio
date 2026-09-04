@@ -48,3 +48,38 @@
 .dx-next-lead b { font-size: 13px; color: var(--acc); }
 .dx-next-lead .mut { font-size: 11.5px; }
 .dx-next-actions { display: flex; gap: 8px; margin-left: auto; flex-wrap: wrap; }
+
+/* Evolution Lab keeps the complete setup visible by switching compact stages instead of
+   placing a long form in a scrolling left panel. */
+.evolve-split { grid-template-columns: minmax(520px, 1.05fr) minmax(420px, .95fr); }
+.evolve-setup { padding: 12px; display: grid; grid-template-rows: auto auto minmax(0,1fr) auto; overflow: hidden; }
+.evolve-title { margin-bottom: 7px; }
+.evolve-title .badge { margin-left: auto; }
+.evolve-tabs { display: grid; grid-template-columns: repeat(4,1fr); gap: 5px; padding-bottom: 8px; border-bottom: 1px solid var(--line); }
+.evolve-tab { padding: 7px 4px; border: 1px solid var(--line); border-radius: 7px; background: var(--surface-2); color: var(--mut); cursor: pointer; font-size: 11px; }
+.evolve-tab.on { color: var(--acc); border-color: var(--acc-line); background: var(--acc-weak); font-weight: 700; }
+.evolve-stage { min-height: 0; padding: 10px 1px 7px; overflow: hidden; }
+.evolve-stage-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 9px; }
+.evolve-stat-row,.evolve-baselines { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 8px; }
+.evolve-field-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 5px; max-height: calc(100% - 105px); overflow: hidden; }
+.evolve-field { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 2px 6px; align-items: center; padding: 6px 8px; border: 1px solid var(--line); border-radius: 7px; background: var(--surface-2); }
+.evolve-field code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.evolve-field small { grid-column: 1 / -1; color: var(--mut); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.evolve-note,.evolve-budget { margin-top: 8px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 7px; background: var(--surface-2); color: var(--mut); font-size: 11px; }
+.evolve-budget.ok { border-color: var(--ok); color: var(--ok); }
+.evolve-budget.bad { border-color: var(--bad); color: var(--bad); }
+.evolve-seed-grid textarea { min-height: 115px; max-height: 170px; resize: none; }
+.compact-block { margin-top: 7px; }
+.compact-block textarea { min-height: 66px; max-height: 80px; resize: none; }
+.compact-block .btn + .btn { margin-left: 6px; }
+.compact-controls { gap: 7px; }
+.inline-number { margin-top: 8px; max-width: 220px; }
+.evolve-direction { padding: 9px; border: 1px solid var(--acc-line); border-radius: 8px; background: var(--acc-weak); margin-bottom: 8px; }
+.evolve-direction .badge { margin: 5px 5px 0 0; }
+.evolve-direction p { margin: 5px 0; }
+.evolve-pick { margin-bottom: 7px; }
+.evolve-pick > b { display: block; font-size: 11px; margin-bottom: 5px; }
+.evolve-runbar { display: flex; align-items: center; gap: 7px; border-top: 1px solid var(--line); padding-top: 9px; }
+.evolve-runbar > div { min-width: 0; margin-right: auto; font-size: 11px; }
+.evolve-gene { border-bottom: 1px solid var(--line); padding: 6px; font-size: 11px; }
+@media (max-width: 1080px) { .evolve-split { grid-template-columns: 1fr; } }

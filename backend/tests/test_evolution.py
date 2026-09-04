@@ -1,7 +1,8 @@
 import random
 
 from app.evolution.service import (_complexity, _deep_values, _dominates, _mutate, _pareto,
-                                   _structurally_redundant, import_alpha_seeds, suggest_direction)
+                                   _field_variants, _structurally_redundant, import_alpha_seeds,
+                                   suggest_direction)
 
 
 def individual(**overrides):
@@ -37,6 +38,24 @@ def test_mutation_never_crosses_a_parent_with_itself():
         child, mutation = _mutate(parent, fields, random.Random(seed), parent)
         assert child != f"add({parent}, {parent})"
         assert not mutation.startswith("crossover")
+
+
+def test_selected_fields_seed_deterministic_variants():
+    fields = [{"id": "field_a", "type": "MATRIX"}, {"id": "field_b", "type": "MATRIX"},
+              {"id": "news_vector", "type": "VECTOR"}]
+    variants = _field_variants(["rank(field_a)"], fields)
+    expressions = {x["expression"] for x in variants}
+    assert "rank(field_b)" in expressions
+    assert "rank(vec_avg(news_vector))" in expressions
+
+
+def test_vector_seed_only_substitutes_vector_fields():
+    fields = [{"id": "vec_a", "type": "VECTOR"}, {"id": "vec_b", "type": "VECTOR"},
+              {"id": "matrix_a", "type": "MATRIX"}]
+    variants = _field_variants(["rank(vec_avg(vec_a))"], fields)
+    expressions = {x["expression"] for x in variants}
+    assert "rank(vec_avg(vec_b))" in expressions
+    assert all("matrix_a" not in x for x in expressions)
 
 
 def test_redundant_shapes_are_rejected_and_calls_are_counted():

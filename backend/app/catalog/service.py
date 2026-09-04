@@ -251,7 +251,7 @@ def local_datasets(instrument, region, delay, universe, category="", search=""):
         "last_verified": a.last_verified} for c, a in rows]
 
 
-def local_fields(dataset_ids, instrument, region, delay, universe, search="", data_type="ALL"):
+def local_fields(dataset_ids, instrument, region, delay, universe, search="", data_type="ALL", field_ids=None):
     with SessionLocal() as db:
         q = select(M.FieldConcept, M.FieldAvailability, M.DatasetConcept).join(M.FieldAvailability,
             M.FieldAvailability.field_id == M.FieldConcept.field_id).where(
@@ -259,6 +259,7 @@ def local_fields(dataset_ids, instrument, region, delay, universe, search="", da
             M.FieldAvailability.delay == int(delay), M.FieldAvailability.universe == universe).outerjoin(
             M.DatasetConcept, M.DatasetConcept.dataset_id == M.FieldConcept.dataset_id)
         if dataset_ids: q = q.where(M.FieldConcept.dataset_id.in_(dataset_ids))
+        if field_ids: q = q.where(M.FieldConcept.field_id.in_(field_ids))
         if data_type != "ALL": q = q.where(M.FieldConcept.type == data_type.upper())
         if search:
             like = f"%{search}%"; q = q.where(or_(M.FieldConcept.field_id.ilike(like), M.FieldConcept.description.ilike(like)))
