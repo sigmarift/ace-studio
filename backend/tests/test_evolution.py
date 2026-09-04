@@ -2,9 +2,9 @@ from app.evolution import service
 
 
 FIELDS = [
-    {"id": "field_a", "type": "MATRIX", "category": "fundamental"},
-    {"id": "field_b", "type": "MATRIX", "category": "fundamental"},
-    {"id": "field_c", "type": "VECTOR", "category": "analyst"},
+    {"id": "field_a", "type": "MATRIX", "category": "fundamental", "dataset_id": "ds1"},
+    {"id": "field_b", "type": "MATRIX", "category": "fundamental", "dataset_id": "ds2"},
+    {"id": "field_c", "type": "VECTOR", "category": "analyst", "dataset_id": "ds3"},
 ]
 
 
@@ -24,10 +24,18 @@ def test_preview_reports_staged_cost_exactly():
     assert report["max_configurations"] == 60  # 30 pilot + 10 across three remaining configs
 
 
+def test_preview_explains_two_field_dataset_and_category_relationship():
+    protocol = {"preset": "balanced", "candidate_count": 10,
+        "expressions": ["add(rank(field_a), rank(field_b))"], "fields": FIELDS,
+        "universes": ["TOP3000"], "neutralizations": ["INDUSTRY"]}
+    report = service.preview(protocol)
+    assert report["seed_profiles"][0]["relationship"] == "different datasets, same category"
+
+
 def test_fixed_random_seed_reproduces_unique_population():
     args = (["rank(ts_delta(field_a, 20))"], FIELDS, 20, 0, set(), 6,
             {x["id"]: x["category"] for x in FIELDS},
-            {"allowed_mutations": ["window", "field", "operator", "sign", "group"]})
+            {"allowed_mutations": ["horizon", "field", "operator", "sign", "group"]})
     first = service._build_unique_population(*args, service.random.Random(731))
     second = service._build_unique_population(*args, service.random.Random(731))
     assert [x["expression"] for x in first] == [x["expression"] for x in second]
@@ -40,7 +48,7 @@ def test_keep_fields_never_substitutes_selected_fields():
     rows = service._build_unique_population(
         ["rank(ts_delta(field_a, 20))"], FIELDS, 16, 0, set(), 6,
         {x["id"]: x["category"] for x in FIELDS},
-        {"allowed_mutations": ["window", "operator", "sign", "group"]},
+        {"allowed_mutations": ["horizon", "operator", "sign", "group"]},
         service.random.Random(91),
     )
     assert rows

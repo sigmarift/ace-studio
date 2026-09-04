@@ -63,6 +63,18 @@ PRESETS = {
                "mutation_rate": .90, "robustness": "full"},
 }
 MUTATION_GRAMMAR_VERSION = "manual-ast-1"
+MUTATION_METHODS = {
+    "horizon": "Change lookback windows while preserving the operator structure.",
+    "field": "Replace a field inside the chosen dataset/category boundary.",
+    "operator": "Swap an operator for a compatible operator from the same family.",
+    "sign": "Test whether the economic direction is reversed.",
+    "group": "Change the grouping level used by a group operation.",
+    "normalize": "Add rank, z-score, or scale normalization.",
+    "smooth": "Add a mean, median, or decay horizon around the signal.",
+    "difference": "Test changes rather than levels with delta or average-difference transforms.",
+    "simplify": "Remove a removable outer transform to test a simpler descendant.",
+    "crossover": "Combine two validated parents and revalidate the resulting type flow.",
+}
 
 
 def preview(protocol: dict) -> dict:
@@ -84,7 +96,19 @@ def preview(protocol: dict) -> dict:
         promoted = max(preset["elite_size"], math.ceil(candidate_count / 2))
     promoted = min(candidate_count, promoted)
     max_configurations = candidate_count + promoted * (configs - 1)
+    field_map = {f.get("id"): f for f in fields if f.get("id")}
+    seed_profiles = []
+    for expression in valid:
+        used = [field_map[x] for x in gen._fields_in(expression, set(field_map))]
+        datasets = sorted({str(x.get("dataset_id") or "unknown") for x in used})
+        cats = sorted({str(x.get("category") or "unknown") for x in used})
+        seed_profiles.append({"expression": expression, "fields": [x["id"] for x in used],
+            "datasets": datasets, "categories": cats,
+            "relationship": "single field" if len(used) == 1 else
+                ("same dataset" if len(datasets) == 1 else "different datasets, same category" if len(cats) == 1
+                 else "different datasets and categories")})
     return {"preset": preset_name, "expanded": preset, "valid_seeds": valid, "invalid_seeds": invalid,
+            "seed_profiles": seed_profiles,
             "field_count": len(fields), "candidate_count": candidate_count,
             "pilot_configurations": candidate_count, "promoted_candidates": promoted,
             "max_configurations": max_configurations,
@@ -118,13 +142,13 @@ def _replace_word(expr: str, old: str, new: str) -> str:
 
 def _mutate(expr: str, fields: list, rng: random.Random, mate: str = "", direction: dict | None = None) -> tuple[str, str]:
     direction = direction or {}
-    requested = direction.get("allowed_mutations", ["window", "field", "operator", "sign", "group"])
-    choices = [x for x in requested if x in {"window", "field", "operator", "sign", "group"}]
-    if mate and mate != expr and (not direction or "crossover" in requested): choices.append("crossover")
+    requested = direction.get("allowed_mutations", list(MUTATION_METHODS))
+    choices = [x for x in requested if x in MUTATION_METHODS and x != "crossover"]
+    if mate and mate != expr and "crossover" in requested: choices.append("crossover")
     if not choices: return expr, "no permitted mutation available"
     kind = rng.choice(choices)
     out = expr
-    if kind == "window":
+    if kind == "horizon":
         nums = list(re.finditer(r"(?<![\w.])(?:2|3|4|5|10|20|40|60|90|120|180|252)(?![\w.])", expr))
         if nums:
             m = rng.choice(nums)
@@ -133,7 +157,7 @@ def _mutate(expr: str, fields: list, rng: random.Random, mate: str = "", directi
             if not pool: return expr, "window unchanged"
             new = str(rng.choice(pool))
             out = expr[:m.start()] + new + expr[m.end():]
-            return out, f"window {m.group()}→{new}"
+            return out, f"horizon {m.group()}→{new}"
     elif kind == "field":
         types = {f.get("id"): str(f.get("type", "MATRIX")).upper() for f in fields}
         used = gen._fields_in(expr, set(types))
@@ -158,8 +182,25 @@ def _mutate(expr: str, fields: list, rng: random.Random, mate: str = "", directi
         if present:
             old = rng.choice(present); new = rng.choice([g for g in GROUPS if g != old])
             return _replace_word(expr, old, new), f"group {old}→{new}"
+    elif kind == "normalize":
+        op = rng.choice(["rank", "zscore", "scale"])
+        return f"{op}({expr})", f"normalize with {op}"
+    elif kind == "smooth":
+        op = rng.choice(["ts_mean", "ts_median"]); window = rng.choice(WINDOWS)
+        return f"{op}({expr}, {window})", f"smooth with {op} over {window}"
+    elif kind == "difference":
+        op = rng.choice(["ts_delta", "ts_av_diff"]); window = rng.choice(WINDOWS)
+        return f"{op}({expr}, {window})", f"difference with {op} over {window}"
+    elif kind == "simplify":
+        try:
+            root = V.parse(expr)
+            if isinstance(root, V.Call):
+                positional = [x for x in root.args if not isinstance(x, V.KwArg)]
+                if positional: return _serialize(positional[0]), f"simplify by removing {root.name}"
+        except Exception: pass
     elif kind == "crossover":
-        return f"add({expr}, {mate})", "crossover: combine two same-thesis parents"
+        op = rng.choice(["add", "subtract", "multiply"])
+        return f"{op}({expr}, {mate})", f"crossover with {op}"
     if direction:
         return expr, "no permitted mutation available"
     return f"rank({expr})", "cross-sectional normalization"
@@ -246,7 +287,7 @@ def _systematic_variants(expressions: list[str], fields: list[dict], limit: int 
             for window in WINDOWS:
                 if str(window) != match.group():
                     add(base[:match.start()] + str(window) + base[match.end():], base,
-                        f"window {match.group()}→{window}")
+                        f"horizon {match.group()}→{window}")
         for old in gen._operators_in(base):
             for new in OP_ALTERNATIVES.get(old, []):
                 add(re.sub(r"(?<![\w.])" + re.escape(old) + r"(?=\s*\()", new, base, count=1),
@@ -255,12 +296,21 @@ def _systematic_variants(expressions: list[str], fields: list[dict], limit: int 
             if re.search(r"(?<![\w.])" + old + r"(?![\w])", base):
                 for new in GROUPS:
                     if new != old: add(_replace_word(base, old, new), base, f"group {old}→{new}")
-        add(f"-({base})", base, "invert expected sign")
+        add(f"-({base})", base, "sign inversion")
         for wrapper in ("rank", "zscore", "scale"):
-            add(f"{wrapper}({base})", base, f"add {wrapper} normalization")
-        for op in ("ts_rank", "ts_zscore", "ts_mean", "ts_delta"):
+            add(f"{wrapper}({base})", base, f"normalize with {wrapper}")
+        for op in ("ts_mean", "ts_median"):
             for window in (5, 20, 60, 120, 252):
-                add(f"{op}({base}, {window})", base, f"add {op} horizon {window}")
+                add(f"{op}({base}, {window})", base, f"smooth with {op} over {window}")
+        for op in ("ts_delta", "ts_av_diff"):
+            for window in (5, 20, 60, 120, 252):
+                add(f"{op}({base}, {window})", base, f"difference with {op} over {window}")
+        try:
+            root = V.parse(base)
+            if isinstance(root, V.Call):
+                positional = [x for x in root.args if not isinstance(x, V.KwArg)]
+                if positional: add(_serialize(positional[0]), base, f"simplify by removing {root.name}")
+        except Exception: pass
         if len(out) >= limit: break
     return out
 
@@ -269,15 +319,46 @@ def _build_unique_population(parents: list[str], fields: list[dict], size: int, 
                              evaluated: set[str], max_ops: int, categories: dict,
                              direction: dict, rng: random.Random) -> list[dict]:
     """Fill a generation with validated, unseen and structurally distinct expressions."""
-    allowed = set(direction.get("allowed_mutations", ["window", "field", "operator", "sign", "group"]))
+    allowed = set(direction.get("allowed_mutations", MUTATION_METHODS))
     if "field" in allowed:
-        raw = _coverage_population(parents, fields, size, offset)
+        coverage_size = min(size, max(len(parents), min(len(fields), max(2, math.ceil(size / 3)))))
+        raw = _coverage_population(parents, fields, coverage_size, offset)
     else:
         raw = [{"expression": x, "parent": "", "mutation": "seed"} for x in parents]
-    systematic = _systematic_variants(parents, fields, max(size * 30, 300))
+    systematic_fields = fields
     if "field" not in allowed:
-        systematic = [x for x in systematic if not x["mutation"].startswith("field ")]
-    raw.extend(systematic)
+        used_ids = {fid for expr in parents for fid in gen._fields_in(expr, {f.get("id") for f in fields})}
+        systematic_fields = [f for f in fields if f.get("id") in used_ids]
+    systematic = _systematic_variants(parents, systematic_fields, max(size * 30, 300))
+    def method(row):
+        text = row["mutation"]
+        if text.startswith("field "): return "field"
+        if text.startswith("horizon "): return "horizon"
+        if text.startswith("operator "): return "operator"
+        if text.startswith("group "): return "group"
+        if text.startswith("sign "): return "sign"
+        if text.startswith("normalize "): return "normalize"
+        if text.startswith("smooth "): return "smooth"
+        if text.startswith("difference "): return "difference"
+        if text.startswith("simplify "): return "simplify"
+        return "seed"
+    systematic = [x for x in systematic if method(x) == "seed" or method(x) in allowed]
+    if "crossover" in allowed and len(parents) > 1:
+        for i, left in enumerate(parents):
+            for right in parents[i + 1:]:
+                for op in ("add", "subtract", "multiply"):
+                    systematic.append({"expression": f"{op}({left}, {right})", "parent": left,
+                        "mutation": f"crossover with {op}"})
+    # Interleave method families. A large selected field pool must not crowd every
+    # structural method out of the candidate target.
+    buckets: dict[str, list[dict]] = {}
+    for row in systematic: buckets.setdefault(method(row) if not row["mutation"].startswith("crossover") else "crossover", []).append(row)
+    ordered: list[dict] = []
+    while any(buckets.values()):
+        for name in direction.get("allowed_mutations", list(MUTATION_METHODS)):
+            if buckets.get(name): ordered.append(buckets[name].pop(0))
+        if buckets.get("seed"): ordered.append(buckets["seed"].pop(0))
+    raw.extend(ordered)
     valid = _valid_candidates(raw, fields, max_ops, categories)
     chosen, seen = [], {expression_hash(x) for x in evaluated}
     for row in valid:
@@ -546,6 +627,12 @@ def run_evolution(*, run_id: int, protocol: dict, progress, should_cancel) -> di
             else:
                 robustness = {"skipped": "delay 0 and delay 1 do not share every selected datafield"}
 
+        survivor_ids = {x["expression"] for x in final[:elite_n]}
+        promoted_ids = set(promoted)
+        for item in archive.values():
+            item["stage"] = "robustness" if item["expression"] in promoted_ids else "pilot"
+            item["status"] = "survivor" if item["expression"] in survivor_ids else "evaluated"
+            item["expression_hash"] = expression_hash(item["expression"])
         evolved = sorted(archive.values(), key=lambda x: (x.get("pareto_rank", 999), -x.get("selection_score", 0)))
         out = {"run_id": run_id, "hypothesis": protocol.get("hypothesis", ""), "evaluations": used_budget,
                "evaluated_expressions": len(evaluated), "target_expressions": candidate_target,
