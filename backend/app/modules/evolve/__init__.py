@@ -59,6 +59,15 @@ class DirectionReq(BaseModel):
     baselines: list[dict] = []
 
 
+class HypothesisReq(BaseModel):
+    fields: list[dict]
+    instrument: str = "EQUITY"
+    region: str = "USA"
+    delay: int = 1
+    universe: str = "TOP3000"
+    seed_expressions: list[str] = []
+
+
 @router.post("/seeds/import")
 def import_seeds(req: AlphaSeedReq):
     if not req.alpha_ids: raise HTTPException(400, "Enter at least one BRAIN alpha ID.")
@@ -85,10 +94,22 @@ def direction(req: DirectionReq):
     return {"job_id": jobs.submit("suggest-evolution-direction", task)}
 
 
+@router.post("/hypothesis")
+def hypothesis(req: HypothesisReq):
+    if not req.fields: raise HTTPException(400, "Select fields in Data Explorer first.")
+    def task(progress, should_cancel):
+        progress(total=1, done=0, message="drafting a data-grounded hypothesis…")
+        out = service.suggest_hypothesis(**req.model_dump())
+        progress(total=1, done=1, message="hypothesis ready")
+        return out
+    return {"job_id": jobs.submit("suggest-evolution-hypothesis", task)}
+
+
 @router.post("/run")
 def run(req: EvolveReq):
     if not req.expressions: raise HTTPException(400, "Add at least one seed expression.")
-    if not req.hypothesis.strip(): raise HTTPException(400, "State the hypothesis that mutations must preserve.")
+    if req.economic_review and not req.hypothesis.strip():
+        raise HTTPException(400, "State a hypothesis before enabling LLM economic review.")
     if not req.fields: raise HTTPException(400, "Select the datafields allowed in this experiment.")
     if not req.universes or not req.neutralizations:
         raise HTTPException(400, "Select at least one universe and neutralization.")

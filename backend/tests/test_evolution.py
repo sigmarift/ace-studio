@@ -3,7 +3,7 @@ import random
 from app.generation import service as generation
 from app.evolution.service import (_complexity, _deep_values, _dominates, _mutate, _pareto,
                                    _build_unique_population, _coverage_population, _field_variants, _structurally_redundant, import_alpha_seeds,
-                                   suggest_direction)
+                                   suggest_direction, suggest_hypothesis)
 
 
 def individual(**overrides):
@@ -147,3 +147,20 @@ def test_llm_direction_is_parsed_into_bounded_protocol(monkeypatch):
     assert out["windows"] == [5, 20]
     assert out["population_size"] == 40
     assert out["allowed_mutations"] == ["window", "operator"]
+
+
+def test_llm_hypothesis_uses_selected_field_context(monkeypatch):
+    import llm_providers as providers
+    import keys
+    monkeypatch.setattr(keys, "get_preferred", lambda: "fake")
+    monkeypatch.setattr(providers, "default_chain", lambda preferred: [object()])
+    captured = {}
+    result = type("Result", (), {"expressions": ["Revision breadth may predict returns; reject if unstable."],
+        "provider": "fake", "model": "test"})()
+    def generate(self, prompt, **kwargs): captured["prompt"] = prompt; return result
+    monkeypatch.setattr(providers, "MultiLLM", lambda chain: type("Client", (), {"generate_list": generate})())
+    out = suggest_hypothesis(fields=[{"id":"revision_breadth","type":"MATRIX",
+        "description":"Complete untrimmed breadth of analyst estimate revisions"}], instrument="EQUITY",
+        region="USA", delay=1, universe="TOP3000", seed_expressions=[])
+    assert out["hypothesis"].startswith("Revision breadth")
+    assert "Complete untrimmed breadth of analyst estimate revisions" in captured["prompt"]

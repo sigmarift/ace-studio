@@ -463,6 +463,27 @@ def suggest_direction(*, hypothesis: str, expressions: list[str], fields: list[d
     return direction
 
 
+def suggest_hypothesis(*, fields: list[dict], instrument: str, region: str, delay: int,
+                       universe: str, seed_expressions: list[str]) -> dict:
+    """Draft one testable thesis from full selected-field metadata; never generate expressions."""
+    import llm_providers as L, keys as keymgr
+    chain = L.default_chain(keymgr.get_preferred())
+    if not chain: raise RuntimeError("No LLM providers set up. Add an API key in Settings.")
+    prompt = (
+        "Draft ONE concise, falsifiable economic hypothesis for a WorldQuant BRAIN alpha evolution study. "
+        "Ground it only in the supplied field descriptions. State: economic mechanism, expected direction or "
+        "conditional relationship, plausible horizon, and a clear rejection condition. Do not claim causality, "
+        "invent unavailable data, mention Sharpe targets, or output an alpha formula. Return ONLY a JSON array "
+        "containing the hypothesis as one plain string.\n"
+        f"Market: {instrument} {region} D{delay} {universe}\n"
+        f"Existing manual seeds (context only): {json.dumps(seed_expressions, ensure_ascii=False)}\n"
+        f"Selected fields:\n{gen._field_summary(fields, {}, max_fields=len(fields))}"
+    )
+    result = L.MultiLLM(chain).generate_list(prompt, n=1, max_tokens=1200)
+    if not result.expressions: raise RuntimeError("The LLM returned no hypothesis.")
+    return {"hypothesis": str(result.expressions[0]).strip(), "provider": result.provider, "model": result.model}
+
+
 def run_evolution(*, run_id: int, protocol: dict, progress, should_cancel) -> dict:
     rng = random.Random(run_id)
     fields = list(protocol["fields"]); max_ops = protocol["max_operators"]
