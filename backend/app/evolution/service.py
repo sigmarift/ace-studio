@@ -116,6 +116,41 @@ def _field_variants(expressions: list[str], fields: list[dict], offset: int = 0)
     return out
 
 
+def _coverage_population(expressions: list[str], fields: list[dict], size: int, offset: int = 0) -> list[dict]:
+    """Build a population that covers selected fields before adding redundant seed shapes."""
+    ids = {str(f.get("id")): str(f.get("type") or "MATRIX").upper() for f in fields if f.get("id")}
+    targets = list(ids)
+    if targets: targets = targets[offset % len(targets):] + targets[:offset % len(targets)]
+    population: list[dict] = []
+    seen: set[str] = set()
+    for index, target in enumerate(targets):
+        for seed in expressions[index % len(expressions):] + expressions[:index % len(expressions)]:
+            used = gen._fields_in(seed, set(ids))
+            if not used: continue
+            if target in used:
+                child, mutation = seed, "seed selected for field coverage"
+            else:
+                old = next((x for x in used if ids.get(x) != "VECTOR" or ids[target] == "VECTOR"), None)
+                if not old: continue
+                replacement = target if ids.get(old) == ids[target] else f"vec_avg({target})"
+                child, mutation = _replace_word(seed, old, replacement), f"field {old}→{replacement} (selected pool)"
+            if child not in seen:
+                population.append({"expression": child, "parent": "" if child == seed else seed, "mutation": mutation})
+                seen.add(child)
+                break
+        if len(population) >= size: return population
+    for seed in expressions:
+        if seed not in seen:
+            population.append({"expression": seed, "parent": "", "mutation": "seed"})
+            seen.add(seed)
+        if len(population) >= size: return population
+    for variant in _field_variants(expressions, fields, offset):
+        if variant["expression"] not in seen:
+            population.append(variant); seen.add(variant["expression"])
+        if len(population) >= size: break
+    return population
+
+
 def _valid_candidates(candidates: list[dict], fields: list, max_ops: int, categories: dict | None = None) -> list[dict]:
     multi = any(len(set(gen._fields_in(c["expression"], {f.get("id") for f in fields}))) > 1 for c in candidates)
     checked = gen.validate_expressions([c["expression"] for c in candidates], fields, max_ops, multi)
@@ -348,17 +383,13 @@ def run_evolution(*, run_id: int, protocol: dict, progress, should_cancel) -> di
     budget = protocol["max_evaluations"]; evaluated: set[str] = set(); parents = seeds
     configs_per_expression = max(1, len(protocol["universes"]) * len(protocol["neutralizations"]))
     used_budget = 0
-    history = []; final = []; archive: dict[str, dict] = {}
+    history = []; final = []; archive: dict[str, dict] = {}; economic_flags = 0
     try:
         for generation in range(protocol["generations"]):
             if should_cancel() or used_budget >= budget: break
-            candidates = [{"expression": e, "parent": "", "mutation": "seed" if generation == 0 else "elite"} for e in parents]
-            # Cover the user-selected field pool deliberately. The generation offset rotates a
-            # large pool across generations when it cannot fit into one population.
-            for variant in _field_variants(parents, fields, generation * max(1, pop_size - len(candidates))):
-                if len(candidates) >= pop_size: break
-                if variant["expression"] not in evaluated and all(c["expression"] != variant["expression"] for c in candidates):
-                    candidates.append(variant)
+            # Selected-field coverage takes precedence over a long seed list. The offset rotates
+            # pools larger than the population across later generations.
+            candidates = _coverage_population(parents, fields, pop_size, generation * pop_size)
             attempts = 0
             while len(candidates) < pop_size and attempts < pop_size * 15:
                 attempts += 1; parent = rng.choice(parents); mate = rng.choice(parents)
@@ -384,8 +415,16 @@ def run_evolution(*, run_id: int, protocol: dict, progress, should_cancel) -> di
                         kept, _ = gen._economic_review([c["expression"] for c in candidates], fields,
                             protocol["region"], protocol["delay"], protocol["instrument"], chain,
                             progress=lambda **k: None)
-                        candidates = [c for c in candidates if c["expression"] in set(kept)]
-                        candidates = _thesis_review(candidates, protocol["hypothesis"], fields, chain)
+                        keep = set(kept)
+                        approved = _thesis_review([c for c in candidates if c["expression"] in keep],
+                                                  protocol["hypothesis"], fields, chain)
+                        approved_ids = {c["expression"] for c in approved}
+                        flagged = [c for c in candidates if c["expression"] not in approved_ids]
+                        economic_flags += len(flagged)
+                        # The review ranks the batch but never silently collapses an explicitly
+                        # budgeted population. BRAIN evidence decides which candidates survive.
+                        for c in flagged: c["mutation"] += "; economic review flagged"
+                        candidates = approved + flagged
                 except Exception: pass
             if not candidates: break
             progress(total=budget, done=used_budget, message=f"generation {generation + 1}: simulating {len(candidates)} valid mutations…")
@@ -436,6 +475,7 @@ def run_evolution(*, run_id: int, protocol: dict, progress, should_cancel) -> di
                 survivor["baseline_delta"] = {k: survivor.get(k, 0) - float(metrics.get(k) or 0)
                     for k in ("sharpe", "fitness", "turnover", "returns", "margin", "drawdown")}
         out = {"run_id": run_id, "hypothesis": protocol["hypothesis"], "evaluations": used_budget,
+               "evaluated_expressions": len(evaluated), "economic_review_flags": economic_flags,
                "budget": budget, "generations": history, "pareto_survivors": final[:elite_n],
                "robustness": robustness, "cancelled": should_cancel()}
         with SessionLocal() as db:

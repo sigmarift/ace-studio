@@ -1,7 +1,8 @@
 import random
 
+from app.generation import service as generation
 from app.evolution.service import (_complexity, _deep_values, _dominates, _mutate, _pareto,
-                                   _field_variants, _structurally_redundant, import_alpha_seeds,
+                                   _coverage_population, _field_variants, _structurally_redundant, import_alpha_seeds,
                                    suggest_direction)
 
 
@@ -56,6 +57,16 @@ def test_vector_seed_only_substitutes_vector_fields():
     expressions = {x["expression"] for x in variants}
     assert "rank(vec_avg(vec_b))" in expressions
     assert all("matrix_a" not in x for x in expressions)
+
+
+def test_long_seed_list_does_not_displace_selected_field_coverage():
+    fields = [{"id": f"field_{i}", "type": "MATRIX"} for i in range(5)]
+    seeds = [f"ts_mean(field_0, {window})" for window in (2, 5, 10, 20, 40, 60, 90)]
+    population = _coverage_population(seeds, fields, 5)
+    used = {fid for row in population for fid in
+            generation._fields_in(row["expression"], {f["id"] for f in fields})}
+    assert len(population) == 5
+    assert used == {f["id"] for f in fields}
 
 
 def test_redundant_shapes_are_rejected_and_calls_are_counted():
