@@ -192,6 +192,8 @@ VECTOR fields must retain their real type and use compatible `vec_*` scalarizers
 
 Alpha replication fetches an accessible BRAIN alpha by ID, extracts its durable mechanism, and binds it only to selected fields whose descriptions support that mechanism. Preserve its checks against blind transfer, leakage, arbitrary signs, redundant inputs and needless complexity.
 
+PDF research parses every page by default, preserves page boundaries, and sends the complete extracted text into both goal drafting and hypothesis research. A page range is optional and means the user deliberately restricted the source. Do not reintroduce silent character slicing at the upload, API or prompt layer. Selected field descriptions are likewise complete; compact text belongs only in the rendered UI.
+
 ### Templates and data nuggets
 
 Templates contain `{field}` and optionally `{field2}`. Template Studio applies structural transformations, expands compatible fields, validates every expression and hands valid output to Simulation. A saved asset includes its name, template, data nugget, context, datasets, fields, vector operators, variants and multi-field settings.

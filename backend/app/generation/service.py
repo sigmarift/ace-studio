@@ -321,9 +321,9 @@ def _field_nature(f: dict) -> str:
     return "continuous"
 
 
-def _field_summary(fields: list, categories: dict, max_fields: int = 200) -> str:
+def _field_summary(fields: list, categories: dict, max_fields: int | None = None) -> str:
     lines = []
-    for f in fields[:max_fields]:
+    for f in fields if max_fields is None else fields[:max_fields]:
         t = str(f.get("type", "MATRIX")).upper()
         nature = _field_nature(f)
         # FULL description (whitespace-normalised) — the model must read what each field means.

@@ -140,14 +140,12 @@ export function Generation() {
 
   // ── ideate (research) actions ──────────────────────────────────────────────
   async function uploadPaper(file: File) {
-    if (community && !pages.trim())
-      return toast("For a WorldQuant community paper, enter the page range that describes the datasets/fields.", "warn");
     const fd = new FormData(); fd.append("file", file); fd.append("pages", pages);
     toast("Reading PDF…");
-    const d = await api.upload<{ text: string; chars: number; name: string }>("/research/paper", fd);
+    const d = await api.upload<{ text: string; chars: number; name: string; complete: boolean }>("/research/paper", fd);
     if (d.error) return toastErr(d.error);
     setPaperText(d.text); setPaperName(d.name);
-    toast(`Loaded ${d.chars.toLocaleString()} chars from ${d.name}.`);
+    toast(`Loaded ${d.complete ? "the complete paper" : "the selected pages"} · ${d.chars.toLocaleString()} characters from ${d.name}.`, "ok");
   }
   function removePaper() { setPaperText(""); setPaperName(""); setPages(""); toast("Removed the uploaded paper."); }
 
@@ -217,7 +215,6 @@ export function Generation() {
   async function runResearch() {
     if (!providers.available.length) return toast("No AI provider set up. Add a key in Settings.", "warn");
     if (!general && !selFields.length) return toast("Select datafields, or enable General hypotheses.", "warn");
-    if (community && paperText && !pages.trim()) return toast("A community paper needs its page range specified.", "warn");
     setRBusy(true); setHyps([]);
     const start = await api.post<{ job_id: string; error?: string }>("/research/run", {
       category, region: R.ctx.region, delay: R.ctx.delay, instrument: R.ctx.instrument,
@@ -359,20 +356,20 @@ export function Generation() {
                 <span className="mut">optional — extract a mechanism to adapt</span></div>
               <div className="dx-filters" style={{ marginBottom: 6 }}>
                 <span className={"pill" + (community ? " on" : "")} onClick={() => setCommunity((v) => !v)}
-                  title="A WorldQuant community paper must be mapped to specific suggested datasets/fields and a page range.">
+                  title="A WorldQuant community paper is mapped strictly to selected datasets and fields.">
                   WorldQuant Community Paper</span>
               </div>
               <div style={{ display: "flex", gap: 8, alignItems: "end" }}>
-                <label className="fld" style={{ width: 130 }}><span>Pages{community ? " (required)" : " (e.g. 1-3,5)"}</span>
-                  <input value={pages} onChange={(e) => setPages(e.target.value)} placeholder={community ? "required" : "whole doc"} /></label>
+                <label className="fld" style={{ width: 160 }}><span>Pages · optional</span>
+                  <input value={pages} onChange={(e) => setPages(e.target.value)} placeholder="blank = complete paper" title="Leave blank to parse every page. Enter a range only when you intentionally restrict the source." /></label>
                 <button className="btn ghost sm" onClick={() => fileRef.current?.click()}>Upload PDF</button>
                 <input ref={fileRef} type="file" accept="application/pdf" style={{ display: "none" }}
                   onChange={(e) => { const f = e.target.files?.[0]; if (f) uploadPaper(f); }} />
-                {paperName ? <span className="badge ok">{paperName}</span> : null}
+                {paperName ? <span className="badge ok">{paperName} · {pages.trim() ? `pages ${pages}` : "complete paper"}</span> : null}
                 {(paperName || paperText) ? <button className="btn ghost sm" onClick={removePaper} title="Remove the uploaded paper">✕</button> : null}
               </div>
               <textarea value={paperText} onChange={(e) => setPaperText(e.target.value)} style={{ minHeight: 46, marginTop: 8 }}
-                placeholder="…or paste the relevant excerpt here" />
+                placeholder="…or paste the complete paper text here" />
 
               <details className="panel" style={{ padding: 10, marginTop: 12 }}>
                 <summary style={{ cursor: "pointer", fontWeight: 600 }}>Reuse a BRAIN alpha by its thesis</summary>

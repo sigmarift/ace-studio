@@ -87,7 +87,7 @@ def job(jid: str):
 
 @router.post("/paper")
 async def paper(file: UploadFile = File(...), pages: str = Form("")):
-    """Extract text from an uploaded PDF (optionally a page range like '1-3,5')."""
+    """Extract every PDF page by default; a range is an explicit user restriction."""
     data = await file.read()
     try:
         text = service.extract_pdf_text(data, pages)
@@ -95,7 +95,8 @@ async def paper(file: UploadFile = File(...), pages: str = Form("")):
         raise HTTPException(400, f"Could not read that PDF ({e}).")
     if not text:
         raise HTTPException(400, "No selectable text found in that PDF (is it a scan?).")
-    return {"name": file.filename, "chars": len(text), "text": text[:80000]}
+    return {"name": file.filename, "chars": len(text), "text": text,
+            "complete": not bool(pages.strip())}
 
 
 @router.get("/sessions")

@@ -31,7 +31,7 @@ def providers() -> dict:
             "used": [p.name for p in L.default_chain(preferred)]}
 
 
-def _field_summary(fields: list, categories: dict | None = None, max_fields: int = 40) -> str:
+def _field_summary(fields: list, categories: dict | None = None, max_fields: int | None = None) -> str:
     # Reuse Generation's grounded summary: FULL descriptions + a data-nature tag (continuous/ratio/
     # count/event/group/vector), so hypotheses are formed from what each field actually measures.
     from app.generation import service as gen
@@ -71,10 +71,11 @@ def _prompt(category, region, delay, instrument, dataset_names, fields, categori
         which = ("This is a WorldQuant COMMUNITY paper — map its mechanism ONLY onto the specific datasets/"
                  "fields the user selected for it. " if paper_is_community else
                  "This is the user's own paper. ")
-        paper_block = ("\n=== RESEARCH PAPER EXCERPT ===\n" + which +
+        paper_block = ("\n=== COMPLETE RESEARCH PAPER ===\n" + which +
                        "Extract the underlying economic mechanism and adapt it to the datafields below. "
-                       "Do NOT invent or reference any field the paper mentions but that is not in the list.\n"
-                       + paper_text[:40000] + "\n")   # use the whole paper / specified pages
+                       "Read all supplied pages before deciding what is relevant. Do NOT invent or reference "
+                       "any field the paper mentions but that is not in the list.\n"
+                       + paper_text + "\n")
     goal_line = f"User goal: {goal}\n" if goal else ""
     mode_rule = _MODE_RULES.get(mode, _MODE_RULES["single"])
     from app.knowledge import categories as cats
@@ -143,10 +144,11 @@ def suggest_goal(*, region, delay, instrument, dataset_names, fields, categories
     if not chain:
         raise RuntimeError("No LLM providers set up. Add an API key in Settings.")
     cats = sorted({str(v) for v in (categories or {}).values() if v})
-    fld = ", ".join(f.get("id", "") for f in (fields or [])[:40])
+    fld = ", ".join(f.get("id", "") for f in (fields or []))
     if (paper_text or "").strip():
-        src = ("A research paper was provided. Base the goal on the paper's core, tradeable idea.\n"
-               "=== PAPER (excerpt) ===\n" + paper_text.strip()[:8000] + "\n")
+        src = ("A complete research paper was provided. Read all supplied pages before identifying its "
+               "core tradeable idea; do not infer relevance from the opening pages alone.\n"
+               "=== COMPLETE PAPER ===\n" + paper_text.strip() + "\n")
     else:
         src = ("Base the goal on the selected data below.\n"
                f"Datasets: {', '.join(dataset_names) or 'unspecified'}. Categories: {', '.join(cats) or 'unspecified'}.\n"
@@ -471,7 +473,7 @@ def extract_pdf_text(data: bytes, pages: str = "") -> str:
     for i in range(total):
         if want is None or (i + 1) in want:
             try:
-                chunks.append(reader.pages[i].extract_text() or "")
+                chunks.append(f"\n=== PAGE {i + 1} OF {total} ===\n{reader.pages[i].extract_text() or ''}")
             except Exception:
                 pass
     return "\n".join(chunks).strip()
