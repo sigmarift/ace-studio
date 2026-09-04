@@ -99,6 +99,7 @@ def create(req: StudyReq):
     protocol = _protocol(req); report = service.preview(protocol)
     if not report["valid_seeds"]: raise HTTPException(400, "None of the seeds passed validation.")
     protocol["expressions"] = report["valid_seeds"]
+    protocol["planned_candidates"] = report["generated_candidates"]
     run_id = service.create_run(protocol)
     return {"run_id": run_id, "job_id": _submit(run_id, protocol), "preview": report}
 

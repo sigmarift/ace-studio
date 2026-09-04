@@ -32,6 +32,20 @@ def test_preview_explains_two_field_dataset_and_category_relationship():
     assert report["seed_profiles"][0]["relationship"] == "different datasets, same category"
 
 
+def test_preview_generates_full_review_population_without_simulation(monkeypatch):
+    monkeypatch.setattr(service.sim, "run_simulation", lambda **kwargs: (_ for _ in ()).throw(
+        AssertionError("preview must not simulate")))
+    protocol = {"preset": "balanced", "candidate_count": 24, "random_seed": 44,
+        "expressions": ["rank(ts_delta(field_a, 20))", "zscore(ts_mean(field_b, 60))"],
+        "fields": FIELDS, "categories": {x["id"]: x["category"] for x in FIELDS},
+        "direction": {"allowed_mutations": list(service.MUTATION_METHODS)},
+        "universes": ["TOP3000"], "neutralizations": ["INDUSTRY"]}
+    report = service.preview(protocol)
+    assert report["generated_count"] == 24
+    assert len({x["expression_hash"] for x in report["generated_candidates"]}) == 24
+    assert all(x["status"] == "generated" for x in report["generated_candidates"])
+
+
 def test_fixed_random_seed_reproduces_unique_population():
     args = (["rank(ts_delta(field_a, 20))"], FIELDS, 20, 0, set(), 6,
             {x["id"]: x["category"] for x in FIELDS},

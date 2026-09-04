@@ -107,8 +107,31 @@ def preview(protocol: dict) -> dict:
             "relationship": "single field" if len(used) == 1 else
                 ("same dataset" if len(datasets) == 1 else "different datasets, same category" if len(cats) == 1
                  else "different datasets and categories")})
+    relationship_counts: dict[str, int] = {}
+    for profile in seed_profiles:
+        relationship_counts[profile["relationship"]] = relationship_counts.get(profile["relationship"], 0) + 1
+    generated: list[dict] = []
+    generated_ids: set[str] = set()
+    parents = valid
+    rng = random.Random(int(protocol.get("random_seed", 1)))
+    if valid:
+        planned = min(50, max(preset["generations"], math.ceil(candidate_count / preset["population_size"])))
+        for generation in range(planned):
+            wanted = min(preset["population_size"], candidate_count - len(generated))
+            if wanted <= 0: break
+            batch = _build_unique_population(parents, fields, wanted, generation * preset["population_size"],
+                generated_ids, preset["max_operators"], protocol.get("categories") or {},
+                protocol.get("direction") or {}, rng)
+            for row in batch:
+                row = dict(row); row["generation"] = generation + 1; row["status"] = "generated"
+                row["expression_hash"] = expression_hash(row["expression"])
+                row["complexity"] = _complexity(row["expression"])
+                generated.append(row); generated_ids.add(row["expression"])
+            if not batch: break
+            parents = [x["expression"] for x in batch]
     return {"preset": preset_name, "expanded": preset, "valid_seeds": valid, "invalid_seeds": invalid,
-            "seed_profiles": seed_profiles,
+            "seed_profiles": seed_profiles[:8], "relationship_counts": relationship_counts,
+            "generated_candidates": generated, "generated_count": len(generated),
             "field_count": len(fields), "candidate_count": candidate_count,
             "pilot_configurations": candidate_count, "promoted_candidates": promoted,
             "max_configurations": max_configurations,
@@ -549,12 +572,17 @@ def run_evolution(*, run_id: int, protocol: dict, progress, should_cancel) -> di
         return result.get("results", [])
 
     try:
+        planned_population = list(protocol.get("planned_candidates") or [])
         planned_generations = min(50, max(protocol["generations"], math.ceil(candidate_target / pop_size)))
         for generation in range(start_generation, planned_generations):
             if should_cancel() or len(evaluated) >= candidate_target: break
             wanted = min(pop_size, candidate_target - len(evaluated))
-            candidates = _build_unique_population(parents, fields, wanted, generation * pop_size,
-                evaluated, max_ops, categories, protocol.get("direction") or {}, rng)
+            if planned_population:
+                candidates = [dict(x) for x in planned_population
+                    if int(x.get("generation", 1)) == generation + 1 and x["expression"] not in evaluated][:wanted]
+            else:
+                candidates = _build_unique_population(parents, fields, wanted, generation * pop_size,
+                    evaluated, max_ops, categories, protocol.get("direction") or {}, rng)
             candidates = [c for c in candidates if c["expression"] not in evaluated][:wanted]
             if not candidates: break
             progress(total=budget, done=used_budget,
