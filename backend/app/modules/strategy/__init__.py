@@ -45,6 +45,7 @@ class FieldIntelReq(BaseModel):
     mode: str = "single"          # single | multi
     n: int = 8
     max_operators: int = 4
+    transfer_context: list[dict] = []
 
 
 @router.post("/field-intel")
@@ -55,7 +56,8 @@ def field_intel(req: FieldIntelReq):
     def task(progress, should_cancel):
         return service.field_intel(fields=req.fields, categories=req.categories, region=req.region,
                                    delay=req.delay, instrument=req.instrument, universe=req.universe,
-                                   mode=req.mode, n=req.n, max_operators=req.max_operators, progress=progress)
+                                   mode=req.mode, n=req.n, max_operators=req.max_operators,
+                                   transfer_context=req.transfer_context, progress=progress)
     return {"job_id": jobs.submit("field-intel", task)}
 
 

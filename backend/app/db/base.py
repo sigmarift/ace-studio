@@ -45,7 +45,8 @@ def _ensure_columns() -> None:
                         ("test_period", "TEXT DEFAULT 'P0Y0M0D'"),
                         ("inversion_candidate", "BOOLEAN DEFAULT 0"),
                         ("evidence_json", "TEXT DEFAULT '{}'") ,
-                        ("metrics_json", "TEXT DEFAULT '{}'")],
+                        ("metrics_json", "TEXT DEFAULT '{}'") ,
+                        ("transfer_study_id", "INTEGER DEFAULT 0")],
         "catalog_field_availability": [("date_coverage", "FLOAT DEFAULT 0")],
     }
     insp = inspect(engine)

@@ -1,4 +1,7 @@
 import pandas as pd
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from app.db.base import Base
 
 from app.modules.regions import CommonReq, TransferContext, _common_research
 
@@ -24,3 +27,20 @@ def test_common_research_keeps_exact_dataset_and_field_intersection(monkeypatch)
     result = _common_research(req, lambda **kwargs: None, lambda: False)
     assert [x["id"] for x in result["datasets"]] == ["shared"]
     assert [x["id"] for x in result["fields"]] == ["common_field"]
+
+
+def test_study_and_context_checkpoints_persist(monkeypatch, tmp_path):
+    from app.modules import regions
+    eng=create_engine(f"sqlite:///{tmp_path/'transfer.db'}")
+    Base.metadata.create_all(eng)
+    monkeypatch.setattr(regions,"SessionLocal",sessionmaker(bind=eng,expire_on_commit=False))
+    monkeypatch.setattr(regions.engine,"valid_combo",lambda instrument,region,delay,universe:(region,delay,universe))
+    monkeypatch.setattr(regions.engine,"get_datasets",lambda region,**kwargs:[{"id":"shared"},{"id":region.lower()}])
+    monkeypatch.setattr(regions.catalog,"ingest_datasets",lambda *args:None)
+    saved=regions._save_study(regions.StudySave(mode="regions",contexts=[
+        TransferContext(region="USA",delay=1,universe="TOP3000"),
+        TransferContext(region="EUR",delay=1,universe="TOP2500")]))
+    result=regions._run_study(saved["id"],"datasets",lambda **kwargs:None,lambda:False)
+    assert result["status"]=="datasets_ready"
+    assert [x["id"] for x in result["datasets"]]==["shared"]
+    assert len(result["checkpoints"]["datasets"])==2

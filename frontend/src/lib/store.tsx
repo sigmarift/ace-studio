@@ -19,6 +19,11 @@ export interface OptRecord {
 
 // A cross-screen guided-workflow handoff (e.g. Strategy Atlas → Data Explorer → Generation).
 export interface Flow { goal: string; datasets: string[]; promptName: string; promptBody: string; }
+export interface TransferStudy {
+  id:number; name:string; mode:"regions"|"delays"; instrument:string; status:string;
+  current_stage:string; active_job_id:string; contexts:Ctx[]; datasets:Dataset[];
+  selected_dataset_ids:string[]; fields:Field[]; selected_field_ids:string[]; settings?:Record<string,any>;
+}
 
 interface Research {
   ctx: Ctx;
@@ -30,6 +35,7 @@ interface Research {
   selFields: string[]; setSelFields: (v: string[]) => void;
   pending: string[]; setPending: (v: string[]) => void;   // expressions handed off to Simulation
   evolutionPending: string[]; setEvolutionPending: (v: string[]) => void;
+  transferStudy: TransferStudy|null; setTransferStudy:(v:TransferStudy|null)=>void; exitTransferStudy:()=>Promise<void>;
   flow: Flow; setFlow: (f: Partial<Flow>) => void; clearFlow: () => void;
   // derived option helpers
   regions: (inst: string) => string[];
@@ -51,7 +57,7 @@ function load(): any {
 export function ResearchProvider({ children }: { children: ReactNode }) {
   const saved = load();
   const [ctx, setCtxState] = useState<Ctx>({ ...DEFAULT_CTX, ...(saved.ctx || {}) });
-  const [options, setOptions] = useState<OptRecord[]>([]);
+  const [options, setOptions] = useState<OptRecord[]>(saved.options || []);
   // Drop a stale cached dataset list that predates category tags (none of the rows carry a
   // category) so it can't hide the category badges — it'll be re-fetched fresh on demand.
   const _rawDs: Dataset[] = saved.datasets || [];
@@ -62,28 +68,68 @@ export function ResearchProvider({ children }: { children: ReactNode }) {
   const [selFields, setSelFields] = useState<string[]>(saved.selFields || []);
   const [pending, setPending] = useState<string[]>(saved.pending || []);
   const [evolutionPending, setEvolutionPending] = useState<string[]>([]);
+  const [transferStudy, setTransferStudyState] = useState<TransferStudy|null>(null);
   const EMPTY_FLOW: Flow = { goal: "", datasets: [], promptName: "", promptBody: "" };
   const [flow, setFlowState] = useState<Flow>(saved.flow || EMPTY_FLOW);
 
   useEffect(() => {
-    api.get<{ records: OptRecord[] }>("/data/options").then((d) => setOptions(d.records || []));
+    api.get<{ records: OptRecord[] }>("/data/options").then((d) => { if(d.records?.length)setOptions(d.records); });
+    api.get<any>("/regions/studies/active").then((d)=>{
+      const study=d.study as TransferStudy|null; if(!study)return;
+      setTransferStudyState(study);
+      if(study.contexts?.[0])setCtxState(study.contexts[0]);
+      if(study.datasets?.length)setDatasets(study.datasets);
+      if(study.fields?.length)setFields(study.fields);
+      setSelDatasets(study.selected_dataset_ids||[]);setSelFields(study.selected_field_ids||[]);
+    });
   }, []);
 
   // persist (skip the big datasets/fields arrays if they blow the quota)
   useEffect(() => {
-    const snap = { ctx, selDatasets, selFields, datasets, fields, pending, flow };
+    const snap = { ctx, options, selDatasets, selFields, datasets, fields, pending, flow };
     try { localStorage.setItem(KEY, JSON.stringify(snap)); }
     catch { try { localStorage.setItem(KEY, JSON.stringify({ ctx, selDatasets, selFields, pending, flow })); } catch {} }
-  }, [ctx, selDatasets, selFields, datasets, fields, pending, flow]);
+  }, [ctx, options, selDatasets, selFields, datasets, fields, pending, flow]);
 
   const setCtx = (patch: Partial<Ctx>) => setCtxState((c) => ({ ...c, ...patch }));
   const setFlow = (patch: Partial<Flow>) => setFlowState((f) => ({ ...f, ...patch }));
   const clearFlow = () => setFlowState(EMPTY_FLOW);
+  const setTransferStudy=(study:TransferStudy|null)=>{
+    setTransferStudyState(study); if(!study)return;
+    if(study.contexts?.[0])setCtxState(study.contexts[0]);
+    setDatasets(study.datasets||[]);setFields(study.fields||[]);
+    setSelDatasets(study.selected_dataset_ids||[]);setSelFields(study.selected_field_ids||[]);
+  };
+  const exitTransferStudy=async()=>{if(transferStudy)await api.post(`/regions/studies/${transferStudy.id}/deactivate`);setTransferStudyState(null)};
+  useEffect(()=>{if(transferStudy&&pending.length)api.post(`/regions/studies/${transferStudy.id}/candidates`,{expressions:pending,origin:"research-handoff"})},[pending,transferStudy?.id]);
+  useEffect(()=>{if(transferStudy&&evolutionPending.length)api.post(`/regions/studies/${transferStudy.id}/candidates`,{expressions:evolutionPending,origin:"evolution-handoff"})},[evolutionPending,transferStudy?.id]);
+  // Keep a transfer comparison alive and synchronized even while the user works on another route.
+  // A backend restart loses only the thread; the persisted stage checkpoints are resumed here.
+  useEffect(()=>{
+    if(!transferStudy?.active_job_id)return;
+    let stopped=false;
+    const refresh=async()=>{
+      const j=await api.get<any>(`/regions/jobs/${transferStudy.active_job_id}`);
+      if(stopped)return;
+      if(j.error&&j.status===undefined){
+        const resumed=await api.post<any>(`/regions/studies/${transferStudy.id}/compare/${transferStudy.current_stage}`);
+        if(resumed.job_id)setTransferStudyState(s=>s?{...s,active_job_id:resumed.job_id}:s);
+        return;
+      }
+      if(j.status!=="running"){
+        const fresh=await api.get<any>(`/regions/studies/${transferStudy.id}`);
+        if(!fresh.error)setTransferStudy(fresh);
+      }
+    };
+    refresh();const timer=window.setInterval(refresh,2000);
+    return()=>{stopped=true;window.clearInterval(timer)};
+  },[transferStudy?.active_job_id]);
 
   const uniq = <T,>(a: T[]) => [...new Set(a)];
   const value = useMemo<Research>(() => ({
     ctx, setCtx, options, datasets, setDatasets, fields, setFields,
     selDatasets, setSelDatasets, selFields, setSelFields, pending, setPending, evolutionPending, setEvolutionPending,
+    transferStudy,setTransferStudy,exitTransferStudy,
     flow, setFlow, clearFlow,
     instruments: () => uniq(options.map((r) => r.instrument)),
     regions: (inst) => uniq(options.filter((r) => !inst || r.instrument === inst).map((r) => r.region)),
@@ -94,7 +140,7 @@ export function ResearchProvider({ children }: { children: ReactNode }) {
       if (!rr.length) rr = options.filter((r) => r.instrument === inst && r.region === region);
       return uniq(rr.flatMap((r) => r.universes));
     },
-  }), [ctx, options, datasets, fields, selDatasets, selFields, pending, evolutionPending, flow]);
+  }), [ctx, options, datasets, fields, selDatasets, selFields, pending, evolutionPending, flow,transferStudy]);
 
   return <ResearchCtx.Provider value={value}>{children}</ResearchCtx.Provider>;
 }

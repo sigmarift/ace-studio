@@ -136,7 +136,7 @@ def _valid_operator_names() -> set:
         return set()
 
 
-def field_intel(*, fields, categories, region, delay, instrument, universe, mode, n, max_operators, progress) -> dict:
+def field_intel(*, fields, categories, region, delay, instrument, universe, mode, n, max_operators, transfer_context=None, progress) -> dict:
     """Strategy Lab: semantic + AI analysis of the SELECTED datafields. For each field (single mode)
     or field pairing (multi mode) it proposes an economically-sound hypothesis and the exact operators
     to build it — matched to the field's data nature and drawn ONLY from the operator atlas. The union
@@ -165,7 +165,9 @@ def field_intel(*, fields, categories, region, delay, instrument, universe, mode
         "You are a senior quant researcher doing SEMANTIC analysis of a WorldQuant BRAIN datafield "
         "selection. For each field, reason from what its DESCRIPTION and DATA NATURE actually measure, "
         "then propose a hypothesis that makes genuine economic sense for it.\n"
-        f"Region {region}, universe {universe}, delay {delay}, {instrument}.\n" + d0 +
+        f"Region {region}, universe {universe}, delay {delay}, {instrument}.\n" +
+        (("TRANSFER STUDY: the hypothesis must preserve its economic meaning and expected sign across every "
+          "verified context: " + ", ".join(f"{x.get('region')} D{x.get('delay')} {x.get('universe')}" for x in transfer_context) + ".\n") if transfer_context else "") + d0 +
         f"{slot}\n"
         f"Propose {n} DISTINCT hypotheses. For EACH, name the exact operators to build it — matched to the "
         "field's data nature (continuous/ratio -> rank/zscore/regression + ts momentum/reversal; count -> "

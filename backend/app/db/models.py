@@ -251,6 +251,50 @@ class SimResult(Base):
     inversion_candidate: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
     evidence_json: Mapped[str] = mapped_column(Text, default="{}")
     metrics_json: Mapped[str] = mapped_column(Text, default="{}")
+    transfer_study_id: Mapped[int] = mapped_column(Integer, default=0, index=True)
+
+
+class TransferStudy(Base):
+    """Persistent cross-market or D0/D1 research protocol and its exact shared data."""
+    __tablename__ = "transfer_studies"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    created_at: Mapped[float] = mapped_column(Float, default=_now, index=True)
+    updated_at: Mapped[float] = mapped_column(Float, default=_now)
+    name: Mapped[str] = mapped_column(String, default="Transfer study")
+    mode: Mapped[str] = mapped_column(String, default="regions")
+    instrument: Mapped[str] = mapped_column(String, default="EQUITY")
+    status: Mapped[str] = mapped_column(String, default="draft", index=True)
+    active: Mapped[bool] = mapped_column(Boolean, default=True, index=True)
+    current_stage: Mapped[str] = mapped_column(String, default="setup")
+    active_job_id: Mapped[str] = mapped_column(String, default="")
+    contexts_json: Mapped[str] = mapped_column(Text, default="[]")
+    datasets_json: Mapped[str] = mapped_column(Text, default="[]")
+    selected_datasets_json: Mapped[str] = mapped_column(Text, default="[]")
+    fields_json: Mapped[str] = mapped_column(Text, default="[]")
+    selected_fields_json: Mapped[str] = mapped_column(Text, default="[]")
+    checkpoints_json: Mapped[str] = mapped_column(Text, default="{}")
+    settings_json: Mapped[str] = mapped_column(Text, default="{}")
+
+
+class TransferCandidate(Base):
+    __tablename__ = "transfer_candidates"
+    __table_args__ = (UniqueConstraint("study_id", "fingerprint", name="uq_transfer_candidate"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    study_id: Mapped[int] = mapped_column(Integer, index=True)
+    created_at: Mapped[float] = mapped_column(Float, default=_now, index=True)
+    expression: Mapped[str] = mapped_column(Text)
+    fingerprint: Mapped[str] = mapped_column(String, index=True)
+    origin: Mapped[str] = mapped_column(String, default="research")
+    lineage_json: Mapped[str] = mapped_column(Text, default="{}")
+
+
+class AccountOptionCache(Base):
+    __tablename__ = "account_option_cache"
+    key: Mapped[str] = mapped_column(String, primary_key=True, default="active")
+    updated_at: Mapped[float] = mapped_column(Float, default=_now)
+    payload_json: Mapped[str] = mapped_column(Text, default="[]")
 
 
 class OperatorRef(Base):

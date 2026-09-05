@@ -98,6 +98,7 @@ export function Generation() {
   const fetchedIds = R.datasets.map((d) => d.id.toLowerCase());
   const missingDs = reqDatasets.filter((d) => !fetchedIds.includes(d.toLowerCase()));
   const fieldPayload = () => selFields.map((f) => ({ id: f.id, type: f.type, description: f.description, dataset_id: f.dataset_id }));
+  const transferNote=R.transferStudy?`TRANSFER STUDY: this idea must preserve its economic meaning and expected sign across ${R.transferStudy.contexts.map(x=>`${x.region} D${x.delay} ${x.universe}`).join(", ")}. Use only the verified common fields.`:"";
 
   async function refreshSaved() {
     const d = await api.get<any>("/research/hypotheses");
@@ -130,7 +131,7 @@ export function Generation() {
     if (!alphaId.trim()) return toast("Enter a BRAIN alpha ID.", "warn");
     setAlphaBusy(true);
     const start = await api.post<any>("/research/replicate", { alpha_id: alphaId.trim(), fields: fieldPayload(),
-      categories: fieldCategory, region: R.ctx.region, delay: R.ctx.delay, instrument: R.ctx.instrument, goal, n: hypN });
+      categories: fieldCategory, region: R.ctx.region, delay: R.ctx.delay, instrument: R.ctx.instrument, goal:[goal,transferNote].filter(Boolean).join("\n"), n: hypN });
     if (start.error || !start.job_id) { setAlphaBusy(false); return toastErr(start.error || "Could not start."); }
     let s: any = {}; for (;;) { s = await api.get(`/research/jobs/${start.job_id}`); if (s.status !== "running") break; await new Promise((r) => setTimeout(r, 1400)); }
     setAlphaBusy(false); if (s.status !== "done") return toastErr(s.error || s.status);
@@ -184,7 +185,7 @@ export function Generation() {
   async function composeFromHyps(list: Hyp[]) {
     const usable = list.filter((h) => h.idea);
     if (!usable.length) return;
-    const body =
+    const body = (transferNote?transferNote+"\n\n":"")+
       "Build alphas that TEST each of the researched hypotheses below. Focus on the HYPOTHESIS " +
       "(the economic mechanism) — any example expression only ILLUSTRATES the idea and is NOT a field " +
       "restriction. Use whichever of the selected datafields best express each hypothesis, drawing on " +
@@ -219,7 +220,7 @@ export function Generation() {
     const start = await api.post<{ job_id: string; error?: string }>("/research/run", {
       category, region: R.ctx.region, delay: R.ctx.delay, instrument: R.ctx.instrument,
       dataset_names: dsNames, fields: selFields.map((f) => ({ id: f.id, type: f.type, description: f.description })),
-      categories: fieldCategory, goal, paper_text: paperText, paper_name: paperName, paper_is_community: community,
+      categories: fieldCategory, goal:[goal,transferNote].filter(Boolean).join("\n"), paper_text: paperText, paper_name: paperName, paper_is_community: community,
       mode: rMode, max_operators: maxOps, n: hypN, economic_review: econ, general,
     });
     if (start.error || !start.job_id) { setRBusy(false); return toastErr(start.error || "Could not start."); }
@@ -247,7 +248,7 @@ export function Generation() {
     if (!selFields.length) return toast("Select datafields in the Data Explorer first.", "warn");
     setRewriteBusy(true);
     const start = await api.post<any>("/generate/rewrite", {
-      prompt, region: R.ctx.region, delay: R.ctx.delay, instrument: R.ctx.instrument, universe: R.ctx.universe,
+      prompt:[prompt,transferNote].filter(Boolean).join("\n\n"), region: R.ctx.region, delay: R.ctx.delay, instrument: R.ctx.instrument, universe: R.ctx.universe,
       dataset_names: dsNames, fields: fieldPayload(), categories: fieldCategory, max_operators: maxOps, n,
     });
     if (start.error || !start.job_id) { setRewriteBusy(false); return toastErr(start.error || "Could not start."); }
@@ -290,7 +291,7 @@ export function Generation() {
     if (missingDs.length) return toast(`Fetch the required dataset(s) first: ${missingDs.join(", ")}.`, "warn");
     setBusy(true); setValid([]); setRejected([]);
     const start = await api.post<{ job_id: string; error?: string }>("/generate/run", {
-      mode, prompt, region: R.ctx.region, delay: R.ctx.delay, instrument: R.ctx.instrument,
+      mode, prompt:[prompt,transferNote].filter(Boolean).join("\n\n"), region: R.ctx.region, delay: R.ctx.delay, instrument: R.ctx.instrument,
       universe: R.ctx.universe, dataset_names: dsNames, fields: fieldPayload(),
       categories: fieldCategory, max_operators: maxOps, n, economic_review: econ,
       allowed_operators: allowedOps,

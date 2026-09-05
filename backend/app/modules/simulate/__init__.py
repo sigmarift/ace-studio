@@ -12,6 +12,11 @@ from pydantic import BaseModel
 from app.core.jobs import jobs
 from app.simulation import service
 from app.brain import engine
+from app.db.base import SessionLocal
+from app.db import models as M
+import json, hashlib, re, time
+from sqlalchemy import select
+from app.generation.service import _leaf_idents
 
 PREFIX = "/api/simulate"
 router = APIRouter()
@@ -107,6 +112,68 @@ def run(req: SimReq):
             progress=progress, should_cancel=should_cancel)
 
     return {"job_id": jobs.submit("simulate", task)}
+
+
+class TransferSimReq(BaseModel):
+    study_id: int
+    expressions: list[str]
+    neutralizations: list[str] = ["INDUSTRY"]
+    decay: int = 4
+    truncation: float = .08
+    test_period: str = "P0Y0M0D"
+    concurrency: int = 3
+    limit_of_multi: int = 10
+    tag: str = ""
+    winner_tag: str = ""
+    check_submission: bool = False
+
+
+def _transfer_row(study_id:int):
+    with SessionLocal() as db:
+        row=db.get(M.TransferStudy,study_id)
+        if not row or not row.active: raise HTTPException(404,"Active transfer study not found.")
+        contexts=json.loads(row.contexts_json or "[]")
+        if row.status!="ready" or not json.loads(row.selected_fields_json or "[]"):
+            raise HTTPException(409,"Finish the shared-field comparison before simulation.")
+        return row.instrument,contexts,set(json.loads(row.selected_fields_json or "[]"))
+
+
+@router.post("/transfer/estimate")
+def transfer_estimate(req:TransferSimReq):
+    _,contexts,_=_transfer_row(req.study_id)
+    expressions=list(dict.fromkeys(x.strip() for x in req.expressions if x.strip()))
+    return {"study_id":req.study_id,"expressions":len(expressions),"contexts":contexts,
+            "neutralizations":len(req.neutralizations or ["INDUSTRY"]),
+            "configurations":len(expressions)*len(contexts)*max(1,len(req.neutralizations))}
+
+
+@router.post("/transfer/run")
+def transfer_run(req:TransferSimReq):
+    if not req.expressions: raise HTTPException(400,"No expressions to simulate.")
+    instrument,contexts,allowed_fields=_transfer_row(req.study_id)
+    universal={"open","close","high","low","volume","vwap","returns","cap","adv20","industry","subindustry","sector","market","country","exchange","currency"}
+    unknown=sorted(set().union(*(_leaf_idents(x) for x in req.expressions))-allowed_fields-universal)
+    if unknown: raise HTTPException(400,f"Expressions contain fields outside this transfer study: {', '.join(unknown[:12])}")
+    try: engine.require_session_window(600)
+    except engine.SessionExpired as exc: raise HTTPException(409,str(exc))
+    with SessionLocal() as db:
+        for expression in dict.fromkeys(x.strip() for x in req.expressions if x.strip()):
+            fp=hashlib.sha256(re.sub(r"\s+","",expression).lower().encode()).hexdigest()
+            if not db.scalar(select(M.TransferCandidate).where(M.TransferCandidate.study_id==req.study_id,M.TransferCandidate.fingerprint==fp)):
+                db.add(M.TransferCandidate(study_id=req.study_id,expression=expression,fingerprint=fp,origin="simulation"))
+        study=db.get(M.TransferStudy,req.study_id); study.status="simulating"; study.updated_at=time.time(); db.commit()
+    def task(progress,should_cancel):
+        try:
+            return service.run_transfer_study(study_id=req.study_id,expressions=req.expressions,contexts=contexts,
+                instrument=instrument,neutralizations=req.neutralizations,decay=req.decay,truncation=req.truncation,
+                test_period=req.test_period,concurrency=req.concurrency,limit_of_multi=req.limit_of_multi,
+                tag=req.tag,winner_tag=req.winner_tag,check_submission=req.check_submission,
+                progress=progress,should_cancel=should_cancel)
+        finally:
+            with SessionLocal() as db:
+                study=db.get(M.TransferStudy,req.study_id)
+                if study: study.status="ready"; study.updated_at=time.time(); db.commit()
+    return {"job_id":jobs.submit("transfer-simulation",task)}
 
 
 class SweepReq(BaseModel):

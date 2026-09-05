@@ -157,7 +157,7 @@ def run_simulation(*, expressions, region, delay, universes, neutralizations, de
                    concurrency, limit_of_multi, max_turnover, min_sharpe, min_fitness, max_corr,
                    tag, winner_tag, winner_color, tag_winners_above,
                    check_submission, get_pnl, get_stats, progress, should_cancel, instrument="EQUITY",
-                   randomize=False, range_from=1, range_to=0) -> dict:
+                   randomize=False, range_from=1, range_to=0, transfer_study_id=0) -> dict:
     import multiprocessing
     s = engine.require_session()
     test_period = normalize_test_period(test_period)
@@ -326,6 +326,7 @@ def run_simulation(*, expressions, region, delay, universes, neutralizations, de
                                tests_failed=tests_failed, passed_gate=ok_gate,
                                gate_reasons=json.dumps(reasons), n_ops=n_ops, tagged=tag_used,
                                test_period=test_period, inversion_candidate=inversion_candidate,
+                               transfer_study_id=int(transfer_study_id or 0),
                                metrics_json=json.dumps({k: (_num(v) if hasattr(v, "item") else v)
                                                         for k, v in d.items()}, default=str)))
             db.commit()
@@ -340,7 +341,7 @@ def run_simulation(*, expressions, region, delay, universes, neutralizations, de
 
         if ok_gate:
             passed += 1
-        rows.append({"alpha_id": aid, "expr": expr, "universe": settings.get("universe"),
+        rows.append({"alpha_id": aid, "expr": expr, "region":region,"delay":delay,"universe": settings.get("universe"),
                      "neutralization": settings.get("neutralization"), "sharpe": sharpe,
                      "fitness": fitness, "turnover": turn, "returns": returns, "margin": margin,
                      "drawdown": drawdown, "self_corr": self_c, "prod_corr": prod_c,
@@ -354,6 +355,46 @@ def run_simulation(*, expressions, region, delay, universes, neutralizations, de
     return {"configs": len(alpha_list), "simulated": len(rows), "passed": passed, "tagged": tagged,
             "cancelled": cancelled, "errors": errors[:20], "thresholds": {"sharpe": thr_sharpe, "fitness": thr_fit},
             "results": rows}
+
+
+def run_transfer_study(*, study_id, expressions, contexts, instrument, neutralizations, decay,
+                       truncation, test_period, concurrency, limit_of_multi, tag, winner_tag,
+                       check_submission, progress, should_cancel) -> dict:
+    """Evaluate one immutable expression set under every verified study context."""
+    groups=[]; total=len(contexts); all_results=[]
+    for i,ctx in enumerate(contexts):
+        if should_cancel(): break
+        region,delay,universe=ctx["region"],int(ctx["delay"]),ctx["universe"]
+        progress(total=total,done=i,message=f"transfer · {region} D{delay} · {universe}")
+        thresholds=gate_thresholds(delay)
+        try:
+            valid=_valid_neuts(instrument,region,neutralizations)
+            result=run_simulation(expressions=expressions,region=region,delay=delay,instrument=instrument,
+                universes=[universe],neutralizations=valid,decay=decay,truncation=truncation,
+                test_period=test_period,pasteurization="ON",unit_handling="VERIFY",nan_handling="OFF",
+                max_trade="OFF",visualization=False,concurrency=concurrency,limit_of_multi=limit_of_multi,
+                max_turnover=.70,min_sharpe=thresholds["sharpe"],min_fitness=thresholds["fitness"],max_corr=.70,
+                tag=tag,winner_tag=winner_tag,winner_color="GREEN",tag_winners_above=1,
+                check_submission=check_submission,get_pnl=False,get_stats=False,
+                progress=lambda **kw: progress(total=total,done=i,message=f"{region} D{delay} · {kw.get('message','simulating')}"),
+                should_cancel=should_cancel,transfer_study_id=study_id)
+            group={"context":ctx,"simulated":result.get("simulated",0),"passed":result.get("passed",0),
+                   "errors":result.get("errors",[]),"results":result.get("results",[])}
+            all_results.extend(group["results"]); groups.append(group)
+        except Exception as exc:
+            groups.append({"context":ctx,"simulated":0,"passed":0,"error":str(exc).splitlines()[0][:200]})
+        progress(total=total,done=i+1)
+    # Cross-context evidence per expression makes transferability explicit.
+    evidence=[]
+    for expr in dict.fromkeys(expressions):
+        rows=[x for x in all_results if x.get("expr")==expr]
+        sharpes=[x["sharpe"] for x in rows if x.get("sharpe") is not None]
+        evidence.append({"expression":expr,"contexts_tested":len(rows),"contexts_passed":sum(bool(x.get("passed")) for x in rows),
+            "direction_consistent":not sharpes or all(x>=0 for x in sharpes) or all(x<=0 for x in sharpes),
+            "min_sharpe":min(sharpes) if sharpes else None,"max_sharpe":max(sharpes) if sharpes else None,
+            "mean_sharpe":sum(sharpes)/len(sharpes) if sharpes else None})
+    return {"study_id":study_id,"contexts":groups,"results":all_results,"transfer_evidence":evidence,
+            "simulated":len(all_results),"passed":sum(bool(x.get("passed")) for x in all_results)}
 
 
 def run_cross_region_sweep(*, expressions, regions, delay, instrument, neutralizations, decay,
@@ -507,6 +548,7 @@ def list_results(limit: int = 200) -> dict:
                 "reasons": json.loads(r.gate_reasons or "[]"), "tag": r.tagged,
                 "test_period": r.test_period or "P0Y0M0D",
                 "inversion_candidate": bool(r.inversion_candidate),
+                "transfer_study_id": int(r.transfer_study_id or 0),
                 "suggested_expression": f"-({r.expression})" if r.inversion_candidate else "",
                 "evidence": json.loads(r.evidence_json or "{}"),
                 "metrics": json.loads(r.metrics_json or "{}")} for r in rows]

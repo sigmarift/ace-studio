@@ -43,3 +43,7 @@
 .hypothesis-protocol{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px 12px;margin-top:7px;padding-top:7px;border-top:1px solid var(--line);font-size:10px;color:var(--mut)}
 .hypothesis-protocol span{display:grid;grid-template-columns:58px 1fr;gap:5px}.hypothesis-protocol b{color:var(--text)}
 .research-funnel{display:grid;grid-template-columns:repeat(5,1fr);border-bottom:1px solid var(--line)}.research-funnel>div{position:relative;padding:8px 16px;border-right:1px solid var(--line);display:flex;align-items:baseline;gap:8px}.research-funnel small{color:var(--mut);text-transform:uppercase;font-size:9px}.research-funnel b{font-size:16px;color:var(--acc)}.research-funnel i{position:absolute;right:-5px;z-index:2;color:var(--mut)}
+
+.field-result code.selected{border-color:var(--acc);background:var(--acc-weak);color:var(--acc);cursor:pointer}.field-result footer{display:flex;justify-content:flex-end;gap:6px;flex-wrap:wrap}.field-result footer .btn{float:none}
+
+.study-switcher{display:grid;grid-template-columns:1fr auto;gap:6px;margin-bottom:7px}.study-switcher select{min-width:0}

@@ -49,7 +49,7 @@ class JobManager:
         def run():
             try:
                 last_session_check = [0.0]
-                protected = kind in {"simulate", "batch-queue", "cross-region-sweep", "walk-forward", "evolution-study", "market-transfer"}
+                protected = kind in {"simulate", "batch-queue", "cross-region-sweep", "walk-forward", "evolution-study", "market-transfer", "transfer-simulation"}
                 def guarded_cancel():
                     if protected and not ev.is_set() and time.time() - last_session_check[0] >= 15:
                         last_session_check[0] = time.time()

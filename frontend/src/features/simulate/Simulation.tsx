@@ -50,7 +50,7 @@ export function Simulation() {
   const [res, setRes] = usePersistentState<any | null>("sim:res", null);
   const [jobId, setJobId] = usePersistentState<string>("sim:job", "");
   const [estimate,setEstimate]=useState<any>(null);
-  const [transferStudy]=useState<any>(()=>{try{return JSON.parse(localStorage.getItem("ace2:sim:transfer-study")||"null")}catch{return null}});
+  const transferStudy=R.transferStudy;
   const jobRef = useRef<string>(jobId);
   jobRef.current = jobId;
 
@@ -110,7 +110,7 @@ export function Simulation() {
 
   const allExprs = expr.split("\n").map((s) => s.trim()).filter(Boolean);
   const exprs = allExprs;   // range now applies at the CONFIG level (backend), not to expressions
-  const totalConfigs = allExprs.length * Math.max(1, unis.length) * Math.max(1, neuts.length);
+  const totalConfigs = allExprs.length * Math.max(1, transferStudy?.contexts?.length||unis.length) * Math.max(1, neuts.length);
 
   async function poll(id: string) {
     let s: any = {};
@@ -135,27 +135,21 @@ export function Simulation() {
     setExpr(failed.join("\n"));
     run(failed);
   }
-  async function estimateRun(){if(!exprs.length)return toast("Add expressions first.","warn");const d=await api.post<any>("/simulate/estimate",{expressions:exprs,region:R.ctx.region,delay:R.ctx.delay,instrument:R.ctx.instrument,universes:unis,neutralizations:neuts,decay,truncation:trunc,test_period:testPeriod,concurrency:conc,limit_of_multi:multi});if(d.error)return toastErr(d.error);setEstimate(d)}
+  async function estimateRun(){if(!exprs.length)return toast("Add expressions first.","warn");const path=transferStudy?"/simulate/transfer/estimate":"/simulate/estimate";const payload=transferStudy?{study_id:transferStudy.id,expressions:exprs,neutralizations:neuts,decay,truncation:trunc,test_period:testPeriod,concurrency:conc,limit_of_multi:multi}:{expressions:exprs,region:R.ctx.region,delay:R.ctx.delay,instrument:R.ctx.instrument,universes:unis,neutralizations:neuts,decay,truncation:trunc,test_period:testPeriod,concurrency:conc,limit_of_multi:multi};const d=await api.post<any>(path,payload);if(d.error)return toastErr(d.error);setEstimate(d)}
 
   async function run(override?: string[]) {
     const list = override && override.length ? override : exprs;
     if (!list.length) return toast("Add expressions (from Generation, or paste).", "warn");
     if (!unis.length || !neuts.length) return toast("Pick at least one universe and neutralization.", "warn");
     // Quota estimate: configs = expr × universes × neutralizations, then the config range/randomize.
-    const total = list.length * unis.length * neuts.length;
+    const total = list.length * (transferStudy?.contexts?.length||unis.length) * neuts.length;
     const eff = Math.max(0, (rangeTo > 0 ? Math.min(rangeTo, total) : total) - Math.max(0, rangeFrom - 1));
     if (eff > 300 && !window.confirm(`This will run about ${eff} simulations (of ${total} configs${rnd ? ", randomized" : ""}). That can take a while and use BRAIN quota. Continue?`)) return;
     localStorage.setItem("ace2-tag", tag); localStorage.setItem("ace2-winnertag", winnerTag);
     setBusy(true); setRes(null); setProg({ done: 0, total: 0, msg: "starting…" });
-    const start = await api.post<{ job_id: string; error?: string }>("/simulate/run", {
-      expressions: list, region: R.ctx.region, delay: R.ctx.delay, instrument: R.ctx.instrument, universes: unis, neutralizations: neuts,
-      decay, truncation: trunc, test_period: testPeriod, concurrency: conc, limit_of_multi: multi,
-      randomize: rnd, range_from: rangeFrom, range_to: rangeTo,
-      pasteurization: pasteur, nan_handling: nanH, max_trade: maxTrade, unit_handling: "VERIFY",
-      min_sharpe: gate.sharpe, min_fitness: gate.fitness,
-      max_turnover: gate.max_turnover, max_corr: gate.max_corr, tag, winner_tag: winnerTag,
-      tag_winners_above: winAbove, check_submission: checkSub,
-    });
+    const endpoint=transferStudy?"/simulate/transfer/run":"/simulate/run";
+    const payload=transferStudy?{study_id:transferStudy.id,expressions:list,neutralizations:neuts,decay,truncation:trunc,test_period:testPeriod,concurrency:conc,limit_of_multi:multi,tag,winner_tag:winnerTag,check_submission:checkSub}:{expressions:list,region:R.ctx.region,delay:R.ctx.delay,instrument:R.ctx.instrument,universes:unis,neutralizations:neuts,decay,truncation:trunc,test_period:testPeriod,concurrency:conc,limit_of_multi:multi,randomize:rnd,range_from:rangeFrom,range_to:rangeTo,pasteurization:pasteur,nan_handling:nanH,max_trade:maxTrade,unit_handling:"VERIFY",min_sharpe:gate.sharpe,min_fitness:gate.fitness,max_turnover:gate.max_turnover,max_corr:gate.max_corr,tag,winner_tag:winnerTag,tag_winners_above:winAbove,check_submission:checkSub};
+    const start = await api.post<{ job_id: string; error?: string }>(endpoint,payload);
     if (start.error || !start.job_id) { setBusy(false); return toastErr(start.error || "Could not start."); }
     setJobId(start.job_id);
     poll(start.job_id);
@@ -245,17 +239,15 @@ export function Simulation() {
       {/* settings */}
       <div className="panel" style={{ padding: 14 }}>
         <div className="dx-head"><b>Simulation</b>
-          <span className="mut">{R.ctx.region} · D{R.ctx.delay} · {exprs.length}{exprs.length !== allExprs.length ? ` of ${allExprs.length}` : ""} expr</span>
+          <span className="mut">{transferStudy?`${transferStudy.contexts.length}-context transfer study`: `${R.ctx.region} · D${R.ctx.delay}`} · {exprs.length}{exprs.length !== allExprs.length ? ` of ${allExprs.length}` : ""} expr</span>
           <button className="btn ghost sm" style={{marginLeft:"auto"}} onClick={estimateRun}>Estimate & inspect queue</button>
           {busy ? <span className="badge ok" style={{ marginLeft: "auto" }}>running</span> : null}</div>
-        {transferStudy?<div className="cost-readout"><b>{transferStudy.mode==="regions"?"Cross-region":"D0/D1"} verified field study · {transferStudy.contexts?.length||0} contexts · {transferStudy.field_ids?.length||0} common fields</b><span>Expressions entered here are preflighted again before the selected transfer sweep runs.</span></div>:null}
+        {transferStudy?<div className="cost-readout"><b>{transferStudy.mode==="regions"?"Cross-region":"D0/D1"} automatic mode · {transferStudy.contexts.length} contexts · {transferStudy.selected_field_ids.length} common fields</b><span>{transferStudy.contexts.map((x:any)=>`${x.region} D${x.delay} ${x.universe}`).join(" · ")}. Every expression runs in every context automatically.</span></div>:null}
         {estimate?<div className="cost-readout"><b>{estimate.expressions} expressions × {unis.length} universes × {neuts.length} neutralizations = {estimate.configurations} configurations</b><span>{estimate.new_configurations} new · {estimate.reusable} exact local matches · {estimate.batches} batches</span></div>:null}
         <label className="fld"><span>Expressions (One Per Line — From Generation)</span>
           <textarea value={expr} onChange={(e) => setExpr(e.target.value)} style={{ minHeight: 92 }} /></label>
 
-        <label style={{ fontSize: 11, color: "var(--mut)", marginTop: 8, display: "block" }}>Universes</label>
-        <div className="dx-filters wrap">{universes.map((u) =>
-          <span key={u} className={"pill" + (unis.includes(u) ? " on" : "")} onClick={() => toggle(unis, u, setUnis)}>{u}</span>)}</div>
+        {!transferStudy?<><label style={{ fontSize: 11, color: "var(--mut)", marginTop: 8, display: "block" }}>Universes</label><div className="dx-filters wrap">{universes.map((u) => <span key={u} className={"pill" + (unis.includes(u) ? " on" : "")} onClick={() => toggle(unis, u, setUnis)}>{u}</span>)}</div></>:<div className="context-ledger">{transferStudy.contexts.map((x:any,i:number)=><div key={`${x.region}-${x.delay}`}><i>{i+1}</i><span><b>{x.region} · D{x.delay}</b><small>{x.universe}</small></span></div>)}</div>}
         <label style={{ fontSize: 11, color: "var(--mut)" }}>Neutralizations</label>
         <div className="dx-filters wrap">{neutOpts.map((nu) =>
           <span key={nu} className={"pill" + (neuts.includes(nu) ? " on" : "")} onClick={() => toggle(neuts, nu, setNeuts)}>{nu}</span>)}</div>
@@ -345,7 +337,9 @@ export function Simulation() {
                     <td className="mut" style={{ fontSize: 11 }}>{r.universe}<br />{r.neutralization}</td>
                     <td className="mut" style={{ fontSize: 11 }}>{(r.reasons || []).join(", ")}</td>
                   </tr>))}</tbody></table>}
+          {res?.transfer_evidence?.length?<><div className="section" style={{marginTop:12}}>Transferability evidence</div><table><thead><tr><th>Expression</th><th>Contexts</th><th>Passed</th><th>Direction</th><th>Sharpe range</th></tr></thead><tbody>{res.transfer_evidence.map((x:any)=><tr key={x.expression}><td><AlphaCell expr={x.expression} max={42}/></td><td>{x.contexts_tested}/{transferStudy?.contexts.length}</td><td>{x.contexts_passed}</td><td className={x.direction_consistent?"good":"bad"}>{x.direction_consistent?"consistent":"sign changed"}</td><td>{num(x.min_sharpe)} → {num(x.max_sharpe)}</td></tr>)}</tbody></table></>:null}
 
+          {!transferStudy?<>
           <div className="section" style={{ fontSize: 11, color: "var(--mut)", textTransform: "uppercase", letterSpacing: ".5px", marginTop: 14 }}>Cross-Region Sweep</div>
           <div className="mut" style={{ fontSize: 12, marginBottom: 6 }}>Run the same {exprs.length} expression(s) across other regions to diversify fast. Each region first has its <b>datafields verified against BRAIN</b> (in a valid universe); regions missing a field are skipped, not guessed.</div>
           {compatibleRegions.length?<div className="dx-head" style={{marginBottom:6}}><span className="badge ok">{compatibleRegions.length} catalog-compatible region(s)</span><button className="btn ghost sm" onClick={()=>setSweepRegions(compatibleRegions)}>Select compatible</button></div>:<div className="mut" style={{fontSize:11,marginBottom:6}}>Sync the selected datasets and fields in other regions to identify exact local transfer candidates.</div>}
@@ -366,6 +360,7 @@ export function Simulation() {
                     : rg.skipped ? <span style={{ color: "var(--warn)" }}>skipped · missing {(rg.missing || []).join(", ")}</span>
                       : rg.simulated}</td></tr>))}</tbody></table> : null}
 
+          </>:null}
           <div className="section" style={{ fontSize: 11, color: "var(--mut)", textTransform: "uppercase", letterSpacing: ".5px", marginTop: 14 }}>Batch Queue (Run Sequentially, Unattended)</div>
           <div className="dx-filters">
             <button className="btn ghost sm" onClick={enqueue}>+ Add Current ({exprs.length})</button>
@@ -378,7 +373,7 @@ export function Simulation() {
               <tr key={i}><td>{b.label}</td><td style={{ color: b.passed ? "var(--ok)" : undefined }}>{b.error || b.skipped ? "—" : b.passed}</td>
                 <td className="mut">{b.error ? <span style={{ color: "var(--bad)", fontSize: 11 }}>{b.error}</span> : b.skipped || b.simulated}</td></tr>))}</tbody></table> : null}
 
-          {hasBothDelays ? <>
+          {!transferStudy&&hasBothDelays ? <>
           <div className="section" style={{ fontSize: 11, color: "var(--mut)", textTransform: "uppercase", letterSpacing: ".5px", marginTop: 14 }}>Walk-Forward (Both Delays)</div>
           <div className="mut" style={{ fontSize: 12, marginBottom: 6 }}>Run the expressions at delay 1 AND delay 0 in {R.ctx.region} — an alpha that passes both is far more robust.</div>
           <button className="btn ghost sm" onClick={runWalkForward} disabled={wfBusy || busy}>{wfBusy ? <><span className="spin" /> Running…</> : "▶ Walk-Forward Check"}</button>

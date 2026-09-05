@@ -36,7 +36,15 @@ from sqlalchemy import desc, select, func
 # ── registry / validator ─────────────────────────────────────────────────────────────
 
 def _registry(scope: str = "REGULAR") -> V.OperatorRegistry:
-    ops = engine.operators_df()
+    # Operator Atlas is the durable account-specific registry and includes user corrections. Use
+    # it first so syntax validation never depends on network availability; use BRAIN only before
+    # the Atlas has been seeded.
+    import pandas as pd
+    with SessionLocal() as db:
+        rows=db.scalars(select(M.OperatorRef).where(M.OperatorRef.scope==scope)).all()
+        ops=pd.DataFrame([{"name":x.name,"scope":x.scope,"definition":x.signature} for x in rows])
+    if ops.empty:
+        ops = engine.operators_df()
     df = ops[ops["scope"] == scope] if ("scope" in ops.columns and (ops["scope"] == scope).any()) else ops
     return V.OperatorRegistry.from_dataframe(df)
 

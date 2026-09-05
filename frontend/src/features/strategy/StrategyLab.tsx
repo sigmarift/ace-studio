@@ -40,6 +40,7 @@ export function StrategyLab() {
       fields: selFields.map((f) => ({ id: f.id, type: f.type, description: f.description, dataset_id: f.dataset_id })),
       categories: fieldCategory, region: R.ctx.region, delay: R.ctx.delay, instrument: R.ctx.instrument,
       universe: R.ctx.universe, mode, n, max_operators: maxOps,
+      transfer_context:R.transferStudy?.contexts||[],
     });
     if (start.error || !start.job_id) { setBusy(false); return toastErr(start.error || "Could not start."); }
     let s: any = {}; for (; ;) { s = await api.get(`/strategy/jobs/${start.job_id}`); if (s.status !== "running") break; await new Promise((r) => setTimeout(r, 1400)); }
@@ -55,7 +56,7 @@ export function StrategyLab() {
   function compose() {
     if (!chosen.length) return toast("Keep at least one hypothesis to compose.", "warn");
     const usedFields = [...new Set(chosen.flatMap((it) => it.fields))];
-    const body =
+    const body = (R.transferStudy?`TRANSFER STUDY: preserve economic meaning and expected sign across ${R.transferStudy.contexts.map(x=>`${x.region} D${x.delay} ${x.universe}`).join(", ")}. Use only the verified common fields.\n\n`:"")+
       "Build WorldQuant FastExpr alphas that TEST each hypothesis below. Use ONLY the operators listed " +
       "and ONLY the provided datafields — do not introduce any other operator or field.\n\n" +
       chosen.map((it, i) =>
