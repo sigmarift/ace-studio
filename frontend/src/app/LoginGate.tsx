@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { api } from "../lib/api";
 import { useSession } from "../lib/session";
 import { useToast } from "../lib/toast";
@@ -26,6 +26,9 @@ function LoginModal({ blocking, renewing, onClose, onDone }: { blocking: boolean
   const [msg, setMsg] = useState("");
   const [url, setUrl] = useState("");
   const [busy, setBusy] = useState(false);
+  const [saved, setSaved] = useState(false);
+  const [changeCredentials, setChangeCredentials] = useState(false);
+  useEffect(() => { api.get<any>("/settings/login/status").then(r => setSaved(!!r.credentials_saved)); }, []);
 
   async function begin(force=false) {
     setBusy(true); setMsg("Contacting BRAIN… (this can take 10–30s)"); setUrl("");
@@ -62,11 +65,11 @@ function LoginModal({ blocking, renewing, onClose, onDone }: { blocking: boolean
           password, or leave them blank to reuse credentials saved on this machine. Complete
           biometrics in your browser when requested, then finish the login here.
         </div>
-
-        <label className="fld"><span>Email (blank uses saved)</span>
-          <input value={email} onChange={(e) => setEmail(e.target.value)} autoFocus /></label>
-        <label className="fld"><span>Password</span>
-          <input type="password" value={pass} onChange={(e) => setPass(e.target.value)} /></label>
+        {saved && !changeCredentials ? <div className="saved-credentials"><b>Saved credentials ready</b><span>Your locally stored BRAIN login will be reused.</span><button className="text-action" onClick={()=>setChangeCredentials(true)}>Use different credentials</button></div> : <>
+          <label className="fld"><span>Email</span><input value={email} onChange={(e) => setEmail(e.target.value)} autoFocus /></label>
+          <label className="fld"><span>Password</span><input type="password" value={pass} onChange={(e) => setPass(e.target.value)} /></label>
+          {saved ? <button className="text-action credential-back" onClick={()=>{setChangeCredentials(false);setEmail("");setPass("")}}>Use saved credentials instead</button> : null}
+        </>}
 
         <div className="steps">
           <button className="btn" onClick={()=>begin()} disabled={busy}>

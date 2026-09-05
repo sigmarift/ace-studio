@@ -11,8 +11,8 @@ const VALID_THEMES = new Set(THEMES.map((item) => item.id));
 
 export function useTheme() {
   const [theme, setThemeState] = useState<string>(() => {
-    const saved = localStorage.getItem("ace2-theme") || "dark";
-    return VALID_THEMES.has(saved) ? saved : "dark";
+    const saved = localStorage.getItem("ace2-theme") || "pixel";
+    return VALID_THEMES.has(saved) ? saved : "pixel";
   });
   useEffect(() => {
     const sync = (event: Event) => {
@@ -27,7 +27,7 @@ export function useTheme() {
     localStorage.setItem("ace2-theme", theme);
   }, [theme]);
   const setTheme = (next: string) => {
-    const safe = VALID_THEMES.has(next) ? next : "dark";
+    const safe = VALID_THEMES.has(next) ? next : "pixel";
     setThemeState(safe);
     window.dispatchEvent(new CustomEvent("ace-theme-change", { detail: safe }));
   };

@@ -317,6 +317,11 @@ def _have_credentials() -> bool:
     return os.path.exists(_CRED_FILE) and os.path.getsize(_CRED_FILE) > 2
 
 
+def credentials_available() -> bool:
+    """Report whether reusable credentials exist without exposing either value."""
+    return _have_credentials()
+
+
 def _write_credentials(email: str, password: str) -> None:
     os.makedirs(os.path.dirname(_CRED_FILE), exist_ok=True)
     with open(_CRED_FILE, "w") as f:

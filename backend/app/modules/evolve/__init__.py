@@ -19,6 +19,8 @@ class StudyReq(BaseModel):
     fields: list[dict]
     categories: dict[str, str] = Field(default_factory=dict)
     scope: str = "selected"
+    field_mode: str = "multiple"
+    primary_field_id: str = ""
     mutation_methods: list[str] = Field(default_factory=lambda: list(service.MUTATION_METHODS))
     lookbacks: list[int] = Field(default_factory=lambda: list(service.WINDOWS))
     preset: str = "balanced"
@@ -42,6 +44,7 @@ def _protocol(req: StudyReq) -> dict:
     if req.preset not in service.PRESETS: raise HTTPException(400, "Unknown search preset.")
     if not req.expressions: raise HTTPException(400, "Add at least one seed expression.")
     if not req.fields: raise HTTPException(400, "Select fields in Data Explorer first.")
+    if req.field_mode not in {"single", "multiple"}: raise HTTPException(400, "Unknown field mode.")
     unknown = set(req.mutation_methods) - set(service.MUTATION_METHODS)
     if unknown: raise HTTPException(400, f"Unknown mutation methods: {', '.join(sorted(unknown))}")
     if not req.mutation_methods: raise HTTPException(400, "Choose at least one evolution method.")
@@ -62,7 +65,11 @@ def _protocol(req: StudyReq) -> dict:
     if req.scope in {"keep", "preserve"}:
         mutations = [x for x in mutations if x != "field"]
     resolved_fields = list(req.fields)
-    if req.scope in {"same_dataset", "same_category"}:
+    if req.field_mode == "single":
+        chosen = req.primary_field_id or str(req.fields[0].get("id") or "")
+        resolved_fields = [f for f in req.fields if str(f.get("id") or "") == chosen]
+        if not resolved_fields: raise HTTPException(400, "Choose one selected field for single-field evolution.")
+    if req.field_mode == "multiple" and req.scope in {"same_dataset", "same_category"}:
         from app.catalog.service import compatible_fields, local_fields
         by_id = {f.get("id"): f for f in resolved_fields}
         if req.scope == "same_dataset":
@@ -78,6 +85,8 @@ def _protocol(req: StudyReq) -> dict:
         resolved_fields = list(by_id.values())
     p.update(expanded)
     p["fields"] = resolved_fields
+    p["field_mode"] = req.field_mode
+    p["primary_field_id"] = resolved_fields[0].get("id") if req.field_mode == "single" else ""
     p["categories"] = {**req.categories,
         **{f["id"]: f.get("category", "") for f in resolved_fields if f.get("id")}}
     atlas = service.operator_atlas_catalog()

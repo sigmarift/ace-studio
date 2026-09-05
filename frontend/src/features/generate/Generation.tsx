@@ -303,10 +303,11 @@ export function Generation() {
 
   return (
     <div className="dx-split generation-page route-workspace" style={{ flex: 1, minHeight: 0 }}>
+      <header className="terminal-title compact-title generation-title"><div><span className="eyebrow">GROUNDED ALPHA RESEARCH</span><h1>Alpha Lab</h1><p>Move from selected data to economic hypotheses, validated expressions, and simulation-ready candidates.</p></div><div className="step-status"><span className={stage==="ideate"?"active":"done"}>1 Research</span><i>→</i><span className={stage==="generate"?"active":""}>2 Generate</span><i>→</i><span className={valid.length?"done":""}>3 Review</span></div></header>
       {/* ── setup ── */}
       <div className="panel" style={{ padding: 14 }}>
         <div className="dx-head">
-          <b>Alpha Lab</b>
+          <b>{stage === "ideate" ? "Research protocol" : "Candidate specification"}</b>
           <span className="mut">{ctxLine}</span>
           {(rBusy || busy) ? <span className="badge ok" style={{ marginLeft: "auto" }}>{rBusy ? "researching" : "generating"}</span> : null}
         </div>

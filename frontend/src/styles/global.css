@@ -178,8 +178,8 @@ tbody tr:hover { background: var(--faint); }
   display: flex; align-items: center; justify-content: center; padding: 20px;
   animation: fadein .14s ease;
 }
-.support-modal{width:min(500px,calc(100vw - 32px));max-height:min(680px,calc(100vh - 40px));padding:18px 20px;border-radius:4px;border-color:var(--line-2);box-shadow:0 24px 80px #000b}
-.support-modal::before{content:"";display:block;height:2px;background:var(--acc);margin:-18px -20px 16px}
+.support-modal{width:min(410px,calc(100vw - 32px));max-height:min(620px,calc(100vh - 40px));padding:16px 18px;border-radius:0;border:0;border-top:2px solid var(--acc);border-bottom:1px solid var(--line-2);box-shadow:0 24px 80px #000b}
+.support-modal::before{display:none}
 .support-modal .dx-head>div:first-child{display:flex;flex-direction:column;gap:2px}
 .support-modal .dx-head b{font-size:17px;color:var(--fg)}
 .modal {

@@ -25,6 +25,8 @@ export function Settings() {
   const [winnerTag, setWinnerTag] = useState(() => localStorage.getItem("ace2-winnertag") || "");
   const [email, setEmail] = useState("");
   const [pass, setPass] = useState("");
+  const [savedBrainCredentials, setSavedBrainCredentials] = useState(false);
+  const [changeBrainCredentials, setChangeBrainCredentials] = useState(false);
   const [loginMsg, setLoginMsg] = useState("");
   const [bioUrl, setBioUrl] = useState("");
   const [pruneSharpe, setPruneSharpe] = useState(0.5);
@@ -35,6 +37,7 @@ export function Settings() {
 
   useEffect(() => { api.get<any>("/update/check").then((d) => { if (!d.error || d.current) setUpd(d); }); }, []);
   useEffect(() => { api.get<any>("/support/status").then((d) => setUsage(d)); }, []);
+  useEffect(() => { api.get<any>("/settings/login/status").then((d) => setSavedBrainCredentials(!!d.credentials_saved)); }, []);
   async function setUsageCounting(enabled:boolean) {
     const d = await api.post<any>("/support/telemetry/preferences", { enabled });
     if (d.error) return toastErr(d.error);
@@ -209,11 +212,12 @@ export function Settings() {
           ) : <div className="mut" style={{ fontSize: 12, color: "var(--ok)" }}>✓ You're on the latest version.</div>}
 
         <div className="dx-head" style={{ marginTop: 14 }}><b>BRAIN session</b></div>
-        <div className="mut" style={{ fontSize: 12, marginBottom: 8 }}>Login is never automatic. Enter your BRAIN details, open the biometrics link, then Finish.</div>
-        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+        <div className="mut" style={{ fontSize: 12, marginBottom: 8 }}>Login is started only when you request it. Complete biometrics in your browser when required.</div>
+        {savedBrainCredentials && !changeBrainCredentials ? <div className="saved-login-row"><span><b>✓ Saved BRAIN credentials available</b><small>The existing local credentials will be reused.</small></span><button className="text-action" onClick={()=>setChangeBrainCredentials(true)}>Use different credentials</button></div> : <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
           <label className="fld"><span>Email (blank uses saved)</span><input value={email} onChange={(e) => setEmail(e.target.value)} /></label>
           <label className="fld"><span>Password</span><input type="password" value={pass} onChange={(e) => setPass(e.target.value)} /></label>
-        </div>
+        </div>}
+        {savedBrainCredentials && changeBrainCredentials ? <button className="text-action" onClick={()=>{setChangeBrainCredentials(false);setEmail("");setPass("")}}>Use saved credentials instead</button> : null}
         <div className="dx-filters" style={{ marginTop: 8 }}>
           <button className="btn sm" onClick={() => beginLogin()}>Begin login</button>
           <button className="btn ghost sm" onClick={completeLogin}>Finish login</button>

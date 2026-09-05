@@ -63,11 +63,11 @@
   --acc-line:   #e07f1e55;
   --acc-fg:     #fffaf3;   /* near-white ink on the deeper amber fill */
 
-  --bg:         #f5f7fa;
-  --bg-2:       #e8edf3;
-  --bg-glow:    #ffffff;
-  --surface:    #ffffff;
-  --surface-2:  #f0f4f8;
+  --bg:         #f2f0eb;
+  --bg-2:       #e8e5de;
+  --bg-glow:    #faf8f3;
+  --surface:    #f8f7f3;
+  --surface-2:  #eceae4;
   --faint:      #0b1a2e08;
   --line:       #0b1a2e1a;
   --line-2:     #0b1a2e2e;
