@@ -64,3 +64,10 @@ def jobs_list(limit: int = 40):
     """All recent background jobs (running first) for the global job tray."""
     from app.core.jobs import jobs
     return {"jobs": jobs.list_recent(limit)}
+
+
+@router.post("/jobs/{job_id}/cancel")
+def cancel_job(job_id: str):
+    """One cancellation endpoint for the global header tray, regardless of job kind."""
+    from app.core.jobs import jobs
+    return {"cancelled": jobs.cancel(job_id)}

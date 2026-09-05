@@ -15,7 +15,7 @@ router = APIRouter()
 
 @router.get("/status")
 def status():
-    state = engine.session_status()
+    state = engine.ui_session_status()
     if state.get("ok") and 0 < int(state.get("remaining") or 0) < 600:
         from app.core.jobs import jobs
         state["cancelled_jobs"] = jobs.cancel_kinds(

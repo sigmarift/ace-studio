@@ -57,7 +57,7 @@ def api_root():
     return {"app": settings.app_name, "version": settings.version, "modules": _loaded}
 
 
-if _DIST.exists():
+if _DIST.is_dir() and (_DIST / "assets").is_dir() and (_DIST / "index.html").is_file():
     # Hash-named assets can cache forever; index.html must not (SPA freshness).
     app.mount("/assets", StaticFiles(directory=_DIST / "assets"), name="assets")
 

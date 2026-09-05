@@ -70,6 +70,8 @@ class SessionExpired(Exception):
 _lock = threading.Lock()
 _cache: dict = {"operators": None, "fields": {}, "options": None}
 _OPTIONS_FILE = _settings.data_dir / "wqb_options.json"
+_ui_session_cache: dict = {}
+_ui_session_refreshing = False
 
 
 # ── session ──────────────────────────────────────────────────────────────────────────
@@ -81,11 +83,49 @@ def session_status() -> dict:
             "remaining_human": sm.format_time(u.get("remaining", 0))}
 
 
+def ui_session_status() -> dict:
+    """Return instantly during startup when a persisted session exists.
+
+    The network validation runs once in a daemon thread and replaces the optimistic
+    state. This keeps the shell responsive when BRAIN's authentication endpoint is slow.
+    """
+    global _ui_session_refreshing
+    now = time.time()
+    stale_answer = None
+    if _ui_session_cache:
+        answer = dict(_ui_session_cache)
+        age = max(0, int(now - float(answer.pop("_cached_at", now))))
+        if answer.get("state") == "valid":
+            answer["remaining"] = max(0, int(answer.get("remaining") or 0) - age)
+            answer["remaining_human"] = sm.format_time(answer["remaining"])
+        if age < 30:
+            return answer
+        stale_answer = answer
+    if not (_SESSION.exists() and _SESSION.stat().st_size > 0):
+        return {"ok": False, "state": "none", "remaining": 0,
+                "remaining_human": "", "status": "Session: none (login required)"}
+    optimistic = {"ok": True, "state": "unknown", "remaining": 0,
+                  "remaining_human": "checking…", "status": "Session: checking in background"}
+    if not _ui_session_refreshing:
+        _ui_session_refreshing = True
+        def refresh_status():
+            global _ui_session_refreshing
+            try:
+                fresh = session_status()
+                _ui_session_cache.clear()
+                _ui_session_cache.update(fresh, _cached_at=time.time())
+            finally:
+                _ui_session_refreshing = False
+        threading.Thread(target=refresh_status, daemon=True).start()
+    return stale_answer or optimistic
+
+
 def session_restart() -> dict:
     with _lock:
         _cache["operators"] = None
         _cache["fields"].clear()
         _cache["options"] = None
+        _ui_session_cache.clear()
     return sm.soft_reset()
 
 

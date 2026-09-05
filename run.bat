@@ -38,7 +38,7 @@ popd
 
 REM ---- Launch: backend FIRST, then wait until it answers, then frontend -----
 echo [run] starting backend on http://127.0.0.1:8766
-start "ACE backend" cmd /c ""%PY%" -m uvicorn app.main:app --app-dir backend --host 127.0.0.1 --port 8766 --reload"
+start "ACE backend" cmd /c ""%PY%" -m uvicorn app.main:app --app-dir backend --host 127.0.0.1 --port 8766 --reload --reload-dir backend"
 
 echo [run] waiting for the backend to come up...
 powershell -NoProfile -Command "$n=0; while($n -lt 90){ try{ (Invoke-WebRequest -UseBasicParsing 'http://127.0.0.1:8766/api' -TimeoutSec 2) | Out-Null; exit 0 }catch{ Start-Sleep -Milliseconds 800; $n++ } }; exit 1"
@@ -53,8 +53,11 @@ pushd frontend
 start "ACE frontend" cmd /c "npm run dev"
 popd
 
-REM give Vite a moment, then open the browser
-timeout /t 4 /nobreak >nul
+REM Open only after Vite can serve the application. A fixed delay races TypeScript/Vite
+REM compilation on slower machines and leaves the browser showing a loading shell.
+echo [run] waiting for the frontend workspace...
+powershell -NoProfile -Command "$n=0; while($n -lt 120){ try{ (Invoke-WebRequest -UseBasicParsing 'http://localhost:5173' -TimeoutSec 2) | Out-Null; exit 0 }catch{ Start-Sleep -Milliseconds 500; $n++ } }; exit 1"
+if errorlevel 1 echo [warn] frontend is still compiling. Open http://localhost:5173 when ready.
 start "" "http://localhost:5173"
 
 echo(

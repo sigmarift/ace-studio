@@ -21,7 +21,7 @@ export interface OptRecord {
 export interface Flow { goal: string; datasets: string[]; promptName: string; promptBody: string; }
 export interface TransferStudy {
   id:number; name:string; mode:"regions"|"delays"; instrument:string; status:string;
-  current_stage:string; active_job_id:string; contexts:Ctx[]; datasets:Dataset[];
+  current_stage:string; active_job_id:string; contexts:(Ctx&{neutralizations?:string[]})[]; datasets:Dataset[];
   selected_dataset_ids:string[]; fields:Field[]; selected_field_ids:string[]; settings?:Record<string,any>;
 }
 
@@ -46,6 +46,7 @@ interface Research {
 
 const DEFAULT_CTX: Ctx = { instrument: "EQUITY", region: "USA", delay: 1, universe: "TOP3000" };
 const KEY = "ace2-research";
+const NORMAL_KEY = "ace2-normal-research";
 
 const ResearchCtx = createContext<Research>(null as unknown as Research);
 export const useResearch = () => useContext(ResearchCtx);
@@ -77,7 +78,7 @@ export function ResearchProvider({ children }: { children: ReactNode }) {
     api.get<any>("/regions/studies/active").then((d)=>{
       const study=d.study as TransferStudy|null; if(!study)return;
       setTransferStudyState(study);
-      if(study.contexts?.[0])setCtxState(study.contexts[0]);
+      if(study.contexts?.[0])setCtxState(c=>({...c,...study.contexts[0],instrument:study.instrument||c.instrument||"EQUITY"}));
       if(study.datasets?.length)setDatasets(study.datasets);
       if(study.fields?.length)setFields(study.fields);
       setSelDatasets(study.selected_dataset_ids||[]);setSelFields(study.selected_field_ids||[]);
@@ -87,20 +88,22 @@ export function ResearchProvider({ children }: { children: ReactNode }) {
   // persist (skip the big datasets/fields arrays if they blow the quota)
   useEffect(() => {
     const snap = { ctx, options, selDatasets, selFields, datasets, fields, pending, flow };
-    try { localStorage.setItem(KEY, JSON.stringify(snap)); }
+    if(transferStudy)return;
+    try { localStorage.setItem(KEY, JSON.stringify(snap)); localStorage.setItem(NORMAL_KEY,JSON.stringify(snap)); }
     catch { try { localStorage.setItem(KEY, JSON.stringify({ ctx, selDatasets, selFields, pending, flow })); } catch {} }
-  }, [ctx, options, selDatasets, selFields, datasets, fields, pending, flow]);
+  }, [ctx, options, selDatasets, selFields, datasets, fields, pending, flow,transferStudy]);
 
   const setCtx = (patch: Partial<Ctx>) => setCtxState((c) => ({ ...c, ...patch }));
   const setFlow = (patch: Partial<Flow>) => setFlowState((f) => ({ ...f, ...patch }));
   const clearFlow = () => setFlowState(EMPTY_FLOW);
   const setTransferStudy=(study:TransferStudy|null)=>{
+    if(study&&!transferStudy){try{localStorage.setItem(NORMAL_KEY,JSON.stringify({ctx,options,selDatasets,selFields,datasets,fields,pending,flow}))}catch{}}
     setTransferStudyState(study); if(!study)return;
-    if(study.contexts?.[0])setCtxState(study.contexts[0]);
+    if(study.contexts?.[0])setCtxState(c=>({...c,...study.contexts[0],instrument:study.instrument||c.instrument||"EQUITY"}));
     setDatasets(study.datasets||[]);setFields(study.fields||[]);
     setSelDatasets(study.selected_dataset_ids||[]);setSelFields(study.selected_field_ids||[]);
   };
-  const exitTransferStudy=async()=>{if(transferStudy)await api.post(`/regions/studies/${transferStudy.id}/deactivate`);setTransferStudyState(null)};
+  const exitTransferStudy=async()=>{const closing=transferStudy;if(closing)await api.post(`/regions/studies/${closing.id}/deactivate`);let normal:any={};try{normal=JSON.parse(localStorage.getItem(NORMAL_KEY)||localStorage.getItem(KEY)||"{}")}catch{}setTransferStudyState(null);if(normal.ctx)setCtxState(normal.ctx);setDatasets(normal.datasets||[]);setFields(normal.fields||[]);setSelDatasets(normal.selDatasets||[]);setSelFields(normal.selFields||[]);setPending(normal.pending||[]);if(normal.flow)setFlowState(normal.flow);if(closing)localStorage.removeItem(`ace2-transfer-sim:${closing.id}`)};
   useEffect(()=>{if(transferStudy&&pending.length)api.post(`/regions/studies/${transferStudy.id}/candidates`,{expressions:pending,origin:"research-handoff"})},[pending,transferStudy?.id]);
   useEffect(()=>{if(transferStudy&&evolutionPending.length)api.post(`/regions/studies/${transferStudy.id}/candidates`,{expressions:evolutionPending,origin:"evolution-handoff"})},[evolutionPending,transferStudy?.id]);
   // Keep a transfer comparison alive and synchronized even while the user works on another route.

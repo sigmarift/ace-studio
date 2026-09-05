@@ -7,6 +7,7 @@ import { AlphaCell } from "../../lib/AlphaCell";
 import { useToast } from "../../lib/toast";
 
 const num = (v: any) => (v == null ? "—" : (+v).toFixed(3));
+type TransferConfig={universes:string[];neutralizations:string[]};
 
 // Simulation + the success gate. Alphas run across the chosen universes/neutralizations;
 // each is judged against every gate metric (delay 0 is strict on Sharpe/Fitness). Tags are
@@ -30,7 +31,7 @@ export function Simulation() {
   const [gate, setGate] = usePersistentState("sim:gate", { sharpe: 1.58, fitness: 1.0, max_turnover: 0.7, max_corr: 0.7 });
   const [winAbove, setWinAbove] = usePersistentState("sim:winabove", 2.0);
   const [checkSub, setCheckSub] = usePersistentState("sim:checksub", false);
-  const [rangeFrom, setRangeFrom] = usePersistentState("sim:rangefrom", 1);
+  const [rangeFrom, setRangeFrom] = usePersistentState("sim:rangefrom-zero-based", 0);
   const [rangeTo, setRangeTo] = usePersistentState("sim:rangeto", 0);   // 0 = to the end
   const [rnd, setRnd] = usePersistentState("sim:rnd", false);           // randomize configs before range
   // engine settings — every one is toggleable and persisted
@@ -51,6 +52,9 @@ export function Simulation() {
   const [jobId, setJobId] = usePersistentState<string>("sim:job", "");
   const [estimate,setEstimate]=useState<any>(null);
   const transferStudy=R.transferStudy;
+  const [transferChoices,setTransferChoices]=useState<Record<string,TransferConfig>>({});
+  const [transferOptions,setTransferOptions]=useState<any[]>([]);
+  const [transferSheetOpen,setTransferSheetOpen]=useState(false);
   const jobRef = useRef<string>(jobId);
   jobRef.current = jobId;
 
@@ -59,6 +63,15 @@ export function Simulation() {
     const recs = (R.options || []).filter((o) => o.instrument === R.ctx.instrument && o.region === R.ctx.region);
     return [...new Set(recs.flatMap((o) => o.neutralizations))];
   }, [R.options, R.ctx]);
+  useEffect(()=>{if(transferStudy)api.get<any>("/regions/info").then(d=>setTransferOptions(d.options||[]))},[transferStudy?.id]);
+  const optionRecords=useMemo(()=>{const merged=new Map<string,any>();for(const raw of [...R.options,...transferOptions]){const instrument=String(raw.instrument||"").trim().toUpperCase(),region=String(raw.region||"").trim().toUpperCase(),delay=Number(raw.delay),key=`${instrument}|${region}|${delay}`,old=merged.get(key)||{instrument,region,delay,universes:[],neutralizations:[]};merged.set(key,{...old,universes:[...new Set([...(old.universes||[]),...(raw.universes||[])])],neutralizations:[...new Set([...(old.neutralizations||[]),...(raw.neutralizations||[])])]})}return[...merged.values()]},[R.options,transferOptions]);
+  const transferKey=(region:string,delay:number)=>`${region}|${delay}`;
+  const contextUniverses=(region:string,delay:number)=>[...new Set(optionRecords.filter(o=>o.instrument===String(transferStudy?.instrument||R.ctx.instrument).trim().toUpperCase()&&o.region===String(region).trim().toUpperCase()&&Number(o.delay)===delay).flatMap(o=>o.universes||[]))];
+  const contextNeuts=(region:string,delay:number)=>[...new Set(optionRecords.filter(o=>o.instrument===String(transferStudy?.instrument||R.ctx.instrument).trim().toUpperCase()&&o.region===String(region).trim().toUpperCase()&&Number(o.delay)===delay).flatMap(o=>o.neutralizations||[]))];
+  useEffect(()=>{if(!transferStudy||!optionRecords.length)return;let stored:Record<string,TransferConfig>={};try{stored=JSON.parse(localStorage.getItem(`ace2-transfer-sim:${transferStudy.id}`)||"{}")}catch{}const next:Record<string,TransferConfig>={};for(const ctx of transferStudy.contexts){const key=transferKey(ctx.region,ctx.delay),availableU=contextUniverses(ctx.region,ctx.delay),availableN=contextNeuts(ctx.region,ctx.delay),old=stored[key];const universes=(old?.universes||[ctx.universe]).filter(x=>availableU.includes(x));const neutralizations=(old?.neutralizations||ctx.neutralizations||[]).filter(x=>availableN.includes(x));next[key]={universes:universes.length?universes:[availableU.includes(ctx.universe)?ctx.universe:availableU[0]].filter(Boolean),neutralizations:neutralizations.length?neutralizations:[availableN.includes("INDUSTRY")?"INDUSTRY":availableN[0]].filter(Boolean)}}setTransferChoices(next)},[transferStudy?.id,optionRecords.length]);
+  useEffect(()=>{if(transferStudy&&Object.keys(transferChoices).length)localStorage.setItem(`ace2-transfer-sim:${transferStudy.id}`,JSON.stringify(transferChoices))},[transferStudy?.id,transferChoices]);
+  const toggleTransfer=(ctxKey:string,kind:keyof TransferConfig,value:string)=>setTransferChoices(prev=>{const row=prev[ctxKey]||{universes:[],neutralizations:[]},current=row[kind],next=current.includes(value)?current.filter(x=>x!==value):[...current,value];return{...prev,[ctxKey]:{...row,[kind]:next}}});
+  const transferSettings=transferStudy?.contexts.map(ctx=>({region:ctx.region,delay:ctx.delay,...(transferChoices[transferKey(ctx.region,ctx.delay)]||{universes:[ctx.universe],neutralizations:ctx.neutralizations||[]})}))||[];
 
   // Gate defaults follow delay (2.69/1.5 at delay 0) — but only re-fetch when the delay
   // actually CHANGES, so a persisted custom gate isn't clobbered on every mount.
@@ -110,7 +123,8 @@ export function Simulation() {
 
   const allExprs = expr.split("\n").map((s) => s.trim()).filter(Boolean);
   const exprs = allExprs;   // range now applies at the CONFIG level (backend), not to expressions
-  const totalConfigs = allExprs.length * Math.max(1, transferStudy?.contexts?.length||unis.length) * Math.max(1, neuts.length);
+  const transferConfigCount = transferSettings.reduce((sum,x)=>sum+x.universes.length*x.neutralizations.length,0);
+  const totalConfigs = allExprs.length * Math.max(1, transferStudy?transferConfigCount:unis.length*Math.max(1,neuts.length));
 
   async function poll(id: string) {
     let s: any = {};
@@ -135,27 +149,30 @@ export function Simulation() {
     setExpr(failed.join("\n"));
     run(failed);
   }
-  async function estimateRun(){if(!exprs.length)return toast("Add expressions first.","warn");const path=transferStudy?"/simulate/transfer/estimate":"/simulate/estimate";const payload=transferStudy?{study_id:transferStudy.id,expressions:exprs,neutralizations:neuts,decay,truncation:trunc,test_period:testPeriod,concurrency:conc,limit_of_multi:multi}:{expressions:exprs,region:R.ctx.region,delay:R.ctx.delay,instrument:R.ctx.instrument,universes:unis,neutralizations:neuts,decay,truncation:trunc,test_period:testPeriod,concurrency:conc,limit_of_multi:multi};const d=await api.post<any>(path,payload);if(d.error)return toastErr(d.error);setEstimate(d)}
+  async function estimateRun(){if(!exprs.length)return toast("Add expressions first.","warn");if(transferStudy&&transferSettings.some(x=>!x.universes.length||!x.neutralizations.length))return toast("Select at least one universe and neutralization for every transfer context.","warn");const path=transferStudy?"/simulate/transfer/estimate":"/simulate/estimate";const payload=transferStudy?{study_id:transferStudy.id,expressions:exprs,context_settings:transferSettings,neutralizations:neuts,decay,truncation:trunc,test_period:testPeriod,concurrency:conc,limit_of_multi:multi}:{expressions:exprs,region:R.ctx.region,delay:R.ctx.delay,instrument:R.ctx.instrument,universes:unis,neutralizations:neuts,decay,truncation:trunc,test_period:testPeriod,concurrency:conc,limit_of_multi:multi};const d=await api.post<any>(path,payload);if(d.error)return toastErr(d.error);setEstimate(d)}
 
   async function run(override?: string[]) {
     const list = override && override.length ? override : exprs;
     if (!list.length) return toast("Add expressions (from Generation, or paste).", "warn");
-    if (!unis.length || !neuts.length) return toast("Pick at least one universe and neutralization.", "warn");
+    if (!transferStudy&&(!unis.length || !neuts.length)) return toast("Pick at least one universe and neutralization.", "warn");
+    if (transferStudy&&transferSettings.some(x=>!x.universes.length||!x.neutralizations.length)) return toast("Pick at least one universe and neutralization for every transfer context.","warn");
     // Quota estimate: configs = expr × universes × neutralizations, then the config range/randomize.
-    const total = list.length * (transferStudy?.contexts?.length||unis.length) * neuts.length;
-    const eff = Math.max(0, (rangeTo > 0 ? Math.min(rangeTo, total) : total) - Math.max(0, rangeFrom - 1));
+    const total = list.length * Math.max(1,transferStudy?transferConfigCount:unis.length*neuts.length);
+    const eff = Math.max(0, (rangeTo > 0 ? Math.min(rangeTo, total) : total) - Math.max(0, rangeFrom));
     if (eff > 300 && !window.confirm(`This will run about ${eff} simulations (of ${total} configs${rnd ? ", randomized" : ""}). That can take a while and use BRAIN quota. Continue?`)) return;
     localStorage.setItem("ace2-tag", tag); localStorage.setItem("ace2-winnertag", winnerTag);
     setBusy(true); setRes(null); setProg({ done: 0, total: 0, msg: "starting…" });
     const endpoint=transferStudy?"/simulate/transfer/run":"/simulate/run";
-    const payload=transferStudy?{study_id:transferStudy.id,expressions:list,neutralizations:neuts,decay,truncation:trunc,test_period:testPeriod,concurrency:conc,limit_of_multi:multi,tag,winner_tag:winnerTag,check_submission:checkSub}:{expressions:list,region:R.ctx.region,delay:R.ctx.delay,instrument:R.ctx.instrument,universes:unis,neutralizations:neuts,decay,truncation:trunc,test_period:testPeriod,concurrency:conc,limit_of_multi:multi,randomize:rnd,range_from:rangeFrom,range_to:rangeTo,pasteurization:pasteur,nan_handling:nanH,max_trade:maxTrade,unit_handling:"VERIFY",min_sharpe:gate.sharpe,min_fitness:gate.fitness,max_turnover:gate.max_turnover,max_corr:gate.max_corr,tag,winner_tag:winnerTag,tag_winners_above:winAbove,check_submission:checkSub};
+    const payload=transferStudy?{study_id:transferStudy.id,expressions:list,context_settings:transferSettings,neutralizations:neuts,decay,truncation:trunc,test_period:testPeriod,concurrency:conc,limit_of_multi:multi,randomize:rnd,range_from:rangeFrom,range_to:rangeTo,pasteurization:pasteur,nan_handling:nanH,max_trade:maxTrade,unit_handling:"VERIFY",min_sharpe:gate.sharpe,min_fitness:gate.fitness,max_turnover:gate.max_turnover,max_corr:gate.max_corr,tag,winner_tag:winnerTag,check_submission:checkSub}:{expressions:list,region:R.ctx.region,delay:R.ctx.delay,instrument:R.ctx.instrument,universes:unis,neutralizations:neuts,decay,truncation:trunc,test_period:testPeriod,concurrency:conc,limit_of_multi:multi,randomize:rnd,range_from:rangeFrom,range_to:rangeTo,pasteurization:pasteur,nan_handling:nanH,max_trade:maxTrade,unit_handling:"VERIFY",min_sharpe:gate.sharpe,min_fitness:gate.fitness,max_turnover:gate.max_turnover,max_corr:gate.max_corr,tag,winner_tag:winnerTag,tag_winners_above:winAbove,check_submission:checkSub};
     const start = await api.post<{ job_id: string; error?: string }>(endpoint,payload);
     if (start.error || !start.job_id) { setBusy(false); return toastErr(start.error || "Could not start."); }
     setJobId(start.job_id);
+    jobRef.current=start.job_id;
+    window.dispatchEvent(new CustomEvent("ace-job-started",{detail:start.job_id}));
     poll(start.job_id);
   }
 
-  async function stop() { if (jobRef.current) await api.post(`/simulate/jobs/${jobRef.current}/cancel`); }
+  async function stop() { const id=jobRef.current||jobId;if(id){const d=await api.post<any>(`/meta/jobs/${id}/cancel`);if(d.error)toastErr(d.error);else toast("Stopping simulation…","warn");} }
 
   // ── cross-region sweep ──────────────────────────────────────────────────────────────
   const allRegions = R.regions(R.ctx.instrument);
@@ -242,15 +259,12 @@ export function Simulation() {
           <span className="mut">{transferStudy?`${transferStudy.contexts.length}-context transfer study`: `${R.ctx.region} · D${R.ctx.delay}`} · {exprs.length}{exprs.length !== allExprs.length ? ` of ${allExprs.length}` : ""} expr</span>
           <button className="btn ghost sm" style={{marginLeft:"auto"}} onClick={estimateRun}>Estimate & inspect queue</button>
           {busy ? <span className="badge ok" style={{ marginLeft: "auto" }}>running</span> : null}</div>
-        {transferStudy?<div className="cost-readout"><b>{transferStudy.mode==="regions"?"Cross-region":"D0/D1"} automatic mode · {transferStudy.contexts.length} contexts · {transferStudy.selected_field_ids.length} common fields</b><span>{transferStudy.contexts.map((x:any)=>`${x.region} D${x.delay} ${x.universe}`).join(" · ")}. Every expression runs in every context automatically.</span></div>:null}
-        {estimate?<div className="cost-readout"><b>{estimate.expressions} expressions × {unis.length} universes × {neuts.length} neutralizations = {estimate.configurations} configurations</b><span>{estimate.new_configurations} new · {estimate.reusable} exact local matches · {estimate.batches} batches</span></div>:null}
+        {transferStudy?<div className="cost-readout"><b>{transferStudy.mode==="regions"?"Cross-region":"D0/D1"} automatic mode · {transferStudy.contexts.length} contexts · {transferStudy.selected_field_ids.length} common fields</b><span>Choose the simulation universes and neutralizations independently below. The shared fields remain fixed.</span></div>:null}
+        {estimate?<div className="cost-readout"><b>{estimate.expressions} expressions × {transferStudy?estimate.context_configurations:`${unis.length} universes × ${neuts.length} neutralizations`} = {estimate.configurations} configurations</b><span>{estimate.new_configurations??0} new · {estimate.reusable??0} exact local matches · {estimate.batches??0} batches</span></div>:null}
         <label className="fld"><span>Expressions (One Per Line — From Generation)</span>
           <textarea value={expr} onChange={(e) => setExpr(e.target.value)} style={{ minHeight: 92 }} /></label>
 
-        {!transferStudy?<><label style={{ fontSize: 11, color: "var(--mut)", marginTop: 8, display: "block" }}>Universes</label><div className="dx-filters wrap">{universes.map((u) => <span key={u} className={"pill" + (unis.includes(u) ? " on" : "")} onClick={() => toggle(unis, u, setUnis)}>{u}</span>)}</div></>:<div className="context-ledger">{transferStudy.contexts.map((x:any,i:number)=><div key={`${x.region}-${x.delay}`}><i>{i+1}</i><span><b>{x.region} · D{x.delay}</b><small>{x.universe}</small></span></div>)}</div>}
-        <label style={{ fontSize: 11, color: "var(--mut)" }}>Neutralizations</label>
-        <div className="dx-filters wrap">{neutOpts.map((nu) =>
-          <span key={nu} className={"pill" + (neuts.includes(nu) ? " on" : "")} onClick={() => toggle(neuts, nu, setNeuts)}>{nu}</span>)}</div>
+        {!transferStudy?<><label style={{ fontSize: 11, color: "var(--mut)", marginTop: 8, display: "block" }}>Universes</label><div className="dx-filters wrap">{universes.map((u) => <span key={u} className={"pill" + (unis.includes(u) ? " on" : "")} onClick={() => toggle(unis, u, setUnis)}>{u}</span>)}</div><label style={{ fontSize: 11, color: "var(--mut)" }}>Neutralizations</label><div className="dx-filters wrap">{neutOpts.map((nu) =><span key={nu} className={"pill" + (neuts.includes(nu) ? " on" : "")} onClick={() => toggle(neuts, nu, setNeuts)}>{nu}</span>)}</div></>:<><div className="transfer-config-summary"><div>{transferSettings.map(x=><button type="button" key={transferKey(x.region,x.delay)} onClick={()=>setTransferSheetOpen(true)} title={`Configure ${x.region} D${x.delay}`}><b>{x.region} D{x.delay}</b>{x.universes.length}U × {x.neutralizations.length}N <i>›</i></button>)}</div><button className="btn sm" onClick={()=>setTransferSheetOpen(true)}>Configure all markets ({transferStudy.contexts.length})</button></div>{transferSheetOpen?<div className="transfer-sheet-backdrop" onMouseDown={()=>setTransferSheetOpen(false)}><aside className="transfer-sheet" onMouseDown={e=>e.stopPropagation()}><header><div><b>Transfer simulation configurations</b><span>Select one or more universes and neutralizations for every region or delay. Choices save automatically.</span></div><button className="btn ghost sm" onClick={()=>setTransferSheetOpen(false)}>Done</button></header><div className="transfer-sim-grid">{transferStudy.contexts.map((ctx:any,i:number)=>{const key=transferKey(ctx.region,ctx.delay),choice=transferChoices[key]||{universes:[ctx.universe],neutralizations:ctx.neutralizations||[]},availableU=contextUniverses(ctx.region,ctx.delay),availableN=contextNeuts(ctx.region,ctx.delay);return <section key={key}><header><i>{i+1}</i><b>{ctx.region} · D{ctx.delay}</b><span>{choice.universes.length*choice.neutralizations.length} configs / expression</span></header><label>Universes</label><div className="sheet-select-actions"><button onClick={()=>setTransferChoices(v=>({...v,[key]:{...choice,universes:availableU}}))}>All</button><button onClick={()=>setTransferChoices(v=>({...v,[key]:{...choice,universes:[ctx.universe]}}))}>Reference only</button></div><div className="dx-filters wrap">{availableU.map(u=><span key={u} className={"pill"+(choice.universes.includes(u)?" on":"")} onClick={()=>toggleTransfer(key,"universes",u)}>{u}</span>)}</div><label>Neutralizations</label><div className="sheet-select-actions"><button onClick={()=>setTransferChoices(v=>({...v,[key]:{...choice,neutralizations:availableN}}))}>All</button></div><div className="dx-filters wrap">{availableN.map(n=><span key={n} className={"pill"+(choice.neutralizations.includes(n)?" on":"")} onClick={()=>toggleTransfer(key,"neutralizations",n)}>{n}</span>)}</div>{!availableU.length||!availableN.length?<small className="bad">Account options are unavailable for this context. Refresh the BRAIN session and reopen this sheet.</small>:null}</section>})}</div></aside></div>:null}</>}
 
         <div style={{ display: "grid", gridTemplateColumns: "repeat(4,1fr)", gap: 8, marginTop: 8 }}>
           <label className="fld"><span>Decay</span><NumberInput min={0} fallback={4} value={decay} onChange={setDecay} /></label>
@@ -289,9 +303,9 @@ export function Simulation() {
         <div className="section" style={{ fontSize: 11, color: "var(--mut)", textTransform: "uppercase", letterSpacing: ".5px", marginTop: 10 }}>
           Simulate A Range Of Configs (Of {totalConfigs} = {allExprs.length} expr × {unis.length} univ × {neuts.length} neut)</div>
         <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr auto", gap: 8, alignItems: "end" }}>
-          <label className="fld"><span>From (1-based)</span><NumberInput min={1} fallback={1} value={rangeFrom} onChange={setRangeFrom} /></label>
+          <label className="fld"><span>From index (0-based)</span><NumberInput min={0} fallback={0} value={rangeFrom} onChange={setRangeFrom} /></label>
           <label className="fld"><span>To (0 = end)</span><NumberInput min={0} fallback={0} value={rangeTo} onChange={setRangeTo} /></label>
-          <button className="btn ghost sm" onClick={() => { setRangeFrom(1); setRangeTo(0); }}>All</button>
+          <button className="btn ghost sm" onClick={() => { setRangeFrom(0); setRangeTo(0); }}>All</button>
         </div>
         <div className="dx-filters" style={{ marginTop: 6 }}>
           <span className={"pill" + (rnd ? " on" : "")} onClick={() => setRnd((v) => !v)}

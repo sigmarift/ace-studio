@@ -157,7 +157,7 @@ def run_simulation(*, expressions, region, delay, universes, neutralizations, de
                    concurrency, limit_of_multi, max_turnover, min_sharpe, min_fitness, max_corr,
                    tag, winner_tag, winner_color, tag_winners_above,
                    check_submission, get_pnl, get_stats, progress, should_cancel, instrument="EQUITY",
-                   randomize=False, range_from=1, range_to=0, transfer_study_id=0) -> dict:
+                   randomize=False, range_from=0, range_to=0, transfer_study_id=0) -> dict:
     import multiprocessing
     s = engine.require_session()
     test_period = normalize_test_period(test_period)
@@ -185,13 +185,13 @@ def run_simulation(*, expressions, region, delay, universes, neutralizations, de
     if randomize:
         import random
         random.shuffle(alpha_list)
-    lo = max(1, int(range_from or 1)) - 1
+    lo = max(0, int(range_from or 0))
     hi = int(range_to) if (range_to and int(range_to) > 0) else len(alpha_list)
     if lo > 0 or hi < len(alpha_list):
         before = len(alpha_list)
         alpha_list = alpha_list[lo:hi]
         try:
-            progress(log=f"config range: {len(alpha_list)} of {before} configs (positions {lo + 1}–{hi}{' , randomized' if randomize else ''})")
+            progress(log=f"config range: {len(alpha_list)} of {before} configs (indices [{lo}, {hi}){' , randomized' if randomize else ''})")
         except Exception:
             pass
     if not alpha_list:
@@ -359,25 +359,39 @@ def run_simulation(*, expressions, region, delay, universes, neutralizations, de
 
 def run_transfer_study(*, study_id, expressions, contexts, instrument, neutralizations, decay,
                        truncation, test_period, concurrency, limit_of_multi, tag, winner_tag,
-                       check_submission, progress, should_cancel) -> dict:
+                       check_submission, pasteurization="ON", unit_handling="VERIFY", nan_handling="OFF",
+                       max_trade="OFF", visualization=False, max_turnover=.70, max_corr=.70,
+                       min_sharpe=None, min_fitness=None, randomize=False, range_from=0, range_to=0,
+                       progress, should_cancel) -> dict:
     """Evaluate one immutable expression set under every verified study context."""
     groups=[]; total=len(contexts); all_results=[]
+    config_counts=[len(dict.fromkeys(x.strip() for x in expressions if x.strip()))*max(1,len(ctx.get("neutralizations") or neutralizations)) for ctx in contexts]
+    global_total=sum(config_counts); global_lo=max(0,int(range_from or 0)); global_hi=int(range_to) if range_to and int(range_to)>0 else global_total
+    offset=0
     for i,ctx in enumerate(contexts):
         if should_cancel(): break
         region,delay,universe=ctx["region"],int(ctx["delay"]),ctx["universe"]
-        progress(total=total,done=i,message=f"transfer · {region} D{delay} · {universe}")
+        context_neuts=ctx.get("neutralizations") or neutralizations
+        context_count=config_counts[i]; local_lo=max(0,global_lo-offset); local_hi=min(context_count,global_hi-offset)
+        offset+=context_count
+        if local_hi<=local_lo:
+            groups.append({"context":ctx,"simulated":0,"passed":0,"skipped_by_range":True,"results":[]})
+            continue
+        progress(total=total,done=i,message=f"transfer · {region} D{delay} · {universe} · {', '.join(context_neuts)}")
         thresholds=gate_thresholds(delay)
         try:
-            valid=_valid_neuts(instrument,region,neutralizations)
+            valid=_valid_neuts(instrument,region,context_neuts)
             result=run_simulation(expressions=expressions,region=region,delay=delay,instrument=instrument,
                 universes=[universe],neutralizations=valid,decay=decay,truncation=truncation,
-                test_period=test_period,pasteurization="ON",unit_handling="VERIFY",nan_handling="OFF",
-                max_trade="OFF",visualization=False,concurrency=concurrency,limit_of_multi=limit_of_multi,
-                max_turnover=.70,min_sharpe=thresholds["sharpe"],min_fitness=thresholds["fitness"],max_corr=.70,
+                test_period=test_period,pasteurization=pasteurization,unit_handling=unit_handling,nan_handling=nan_handling,
+                max_trade=max_trade,visualization=visualization,concurrency=concurrency,limit_of_multi=limit_of_multi,
+                max_turnover=max_turnover,min_sharpe=min_sharpe if min_sharpe is not None else thresholds["sharpe"],
+                min_fitness=min_fitness if min_fitness is not None else thresholds["fitness"],max_corr=max_corr,
                 tag=tag,winner_tag=winner_tag,winner_color="GREEN",tag_winners_above=1,
                 check_submission=check_submission,get_pnl=False,get_stats=False,
                 progress=lambda **kw: progress(total=total,done=i,message=f"{region} D{delay} · {kw.get('message','simulating')}"),
-                should_cancel=should_cancel,transfer_study_id=study_id)
+                should_cancel=should_cancel,transfer_study_id=study_id,randomize=randomize,
+                range_from=local_lo,range_to=0 if local_hi>=context_count else local_hi)
             group={"context":ctx,"simulated":result.get("simulated",0),"passed":result.get("passed",0),
                    "errors":result.get("errors",[]),"results":result.get("results",[])}
             all_results.extend(group["results"]); groups.append(group)

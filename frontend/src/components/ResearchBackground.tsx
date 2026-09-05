@@ -1,13 +1,14 @@
-import PixelBlast from "./PixelBlast";
-import Particles from "./Particles";
-import Threads from "./Threads";
-import Aurora from "./Aurora";
+import { lazy, Suspense } from "react";
 import "./ResearchBackground.css";
+const PixelBlast=lazy(()=>import("./PixelBlast"));
+const Particles=lazy(()=>import("./Particles"));
+const Threads=lazy(()=>import("./Threads"));
+const Aurora=lazy(()=>import("./Aurora"));
 
 export function ResearchBackground({ mode }: { mode: string }) {
   if (!['pixel','particles','threads','aurora','aurora-light'].includes(mode)) return null;
   return (
-    <div className="research-background" aria-hidden="true">
+    <div className="research-background" aria-hidden="true"><Suspense fallback={null}>
       {mode === "pixel" ? <PixelBlast
         variant="circle"
         pixelSize={6}
@@ -27,7 +28,7 @@ export function ResearchBackground({ mode }: { mode: string }) {
       {mode === "particles" ? <Particles particleColors={["#f7a23a", "#ffffff"]} particleCount={150} particleSpread={12} speed={0.045} particleBaseSize={72} alphaParticles sizeRandomness={0.8} disableRotation={false} /> : null}
       {mode === "threads" ? <Threads color={[0.97, 0.64, 0.23]} amplitude={0.55} distance={0.82} enableMouseInteraction={false} /> : null}
       {mode === "aurora" ? <Aurora colorStops={["#15b8a6","#7c67ff","#f7a23a"]} blend={0.58} amplitude={0.75} speed={0.35} /> : null}
-      {mode === "aurora-light" ? <Aurora colorStops={["#c7f2e8","#cabfff","#ffd9a6"]} blend={0.7} amplitude={0.55} speed={0.25} lightMode /> : null}
+      {mode === "aurora-light" ? <Aurora colorStops={["#c7f2e8","#cabfff","#ffd9a6"]} blend={0.7} amplitude={0.55} speed={0.25} lightMode /> : null}</Suspense>
     </div>
   );
 }

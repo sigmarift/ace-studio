@@ -190,6 +190,7 @@ tbody tr:hover { background: var(--faint); }
   border-radius: var(--radius); box-shadow: var(--shadow); padding: 16px;
   max-height: 90vh; overflow: auto; animation: modalin .16s ease;
 }
+.modal.support-modal{width:min(420px,calc(100vw - 32px));max-height:min(560px,calc(100vh - 32px));padding:18px 20px;border:0;border-top:2px solid var(--acc);border-bottom:1px solid var(--line);border-radius:0;box-shadow:0 28px 90px #0009}.support-modal textarea{min-height:88px!important;max-height:150px}.support-modal .seg{width:max-content}.support-modal .fld>span{font-size:10px;text-transform:uppercase;letter-spacing:.4px}.support-overlay{backdrop-filter:blur(18px) saturate(.65)}
 @keyframes fadein { from { opacity: 0; } }
 @keyframes modalin { from { transform: translateY(8px) scale(.99); opacity: 0; } }
 

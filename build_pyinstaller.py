@@ -86,7 +86,7 @@ def run_pyinstaller() -> Path:
 
     args = [
         sys.executable, "-m", "PyInstaller",
-        "--noconfirm", "--clean", "--onedir",
+        "--noconfirm", "--clean", "--onedir", "--console",
         "--name=ace-studio",
         f"--distpath={DIST}", f"--workpath={WORK}", f"--specpath={SPEC}",
         f"--paths={BACKEND}", f"--paths={VENDOR}",
@@ -106,6 +106,7 @@ def run_pyinstaller() -> Path:
     ico = REPO / "build" / "ace-studio.ico"
     if os.name == "nt" and ico.exists():
         args.append(f"--icon={ico}")
+        args.append(f"--add-data={ico}{SEP}build")
     args.append(str(ENTRY))
 
     env = dict(os.environ)

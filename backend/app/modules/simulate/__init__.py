@@ -7,7 +7,7 @@ from __future__ import annotations
 import math
 
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.core.jobs import jobs
 from app.simulation import service
@@ -16,7 +16,6 @@ from app.db.base import SessionLocal
 from app.db import models as M
 import json, hashlib, re, time
 from sqlalchemy import select
-from app.generation.service import _leaf_idents
 
 PREFIX = "/api/simulate"
 router = APIRouter()
@@ -63,7 +62,7 @@ class SimReq(BaseModel):
     get_stats: bool = False
     # Config-level sampling: randomize ALL configs (expr×universe×neutralization) then take a range.
     randomize: bool = False
-    range_from: int = 1
+    range_from: int = 0
     range_to: int = 0        # 0 = to the end
 
 
@@ -126,6 +125,19 @@ class TransferSimReq(BaseModel):
     tag: str = ""
     winner_tag: str = ""
     check_submission: bool = False
+    context_settings: list[dict] = Field(default_factory=list)
+    pasteurization: str = "ON"
+    unit_handling: str = "VERIFY"
+    nan_handling: str = "OFF"
+    max_trade: str = "OFF"
+    visualization: bool = False
+    max_turnover: float = .70
+    max_corr: float = .70
+    min_sharpe: float | None = None
+    min_fitness: float | None = None
+    randomize: bool = False
+    range_from: int = 0
+    range_to: int = 0
 
 
 def _transfer_row(study_id:int):
@@ -138,22 +150,39 @@ def _transfer_row(study_id:int):
         return row.instrument,contexts,set(json.loads(row.selected_fields_json or "[]"))
 
 
+def _transfer_contexts(instrument:str, saved:list[dict], requested:list[dict], fallback_neuts:list[str]):
+    """Expand each verified region/delay into the universes chosen on the Simulation screen."""
+    choices={(str(x.get("region")),int(x.get("delay",1))):x for x in requested}
+    expanded=[]
+    for base in saved:
+        region,delay=str(base["region"]),int(base["delay"])
+        picked=choices.get((region,delay),{})
+        universes=list(dict.fromkeys(str(x) for x in (picked.get("universes") or [base.get("universe")]) if x))
+        neutralizations=list(dict.fromkeys(str(x) for x in (picked.get("neutralizations") or base.get("neutralizations") or fallback_neuts or ["INDUSTRY"]) if x))
+        for universe in universes:
+            valid_region,valid_delay,valid_universe=engine.valid_combo(instrument,region,delay,universe)
+            if valid_region!=region or int(valid_delay)!=delay or valid_universe!=universe:
+                raise HTTPException(400,f"{region} D{delay} does not offer universe {universe}.")
+            expanded.append({"region":region,"delay":delay,"universe":universe,"neutralizations":neutralizations})
+    return expanded
+
+
 @router.post("/transfer/estimate")
 def transfer_estimate(req:TransferSimReq):
-    _,contexts,_=_transfer_row(req.study_id)
+    instrument,saved,_=_transfer_row(req.study_id)
+    contexts=_transfer_contexts(instrument,saved,req.context_settings,req.neutralizations)
     expressions=list(dict.fromkeys(x.strip() for x in req.expressions if x.strip()))
+    configurations=sum(max(1,len(x.get("neutralizations") or req.neutralizations or ["INDUSTRY"])) for x in contexts)
     return {"study_id":req.study_id,"expressions":len(expressions),"contexts":contexts,
-            "neutralizations":len(req.neutralizations or ["INDUSTRY"]),
-            "configurations":len(expressions)*len(contexts)*max(1,len(req.neutralizations))}
+            "context_configurations":configurations,
+            "configurations":len(expressions)*configurations}
 
 
 @router.post("/transfer/run")
 def transfer_run(req:TransferSimReq):
     if not req.expressions: raise HTTPException(400,"No expressions to simulate.")
-    instrument,contexts,allowed_fields=_transfer_row(req.study_id)
-    universal={"open","close","high","low","volume","vwap","returns","cap","adv20","industry","subindustry","sector","market","country","exchange","currency"}
-    unknown=sorted(set().union(*(_leaf_idents(x) for x in req.expressions))-allowed_fields-universal)
-    if unknown: raise HTTPException(400,f"Expressions contain fields outside this transfer study: {', '.join(unknown[:12])}")
+    instrument,saved_contexts,_allowed_fields=_transfer_row(req.study_id)
+    contexts=_transfer_contexts(instrument,saved_contexts,req.context_settings,req.neutralizations)
     try: engine.require_session_window(600)
     except engine.SessionExpired as exc: raise HTTPException(409,str(exc))
     with SessionLocal() as db:
@@ -168,6 +197,10 @@ def transfer_run(req:TransferSimReq):
                 instrument=instrument,neutralizations=req.neutralizations,decay=req.decay,truncation=req.truncation,
                 test_period=req.test_period,concurrency=req.concurrency,limit_of_multi=req.limit_of_multi,
                 tag=req.tag,winner_tag=req.winner_tag,check_submission=req.check_submission,
+                pasteurization=req.pasteurization,unit_handling=req.unit_handling,nan_handling=req.nan_handling,
+                max_trade=req.max_trade,visualization=req.visualization,max_turnover=req.max_turnover,
+                max_corr=req.max_corr,min_sharpe=req.min_sharpe,min_fitness=req.min_fitness,
+                randomize=req.randomize,range_from=req.range_from,range_to=req.range_to,
                 progress=progress,should_cancel=should_cancel)
         finally:
             with SessionLocal() as db:

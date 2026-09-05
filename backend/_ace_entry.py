@@ -9,9 +9,11 @@ the .exe; writable state (the SQLite db, caches, logs) is created in ./data next
 from __future__ import annotations
 
 import os
+import sys
 import threading
 import time
 import webbrowser
+from pathlib import Path
 
 
 def _open_browser(host: str, port: int) -> None:
@@ -23,11 +25,22 @@ def _open_browser(host: str, port: int) -> None:
 
 
 def _set_window_title() -> None:
-    """Name the console window 'ACE Studio' so the taskbar hover / thumbnail reads nicely."""
+    """Give the process and its console the ACE identity used by the Windows taskbar."""
     try:
         if os.name == "nt":
             import ctypes
-            ctypes.windll.kernel32.SetConsoleTitleW("ACE Studio")
+            shell32=ctypes.windll.shell32; user32=ctypes.windll.user32; kernel32=ctypes.windll.kernel32
+            shell32.SetCurrentProcessExplicitAppUserModelID("ACEStudio.Desktop")
+            kernel32.SetConsoleTitleW("ACE Studio")
+            root=Path(getattr(sys,"_MEIPASS",Path(__file__).resolve().parents[1]))
+            icon_path=root/"build"/"ace-studio.ico"
+            if icon_path.exists():
+                IMAGE_ICON,LR_LOADFROMFILE,WM_SETICON=1,0x10,0x80
+                hwnd=kernel32.GetConsoleWindow()
+                big=user32.LoadImageW(None,str(icon_path),IMAGE_ICON,32,32,LR_LOADFROMFILE)
+                small=user32.LoadImageW(None,str(icon_path),IMAGE_ICON,16,16,LR_LOADFROMFILE)
+                if hwnd and big: user32.SendMessageW(hwnd,WM_SETICON,1,big)
+                if hwnd and small: user32.SendMessageW(hwnd,WM_SETICON,0,small)
     except Exception:
         pass
 

@@ -21,7 +21,9 @@ async function request<T = any>(path: string, init?: RequestInit): Promise<ApiRe
   const text = await res.text();
   if (!text) return (res.ok ? {} : { error: `server error ${res.status}` }) as ApiResult<T>;
   try {
-    return JSON.parse(text) as ApiResult<T>;
+    const data = JSON.parse(text);
+    if (!res.ok) return { ...data, error: data.error || data.detail || `server error ${res.status}` } as ApiResult<T>;
+    return data as ApiResult<T>;
   } catch {
     return { error: `server error ${res.status}` } as ApiResult<T>;
   }
@@ -36,7 +38,7 @@ async function upload<T = any>(path: string, form: FormData): Promise<ApiResult<
   finally { window.dispatchEvent(new CustomEvent("ace-api-end",{detail:requestId})); }
   const text = await res.text();
   if (!text) return (res.ok ? {} : { error: `server error ${res.status}` }) as ApiResult<T>;
-  try { return JSON.parse(text) as ApiResult<T>; } catch { return { error: text.slice(0, 200) } as ApiResult<T>; }
+  try { const data=JSON.parse(text); return (res.ok?data:{...data,error:data.error||data.detail||`server error ${res.status}`}) as ApiResult<T>; } catch { return { error: text.slice(0, 200) } as ApiResult<T>; }
 }
 
 export const api = {

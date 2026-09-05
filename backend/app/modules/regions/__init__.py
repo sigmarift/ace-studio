@@ -16,6 +16,7 @@ class TransferContext(BaseModel):
     region: str
     delay: int
     universe: str = ""
+    neutralizations: list[str] = Field(default_factory=list)
 
 class CommonReq(BaseModel):
     instrument: str = "EQUITY"
@@ -37,6 +38,10 @@ class CandidateReq(BaseModel):
     expressions: list[str]
     origin: str = "research"
     lineage: dict = Field(default_factory=dict)
+
+class StudySelection(BaseModel):
+    selected_dataset_ids: list[str] = Field(default_factory=list)
+    selected_field_ids: list[str] = Field(default_factory=list)
 
 
 def _loads(value, fallback):
@@ -62,8 +67,10 @@ def _save_study(req: StudySave):
     with SessionLocal() as db:
         row=db.get(M.TransferStudy,req.id) if req.id else None
         old_contexts=_loads(row.contexts_json,[]) if row else []
+        old_mode=row.mode if row else ""
         contexts=[x.model_dump() for x in req.contexts]
-        changed=old_contexts!=contexts
+        coordinates=lambda rows:[(x.get("region"),int(x.get("delay",1)),x.get("universe","")) for x in rows]
+        changed=old_mode!=req.mode or coordinates(old_contexts)!=coordinates(contexts)
         if not row:
             row=M.TransferStudy(created_at=now); db.add(row); db.flush()
         _set_active(db,row.id)
@@ -88,7 +95,12 @@ def _run_study(study_id:int, stage:str, progress, should_cancel):
     for i,raw in enumerate(contexts):
         if should_cancel(): break
         region,delay,universe=engine.valid_combo(instrument,raw["region"],raw["delay"],raw.get("universe") or "TOP3000")
-        ctx={"region":region,"delay":delay,"universe":universe}; resolved.append(ctx)
+        offered=engine.valid_neutralizations(instrument,region)
+        requested=[str(x) for x in raw.get("neutralizations",[]) if str(x)]
+        neutralizations=[x for x in requested if not offered or x in offered]
+        if not neutralizations and offered: neutralizations=[sorted(offered)[0]]
+        if not neutralizations: neutralizations=["INDUSTRY"]
+        ctx={"region":region,"delay":delay,"universe":universe,"neutralizations":neutralizations}; resolved.append(ctx)
         key=f"{region}|{delay}|{universe}"
         cached=bucket.get(key)
         if cached is not None:
@@ -205,6 +217,32 @@ def deactivate(study_id:int):
         if row: row.active=False; row.updated_at=time.time(); db.commit()
     return {"ok":True}
 
+@router.post("/studies/{study_id}/clear")
+def clear_comparison(study_id:int):
+    """Clear comparison output only when the user explicitly starts over."""
+    with SessionLocal() as db:
+        row=db.get(M.TransferStudy,study_id)
+        if not row: raise HTTPException(404,"no such transfer study")
+        if row.active_job_id and jobs.get(row.active_job_id).get("status")=="running":
+            raise HTTPException(409,"Wait for or cancel the active comparison before clearing it.")
+        row.status="draft"; row.current_stage="setup"; row.active_job_id=""
+        row.datasets_json="[]"; row.fields_json="[]"
+        row.selected_datasets_json="[]"; row.selected_fields_json="[]"
+        row.checkpoints_json="{}"; row.updated_at=time.time()
+        db.commit(); db.refresh(row)
+        return _study(row)
+
+@router.post("/studies/{study_id}/selection")
+def save_selection(study_id:int,req:StudySelection):
+    """Persist selections without touching contexts or comparison output."""
+    with SessionLocal() as db:
+        row=db.get(M.TransferStudy,study_id)
+        if not row: raise HTTPException(404,"no such transfer study")
+        row.selected_datasets_json=json.dumps(req.selected_dataset_ids)
+        row.selected_fields_json=json.dumps(req.selected_field_ids)
+        row.updated_at=time.time(); db.commit(); db.refresh(row)
+        return _study(row)
+
 @router.post("/studies/{study_id}/activate")
 def activate(study_id:int):
     with SessionLocal() as db:
@@ -312,4 +350,4 @@ def info():
             "delay0": 0 in e["delays"],
             "note": NOTES.get(name, "Reason from the data: check coverage, liquidity and delay conventions for this region."),
         })
-    return {"regions": out}
+    return {"regions": out,"options": opts}

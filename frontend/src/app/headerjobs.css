@@ -31,3 +31,4 @@
 .hjobs-msg { color: var(--mut); font-size: 11px; margin-top: 2px; word-break: break-word; }
 .hjobs-bar { height: 4px; border-radius: 3px; background: var(--faint); margin-top: 5px; overflow: hidden; }
 .hjobs-bar > div { height: 100%; background: var(--acc); transition: width var(--tap); }
+.hjobs-stop { margin-top: 6px; padding: 3px 8px; border: 1px solid var(--bad); border-radius: 5px; background: transparent; color: var(--bad); cursor: pointer; font-size: 10px; }

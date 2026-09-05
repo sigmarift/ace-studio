@@ -50,6 +50,7 @@ export function Sidebar({ nav }: { nav: NavGroup[] }) {
         <div className="sidebar-foot">
           <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
             <span className="lbl"><span className={"dot" + (sess.ok ? " ok" : "")} /> Session</span>
+            <NavLink to="/settings" className="sidebar-settings" title="Settings" aria-label="Settings">{icon("settings")}</NavLink>
             {expiring ? (
               <button onClick={openLogin} title="Session expires within the hour — log in again"
                 style={{ marginLeft: "auto", fontSize: 10.5, fontWeight: 700, color: "var(--warn)",
@@ -57,12 +58,12 @@ export function Sidebar({ nav }: { nav: NavGroup[] }) {
                          borderRadius: 6, padding: "1px 7px", cursor: "pointer" }}>Re-login</button>
             ) : null}
           </div>
-          <b>{sess.ok ? (sess.remaining_human || "active") : "not connected"}</b>
-          {!sess.ok ? <button className="btn sm" onClick={openLogin} style={{ marginTop: 8, width: "100%" }}>Log in</button> : null}
+          <b>{sess.ok ? (sess.remaining_human || "active") : "No Session"}</b>
+          {!sess.ok ? <button className="btn sm" onClick={openLogin} style={{ marginTop: 8, width: "100%" }}>Re-login</button> : null}
         </div>
       ) : (
         <div className="sidebar-foot-mini" onClick={(expiring || !sess.ok) ? openLogin : undefined}
-          title={expiring ? "Session expiring — click to re-login" : (sess.ok ? "Session active" : "Not connected")}
+          title={expiring ? "Session expiring — click to re-login" : (sess.ok ? "Session active" : "No Session — click to re-login")}
           style={(expiring || !sess.ok) ? { cursor: "pointer" } : undefined}>
           <span className={"dot" + (sess.ok ? " ok" : "")} style={expiring ? { background: "var(--warn)" } : undefined} />
         </div>

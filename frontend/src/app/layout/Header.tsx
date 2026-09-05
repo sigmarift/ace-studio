@@ -29,10 +29,10 @@ export function Header({ nav }: { nav: NavGroup[] }) {
       <span className="title">{current}</span>
       <div className="spacer" />
       {/* Live research context (edit it on the Data Explorer). */}
-      <span className="ctx-chip">{ctx.region} · {ctx.universe} · <b>D{ctx.delay}</b> · {ctx.instrument}</span>
+      {!transferStudy?<span className="ctx-chip">{ctx.region} · {ctx.universe} · <b>D{ctx.delay}</b> · {ctx.instrument}</span>:null}
       {transferStudy?<span className="ctx-chip transfer-chip" title="This exact shared-field context follows generation, templates, evolution and simulation">
         <button onClick={()=>nav2("/regions")}>Transfer #{transferStudy.id} · {transferStudy.contexts.map(x=>`${x.region} D${x.delay}`).join(" ↔ ")} · {transferStudy.selected_field_ids.length}F</button>
-        <button title="Exit transfer mode without deleting the study" onClick={exitTransferStudy}>×</button>
+        <button title="Close transfer mode and restore the normal workspace" onClick={exitTransferStudy}>×</button>
       </span>:null}
       {upd.available ? (
         <button className="ctx-chip" onClick={() => nav2("/settings")}
