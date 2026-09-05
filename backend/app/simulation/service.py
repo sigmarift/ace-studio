@@ -265,6 +265,7 @@ def run_simulation(*, expressions, region, delay, universes, neutralizations, de
         expr = cfg.get("regular") or ""
         st = r.get("is_stats")
         sharpe = fitness = turnover = returns = margin = drawdown = None
+        d = {}
         if hasattr(st, "empty") and not st.empty:
             d = st.iloc[0].to_dict()
             sharpe, fitness, turnover, returns = _num(d.get("sharpe")), _num(d.get("fitness")), _num(d.get("turnover")), _num(d.get("returns"))
@@ -324,7 +325,9 @@ def run_simulation(*, expressions, region, delay, universes, neutralizations, de
                                self_corr=self_c, prod_corr=prod_c, powerpool_corr=pool_c,
                                tests_failed=tests_failed, passed_gate=ok_gate,
                                gate_reasons=json.dumps(reasons), n_ops=n_ops, tagged=tag_used,
-                               test_period=test_period, inversion_candidate=inversion_candidate))
+                               test_period=test_period, inversion_candidate=inversion_candidate,
+                               metrics_json=json.dumps({k: (_num(v) if hasattr(v, "item") else v)
+                                                        for k, v in d.items()}, default=str)))
             db.commit()
 
         if fitness is not None and fitness > 0:
@@ -504,7 +507,9 @@ def list_results(limit: int = 200) -> dict:
                 "reasons": json.loads(r.gate_reasons or "[]"), "tag": r.tagged,
                 "test_period": r.test_period or "P0Y0M0D",
                 "inversion_candidate": bool(r.inversion_candidate),
-                "suggested_expression": f"-({r.expression})" if r.inversion_candidate else ""} for r in rows]
+                "suggested_expression": f"-({r.expression})" if r.inversion_candidate else "",
+                "evidence": json.loads(r.evidence_json or "{}"),
+                "metrics": json.loads(r.metrics_json or "{}")} for r in rows]
         n_all = db.scalar(select(func.count()).select_from(M.SimResult)) or 0
         n_pass = db.scalar(select(func.count()).select_from(M.SimResult).where(M.SimResult.passed_gate.is_(True))) or 0
     return {"results": out, "total": n_all, "passed": n_pass,

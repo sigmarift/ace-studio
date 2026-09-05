@@ -21,11 +21,12 @@
 .shell-content {
   flex: 1;                        /* take exactly the space left after header/banner/footer */
   min-height: 0;                  /* …and be allowed to shrink so children can scroll inside */
-  padding: 14px 16px;
+  padding: 10px 14px;
   overflow: hidden;               /* the page never scrolls; panels scroll inside */
   display: flex;
   flex-direction: column;
 }
+.shell-main{background:color-mix(in srgb,var(--bg) 82%,transparent);backdrop-filter:saturate(.9)}
 /* The single screen mounted here fills the content box and is bounded to it, so its own
    .panel-scroll / .panel children are the only things that scroll. min-width:0 stops wide
    content (long expressions, tables) from forcing horizontal overflow. */
@@ -45,27 +46,28 @@
 /* ── sidebar ─────────────────────────────────────────────────────────────────── */
 .sidebar {
   width: var(--sidebar-w);
-  background: var(--bg-2);
+  background:color-mix(in srgb,var(--bg-2) 94%,transparent);
   border-right: 1px solid var(--line);
   display: flex; flex-direction: column;
-  min-height: 0; padding: 14px 12px;
+  min-height: 0; padding: 11px 0 10px;
+  backdrop-filter:blur(18px) saturate(.85);
   transition: width var(--tap);
 }
-.sidebar.collapsed { width: 60px; padding: 10px 8px; }
+.sidebar.collapsed { width: 54px; padding: 10px 0; }
 
-.sidebar-top { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
+.sidebar-top { display: flex; align-items: center; gap: 8px; margin:0 10px 10px 14px;padding-bottom:10px;border-bottom:1px solid var(--line) }
 .sidebar.collapsed .sidebar-top { justify-content: center; margin-bottom: 6px; }
 .sidebar-toggle {
   margin-left: auto; display: inline-flex; align-items: center; justify-content: center;
-  width: 26px; height: 26px; border-radius: 7px; cursor: pointer;
-  background: var(--faint); border: 1px solid var(--line); color: var(--mut);
+  width: 26px; height: 26px; border-radius: 3px; cursor: pointer;
+  background: transparent; border: 1px solid var(--line); color: var(--mut);
   transition: color var(--tap), border-color var(--tap);
 }
 .sidebar-toggle:hover { color: var(--fg); border-color: var(--acc); }
 .sidebar.collapsed .sidebar-toggle { margin-left: 0; }
 
 /* icon-only nav when collapsed */
-.sidebar.collapsed .nav-link { justify-content: center; padding: 9px 0; }
+.sidebar.collapsed .nav-link { justify-content: center; padding: 9px 0;margin:0 7px }
 .sidebar.collapsed .sidebar-nav { overflow: visible; }
 .sidebar-foot-mini { display: flex; justify-content: center; padding-top: 8px; }
 
@@ -79,29 +81,29 @@
   display: grid; place-items: center; color: var(--acc-fg); font-size: 15px;
 }
 .sidebar-brand .sub { color: var(--acc); }
-.sidebar-nav { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: 1px; }
+.sidebar-nav { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: 0; }
 .nav-group-label {
   font-size: 9.5px; text-transform: uppercase; letter-spacing: 1px;
-  color: var(--mut-2); margin: 14px 10px 5px; font-weight: 600;
+  color: var(--mut-2); margin: 15px 18px 5px; font:700 9px var(--mono);
 }
 .sidebar-nav > div:first-child .nav-group-label { margin-top: 4px; }
 .nav-link {
   position: relative;
   display: flex; align-items: center; gap: 11px;
-  padding: 8px 11px; border-radius: 8px; color: var(--mut);
+  padding: 8px 16px 8px 18px; border-radius: 0; color: var(--mut);
   cursor: pointer; font-size: 13px; font-weight: 500;
   border: 1px solid transparent;
   transition: background var(--tap), color var(--tap), border-color var(--tap);
 }
 .nav-link svg { flex: none; opacity: .8; transition: opacity var(--tap); }
-.nav-link:hover { background: var(--faint); color: var(--fg); }
+.nav-link:hover { background:linear-gradient(90deg,var(--faint),transparent); color: var(--fg); }
 .nav-link:hover svg { opacity: 1; }
 /* active: amber wash + hairline + a short accent bar on the left edge */
-.nav-link.active { background: var(--acc-weak); color: var(--acc); border-color: var(--acc-line); font-weight: 600; }
+.nav-link.active { background:linear-gradient(90deg,var(--acc-weak),transparent 88%); color: var(--acc); border-color:transparent; font-weight: 650; }
 .nav-link.active svg { opacity: 1; }
 .nav-link.active::before {
   content: ""; position: absolute; left: -1px; top: 50%; transform: translateY(-50%);
-  width: 3px; height: 16px; border-radius: 0 3px 3px 0; background: var(--acc);
+  width: 2px; height: 100%; border-radius:0; background: var(--acc);
 }
 .sidebar.collapsed .nav-link.active::before { display: none; }
 .nav-link.soon { opacity: .5; }
@@ -110,8 +112,8 @@
   border: 1px solid var(--acc-line); border-radius: 10px; padding: 0 5px;
 }
 .sidebar-foot {
-  border: 1px solid var(--line); border-radius: 10px;
-  background: var(--surface); padding: 9px 11px; font-size: 12px; margin-top: 8px;
+  border:0;border-top:1px solid var(--line);border-radius:0;
+  background:transparent;padding:10px 16px 0;font-size:12px;margin-top:8px;
 }
 .sidebar-foot .lbl { color: var(--mut); font-size: 11px; display: flex; align-items: center; gap: 6px; }
 .sidebar-foot b { display: block; margin-top: 2px; font-size: 14px; }
@@ -127,6 +129,8 @@
 }
 .header .title { font-weight: 600; font-size: 14px; }
 .header .spacer { flex: 1; }
+.eye-theme{display:flex;align-items:center;gap:4px;border:1px solid var(--line);border-radius:9px;padding:2px 6px;color:var(--mut);background:var(--faint)}
+.eye-theme select{border:0;background:transparent;padding:3px 18px 3px 2px;width:auto;font-size:11px;box-shadow:none}
 .ctx-chip {
   display: inline-flex; align-items: center; gap: 6px;
   background: var(--faint); border: 1px solid var(--line);

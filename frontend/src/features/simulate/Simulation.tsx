@@ -238,7 +238,7 @@ export function Simulation() {
     <span className={"pill" + (on ? " on" : "")} onClick={onClick} title={title}>{label}</span>;
 
   return (
-    <div className="dx-split" style={{ flex: 1, minHeight: 0 }}>
+    <div className="dx-split simulation-page route-workspace" style={{ flex: 1, minHeight: 0 }}>
       {/* settings */}
       <div className="panel" style={{ padding: 14 }}>
         <div className="dx-head"><b>Simulation</b>

@@ -51,7 +51,7 @@ export function PromptLibrary() {
   }
 
   return (
-    <div className="dx-split" style={{ flex: 1, minHeight: 0 }}>
+    <div className="dx-split prompts-page route-workspace" style={{ flex: 1, minHeight: 0 }}>
       <div className="panel" style={{ padding: 14 }}>
         <div className="dx-head"><b>Prompts</b><span className="mut">{prompts.length}</span>
           <button className="btn ghost sm" style={{ marginLeft: "auto" }} onClick={load}>Refresh</button>

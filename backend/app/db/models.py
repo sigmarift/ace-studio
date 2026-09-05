@@ -249,6 +249,8 @@ class SimResult(Base):
     tagged: Mapped[str] = mapped_column(String, default="")
     test_period: Mapped[str] = mapped_column(String, default="P0Y0M0D", index=True)
     inversion_candidate: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
+    evidence_json: Mapped[str] = mapped_column(Text, default="{}")
+    metrics_json: Mapped[str] = mapped_column(Text, default="{}")
 
 
 class OperatorRef(Base):

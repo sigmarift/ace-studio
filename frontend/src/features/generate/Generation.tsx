@@ -302,7 +302,7 @@ export function Generation() {
   const ctxLine = `${selFields.length} field(s) · ${nCats} categor${nCats === 1 ? "y" : "ies"} · ${R.ctx.region} D${R.ctx.delay}`;
 
   return (
-    <div className="dx-split" style={{ flex: 1, minHeight: 0 }}>
+    <div className="dx-split generation-page route-workspace" style={{ flex: 1, minHeight: 0 }}>
       {/* ── setup ── */}
       <div className="panel" style={{ padding: 14 }}>
         <div className="dx-head">

@@ -203,6 +203,33 @@ def prod_corr_check(alpha_ids: list, threshold: float = 0.7, progress=None) -> d
             "n_submittable": len(submittable)}
 
 
+def evidence_check(alpha_ids: list, threshold: float = .7, progress=None) -> dict:
+    """Fetch all available correlation/check evidence independently for each alpha."""
+    ids = list(dict.fromkeys(x.strip() for x in alpha_ids if x.strip()))
+    out = []
+    for i, aid in enumerate(ids):
+        if progress: progress(message=f"evidence {i + 1}/{len(ids)} · {aid}", total=len(ids), done=i)
+        evidence = engine.alpha_correlations(aid, threshold)
+        with SessionLocal() as db:
+            row = db.scalar(select(M.SimResult).where(M.SimResult.alpha_id == aid).order_by(desc(M.SimResult.created_at)))
+            if row:
+                neg = bool(row.inversion_candidate or (row.sharpe is not None and row.sharpe < 0))
+                # Negative raw signals focus on the minimum signed side; positive signals focus max.
+                for key, attr in (("self", "self_corr"), ("production", "prod_corr")):
+                    dist = evidence.get(key) or {}; focus = dist.get("min") if neg else dist.get("max")
+                    dist["focus"] = focus; setattr(row, attr, focus)
+                for t in evidence.get("submission_tests", []):
+                    if "power" in str(t.get("test") or t.get("name") or "").lower():
+                        try: row.powerpool_corr = float(t.get("value"))
+                        except (TypeError, ValueError): pass
+                row.evidence_json = __import__("json").dumps(evidence)
+                db.commit()
+            evidence["negative_direction"] = bool(row and row.inversion_candidate)
+        out.append(evidence)
+        if progress: progress(total=len(ids), done=i + 1)
+    return {"results": out, "count": len(out), "threshold": threshold}
+
+
 def experiment_ledger() -> dict:
     """Multiple-testing tracker: how many alphas have been simulated per region (and per dataset),
     so a result found only after a wide sweep can be treated with suspicion."""

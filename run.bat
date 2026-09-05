@@ -29,12 +29,12 @@ echo [setup] installing backend dependencies...
 "%PY%" -m pip install --quiet -r backend\requirements.txt || goto :err
 
 REM ---- Frontend deps ------------------------------------------------------
-if not exist "frontend\node_modules" (
-  echo [setup] installing frontend dependencies ^(first run only^)...
-  pushd frontend
-  call npm install || (popd & goto :err)
-  popd
-)
+REM npm install is incremental when node_modules is current. Running it here also
+REM installs dependencies added by a source update instead of leaving a stale tree.
+echo [setup] checking frontend dependencies...
+pushd frontend
+call npm install --prefer-offline --no-audit --no-fund || (popd & goto :err)
+popd
 
 REM ---- Launch: backend FIRST, then wait until it answers, then frontend -----
 echo [run] starting backend on http://127.0.0.1:8766

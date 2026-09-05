@@ -44,7 +44,22 @@ class JobManager:
 
         def run():
             try:
-                res = fn(progress, ev.is_set)
+                last_session_check = [0.0]
+                protected = kind in {"simulate", "batch-queue", "cross-region-sweep", "walk-forward", "evolution-study"}
+                def guarded_cancel():
+                    if protected and not ev.is_set() and time.time() - last_session_check[0] >= 15:
+                        last_session_check[0] = time.time()
+                        try:
+                            from app.brain.engine import session_status
+                            state = session_status()
+                            if not state.get("ok") or int(state.get("remaining") or 0) < 600:
+                                ev.set()
+                                progress(message="Stopped safely: renew your BRAIN session before continuing.",
+                                         log="session guard stopped this job below the 10-minute reserve")
+                        except Exception:
+                            pass
+                    return ev.is_set()
+                res = fn(progress, guarded_cancel)
                 with self._lock:
                     job["status"] = "cancelled" if ev.is_set() else "done"
                     job["result"] = res
@@ -85,6 +100,17 @@ class JobManager:
             ev.set()
             job["message"] = "cancelling…"
             return True
+
+    def cancel_kinds(self, kinds: set[str], message: str) -> list[str]:
+        """Cooperatively stop every running job whose kind belongs to a protected family."""
+        cancelled = []
+        with self._lock:
+            for jid, job in self._jobs.items():
+                if job.get("status") == "running" and job.get("kind") in kinds:
+                    ev = self._cancels.get(jid)
+                    if ev:
+                        ev.set(); job["message"] = message; cancelled.append(jid)
+        return cancelled
 
 
 jobs = JobManager()

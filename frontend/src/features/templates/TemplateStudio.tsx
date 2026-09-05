@@ -207,7 +207,7 @@ export function TemplateStudio() {
   const valid = (out?.results || []).filter((r: any) => r.ok).map((r: any) => r.expr);
 
   return (
-    <div className="dx-split" style={{ flex: 1, minHeight: 0 }}>
+    <div className="dx-split templates-page route-workspace" style={{ flex: 1, minHeight: 0 }}>
       {/* ── editor ── */}
       <div className="panel tpl-panel">
         <div className="dx-head">

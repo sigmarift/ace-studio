@@ -18,8 +18,8 @@
 .login-overlay {
   position: fixed;
   inset: 0;
-  background: rgba(2, 6, 12, .68);
-  backdrop-filter: blur(9px) saturate(.75);
+  background: color-mix(in srgb,var(--bg-2) 68%,transparent);
+  backdrop-filter: blur(18px) saturate(.65);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -28,24 +28,28 @@
 }
 .login-box {
   width: 100%;
-  max-width: 440px;
+  max-width: 520px;
   max-height: 90vh;
   overflow: auto;
-  background: var(--panel, #1b1e24);
-  border: 1px solid var(--line, #333);
-  border-radius: 12px;
-  box-shadow: 0 20px 60px rgba(0, 0, 0, .5);
-  padding: 20px;
+  background:color-mix(in srgb,var(--surface) 94%,transparent);
+  border:0;border-top:2px solid var(--acc);border-bottom:1px solid var(--line);
+  border-radius: 0;
+  box-shadow:0 28px 90px #0009;
+  padding:24px 28px 26px;
 }
-.login-box h3 { margin: 0 0 4px; font-size: 16px; }
+.login-box h3 { margin: 0 0 5px; font-size: 19px;letter-spacing:-.2px }
+.login-box h3:before{content:"SECURE SESSION  /  ";display:block;color:var(--acc);font:700 9px var(--mono);letter-spacing:1px;margin-bottom:4px}
 .login-box .sub { color: var(--mut, #9aa0aa); font-size: 12.5px; line-height: 1.6; margin-bottom: 14px; }
-.login-box .fld { display: flex; flex-direction: column; gap: 4px; margin-bottom: 10px; }
+.login-box .fld { display: flex; flex-direction: column; gap: 4px; margin:12px 0 0;padding-left:34px;position:relative }
+.login-box .fld:before{position:absolute;left:0;top:22px;width:22px;height:22px;display:grid;place-items:center;border:1px solid var(--line);color:var(--acc);font:10px var(--mono)}
+.login-box .fld:nth-of-type(1):before{content:"01"}.login-box .fld:nth-of-type(2):before{content:"02"}
 .login-box .fld > span { font-size: 11px; text-transform: uppercase; letter-spacing: .5px; color: var(--mut, #9aa0aa); }
 .login-box .row { display: flex; gap: 8px; flex-wrap: wrap; }
 .login-box .msg {
   font-size: 12.5px; line-height: 1.6; margin-top: 12px; padding: 10px 12px;
-  background: var(--faint, #23262d); border-radius: 8px; word-break: break-word;
+  background: var(--faint, #23262d); border-radius:0;border-left:2px solid var(--acc); word-break: break-word;
 }
 .login-box .msg a { color: var(--acc, #6ea8fe); }
-.login-box .steps { display: flex; gap: 8px; margin-top: 14px; flex-wrap: wrap; }
+.login-box .steps { display:grid;grid-template-columns:1fr 1fr;gap:1px;margin:18px 0 0 34px;background:var(--line) }
+.login-box .steps .btn{justify-content:center;border-radius:0}
 .login-box .close-x { float: right; cursor: pointer; color: var(--mut, #9aa0aa); font-size: 18px; line-height: 1; }

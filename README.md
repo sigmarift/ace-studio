@@ -144,14 +144,13 @@ Navigation comes from `backend/app/modules/meta/__init__.py`; React routes are d
 | Route | Screen | Responsibility |
 |---|---|---|
 | `/` | System Overview | Research results, catalog coverage, active jobs, and next actions. The component retains the historical name `CommandCenter.tsx`. |
-| `/catalog` | Data Catalog Sync | Bounded sync plans across instruments, regions, delays, universes and categories; missing/stale modes, resume, backup and reset. |
-| `/data` | Data Explorer | Local, hybrid or live datasets/fields; persistent filters and selections; MATRIX, VECTOR and GROUP awareness. |
+| `/data` | Data Explorer | Automatically refreshed and locally cached datasets/fields; persistent filters and selections; MATRIX, VECTOR and GROUP awareness. |
 | `/strategies` | Strategy Lab | Economic uses for categories/fields and reusable research directions. |
 | `/generate` | Alpha Lab | Data-grounded/general hypotheses, candidate generation, papers, saved hypotheses and alpha-by-ID replication. |
 | `/templates` | Template Studio | `{field}`/`{field2}` templates, transformation variants, validation, saved templates and data nuggets. |
 | `/simulate` | Simulation | Regular runs, batch queues, cross-region sweeps and eligible D0/D1 checks. |
 | `/evolution` | Evolution Lab | Manual seed variation with explicit field scope, reproducible search, staged BRAIN tests and Pareto survivors. |
-| `/results` | Results & Analytics | Positive-direction gates, inversion candidates, PnL/year evidence, test-period retention, self/production/powerpool checks, candidate correlation, compatible sets and exports. |
+| `/results` | Results & Analytics | Per-alpha positive-direction gates, inversion candidates, complete metrics, PnL/year evidence, test-period retention, signed self/production/powerpool checks and exports. |
 | `/super` | SuperAlpha | Separate selection/combo vocabulary, validation, previews and simulation. |
 | `/prompts` | Prompt Library | Reusable dataset-focused generation or template instructions. |
 | `/operators` | Operator Atlas | Live signatures, examples, usage and protected user notes. |
@@ -160,20 +159,17 @@ Navigation comes from `backend/app/modules/meta/__init__.py`; React routes are d
 
 The shared frontend store is `frontend/src/lib/store.tsx`. It persists market context, datasets, fields, selected IDs, pending simulation expressions and guided-flow state under `ace2-research`. Feature controls use `usePersistentState`. If a persisted value changes meaning, migrate it or use a new versioned key.
 
-### Data Catalog Sync
+### Automatic data cache
 
 The catalog stores each dataset or field concept once and availability separately for every `(instrument, region, delay, universe)`. Database uniqueness constraints prevent duplicate availability rows.
 
-A sync is a persisted plan with tasks and a request ceiling:
-
-- **Resume** adds allowance to the same pending plan.
-- **Missing** creates only absent work.
-- **Stale** refreshes records older than the configured age.
-- **All** intentionally refetches matching contexts.
-
-Catalog tasks left running during shutdown become resumable at startup. Catalog reset deletes only catalog concepts, availability, tasks and sync history; it must preserve prompts, hypotheses, templates and simulation results.
-
-Data Explorer's local and hybrid modes use the catalog for fast retrieval. Field availability keeps both cross-sectional coverage and BRAIN's date-coverage value, so users can filter sparse histories before generation. BRAIN remains authoritative for current availability and final simulation validity.
+There is no separate catalog-management screen. Data Explorer asks BRAIN for current data and
+automatically upserts the complete dataset, field, description, type, category and availability
+context into SQLite. Selecting a known dataset immediately reveals saved fields; an explicit fetch
+refreshes them. If BRAIN is temporarily unavailable, Data Explorer transparently falls back to the
+saved context. Field availability keeps both cross-sectional coverage and BRAIN's date-coverage
+value, so users can filter sparse histories before generation. BRAIN remains authoritative for
+current availability and final simulation validity.
 
 ### Hypotheses and generation
 

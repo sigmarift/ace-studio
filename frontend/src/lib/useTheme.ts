@@ -1,11 +1,35 @@
 import { useEffect, useState } from "react";
 
-// Light/dark, remembered. The tokens support both; dark is the native look.
+export const THEMES = [
+  { id: "dark", label: "Black" },
+  { id: "light", label: "White" },
+  { id: "pixel", label: "Pixel Blast" },
+  { id: "particles", label: "Particles" },
+  { id: "threads", label: "Threads" },
+];
+const VALID_THEMES = new Set(THEMES.map((item) => item.id));
+
 export function useTheme() {
-  const [theme, setTheme] = useState<string>(() => localStorage.getItem("ace2-theme") || "dark");
+  const [theme, setThemeState] = useState<string>(() => {
+    const saved = localStorage.getItem("ace2-theme") || "dark";
+    return VALID_THEMES.has(saved) ? saved : "dark";
+  });
+  useEffect(() => {
+    const sync = (event: Event) => {
+      const next = (event as CustomEvent<string>).detail;
+      if (VALID_THEMES.has(next)) setThemeState(next);
+    };
+    window.addEventListener("ace-theme-change", sync);
+    return () => window.removeEventListener("ace-theme-change", sync);
+  }, []);
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", theme);
     localStorage.setItem("ace2-theme", theme);
   }, [theme]);
-  return { theme, setTheme, toggle: () => setTheme((t) => (t === "dark" ? "light" : "dark")) };
+  const setTheme = (next: string) => {
+    const safe = VALID_THEMES.has(next) ? next : "dark";
+    setThemeState(safe);
+    window.dispatchEvent(new CustomEvent("ace-theme-change", { detail: safe }));
+  };
+  return { theme, setTheme, toggle: () => setTheme(theme === "dark" ? "light" : "dark") };
 }

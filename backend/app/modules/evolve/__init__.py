@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 from app.core.jobs import jobs
 from app.evolution import service
 from app import __version__
+from app.brain import engine
 
 PREFIX = "/api/evolution"
 router = APIRouter()
@@ -103,6 +104,8 @@ def _submit(run_id: int, protocol: dict):
 
 @router.post("/runs")
 def create(req: StudyReq):
+    try: engine.require_session_window(600)
+    except engine.SessionExpired as e: raise HTTPException(409, str(e))
     protocol = _protocol(req); report = service.preview(protocol)
     if not report["valid_seeds"]: raise HTTPException(400, "None of the seeds passed validation.")
     protocol["expressions"] = report["valid_seeds"]
@@ -121,6 +124,8 @@ def cancel(run_id: int, job_id: str): return {"cancelled": jobs.cancel(job_id), 
 
 @router.post("/runs/{run_id}/resume")
 def resume(run_id: int):
+    try: engine.require_session_window(600)
+    except engine.SessionExpired as e: raise HTTPException(409, str(e))
     row = service.get_run(run_id)
     if not row: raise HTTPException(404, "No such evolution run.")
     if row["status"] == "done": return {"run_id": run_id, "status": "done"}
@@ -128,6 +133,8 @@ def resume(run_id: int):
 
 @router.post("/runs/{run_id}/reproduce")
 def reproduce(run_id: int):
+    try: engine.require_session_window(600)
+    except engine.SessionExpired as e: raise HTTPException(409, str(e))
     row = service.get_run(run_id)
     if not row: raise HTTPException(404, "No such evolution run.")
     protocol = row["protocol"]; new_id = service.create_run(protocol)

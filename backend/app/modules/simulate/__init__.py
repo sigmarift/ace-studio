@@ -9,6 +9,7 @@ from pydantic import BaseModel
 
 from app.core.jobs import jobs
 from app.simulation import service
+from app.brain import engine
 
 PREFIX = "/api/simulate"
 router = APIRouter()
@@ -63,6 +64,8 @@ class SimReq(BaseModel):
 def run(req: SimReq):
     if not req.expressions:
         raise HTTPException(400, "No expressions to simulate.")
+    try: engine.require_session_window(600)
+    except engine.SessionExpired as e: raise HTTPException(409, str(e))
     t = service.gate_thresholds(req.delay)
     min_sharpe = req.min_sharpe if req.min_sharpe is not None else t["sharpe"]
     min_fitness = req.min_fitness if req.min_fitness is not None else t["fitness"]
@@ -107,6 +110,8 @@ def sweep(req: SweepReq):
         raise HTTPException(400, "No expressions to sweep.")
     if not req.regions:
         raise HTTPException(400, "Pick at least one region.")
+    try: engine.require_session_window(600)
+    except engine.SessionExpired as e: raise HTTPException(409, str(e))
 
     def task(progress, should_cancel):
         return service.run_cross_region_sweep(
@@ -140,6 +145,8 @@ def batch(req: BatchReq):
     """Queue several expression batches to run sequentially, unattended, in one background job."""
     if not req.batches:
         raise HTTPException(400, "The queue is empty.")
+    try: engine.require_session_window(600)
+    except engine.SessionExpired as e: raise HTTPException(409, str(e))
     t = service.gate_thresholds(req.delay)
     ms = req.min_sharpe if req.min_sharpe is not None else t["sharpe"]
     mf = req.min_fitness if req.min_fitness is not None else t["fitness"]
@@ -159,6 +166,8 @@ def walkforward(req: SweepReq):
     """Walk-forward robustness: run the expressions at both delay 1 and delay 0 in one region."""
     if not req.expressions:
         raise HTTPException(400, "No expressions.")
+    try: engine.require_session_window(600)
+    except engine.SessionExpired as e: raise HTTPException(409, str(e))
     region = req.regions[0] if req.regions else "USA"
 
     def task(progress, should_cancel):

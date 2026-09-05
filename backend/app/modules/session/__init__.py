@@ -15,7 +15,14 @@ router = APIRouter()
 
 @router.get("/status")
 def status():
-    return engine.session_status()
+    state = engine.session_status()
+    if state.get("ok") and 0 < int(state.get("remaining") or 0) < 600:
+        from app.core.jobs import jobs
+        state["cancelled_jobs"] = jobs.cancel_kinds(
+            {"simulate", "batch-queue", "cross-region-sweep", "walk-forward", "evolution-study"},
+            "Stopped safely: BRAIN session has less than 10 minutes remaining. Log in again.")
+        state["renew_required"] = True
+    return state
 
 
 @router.post("/restart")

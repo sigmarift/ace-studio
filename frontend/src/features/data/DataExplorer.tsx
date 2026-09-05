@@ -33,7 +33,7 @@ export function DataExplorer() {
   const { toast, toastErr } = useToast();
   const [busyDs, setBusyDs] = useState(false);
   const [busyF, setBusyF] = useState(false);
-  const [source, setSource] = usePersistentState<"local" | "hybrid" | "live">("data:source", "hybrid");
+  const [themeOnly, setThemeOnly] = usePersistentState("data:theme-only", false);
 
   // Guided flow: carry a pushed strategy's prompt into Generation once its data is ready.
   function continueToGeneration() {
@@ -93,10 +93,13 @@ export function DataExplorer() {
       region: R.ctx.region || "USA", universe: R.ctx.universe || "TOP3000", delay: String(R.ctx.delay ?? 1),
       instrument_type: R.ctx.instrument || "EQUITY",
     });
-    let d = source === "live" ? await api.get<{ datasets: Dataset[]; error?: string }>(`/data/datasets?${q}`)
-      : await api.get<{ datasets: Dataset[]; error?: string }>(`/catalog/datasets?instrument=${encodeURIComponent(R.ctx.instrument)}&region=${encodeURIComponent(R.ctx.region)}&delay=${R.ctx.delay}&universe=${encodeURIComponent(R.ctx.universe)}`);
-    if (source === "hybrid" && !d.error && !(d.datasets || []).length)
-      d = await api.get<{ datasets: Dataset[]; error?: string }>(`/data/datasets?${q}`);
+    q.set("theme", String(themeOnly)); q.set("coverage_min", String(covMin)); q.set("value_min", String(valMin));
+    if (dsCat) q.set("category", dsCat);
+    let d = await api.get<{ datasets: Dataset[]; error?: string }>(`/data/datasets?${q}`);
+    if (d.error) {
+      const cached = await api.get<{datasets:Dataset[];error?:string}>(`/catalog/datasets?instrument=${encodeURIComponent(R.ctx.instrument)}&region=${encodeURIComponent(R.ctx.region)}&delay=${R.ctx.delay}&universe=${encodeURIComponent(R.ctx.universe)}`);
+      if (!cached.error && cached.datasets?.length) { d=cached; toast("BRAIN was unavailable; loaded the saved local copy.","warn"); }
+    }
     setBusyDs(false);
     if (d.error) return toastErr(d.error);
     R.setDatasets(d.datasets || []);
@@ -111,26 +114,25 @@ export function DataExplorer() {
   async function fetchFields() {
     if (!R.selDatasets.length) return toast("Tick at least one dataset first.", "warn");
     setBusyF(true);
-    let d: any = source === "live" ? await api.post<any>("/data/datafields",
-      { dataset_ids: R.selDatasets, region: R.ctx.region, universe: R.ctx.universe, delay: R.ctx.delay, instrument_type: R.ctx.instrument })
-      : await api.get<any>(`/catalog/fields?dataset_ids=${encodeURIComponent(R.selDatasets.join(","))}&instrument=${encodeURIComponent(R.ctx.instrument)}&region=${encodeURIComponent(R.ctx.region)}&delay=${R.ctx.delay}&universe=${encodeURIComponent(R.ctx.universe)}`);
-    if (source === "hybrid" && !d.error && !(d.fields || []).length)
-      d = await api.post<any>("/data/datafields", { dataset_ids: R.selDatasets, region: R.ctx.region, universe: R.ctx.universe, delay: R.ctx.delay, instrument_type: R.ctx.instrument });
+    let d: any = await api.post<any>("/data/datafields", { dataset_ids: R.selDatasets, region: R.ctx.region, universe: R.ctx.universe, delay: R.ctx.delay, instrument_type: R.ctx.instrument });
+    if (d.error) {
+      const cached=await api.get<any>(`/catalog/fields?dataset_ids=${encodeURIComponent(R.selDatasets.join(","))}&instrument=${encodeURIComponent(R.ctx.instrument)}&region=${encodeURIComponent(R.ctx.region)}&delay=${R.ctx.delay}&universe=${encodeURIComponent(R.ctx.universe)}`);
+      if(!cached.error&&cached.fields?.length){d=cached;toast("BRAIN was unavailable; loaded saved fields.","warn")}
+    }
     setBusyF(false);
     if (d.error) return toastErr(d.error);
     R.setFields(d.fields || []);
     setFPrefix([]);
     const nv = (d.fields || []).filter((f: any) => String(f.type).toUpperCase() === "VECTOR").length;
-    toast(`Loaded ${d.count || 0} fields (${nv}V / ${(d.count || 0) - nv}M) from ${source}.`);
+    toast(`Loaded ${d.count || d.fields?.length || 0} fields (${nv}V / ${(d.count || d.fields?.length || 0) - nv}M).`);
   }
 
-  // Selecting a catalogued dataset reveals its cached fields immediately. Live mode remains
-  // explicitly user-triggered because it spends a BRAIN metadata request.
+  // Selecting a known dataset reveals its saved fields immediately; Fetch fields refreshes them.
   useEffect(() => {
-    if (source === "live" || !R.selDatasets.length) return;
+    if (!R.selDatasets.length) return;
     const q = `dataset_ids=${encodeURIComponent(R.selDatasets.join(","))}&instrument=${encodeURIComponent(R.ctx.instrument)}&region=${encodeURIComponent(R.ctx.region)}&delay=${R.ctx.delay}&universe=${encodeURIComponent(R.ctx.universe)}`;
     api.get<any>(`/catalog/fields?${q}`).then((d)=>{ if(!d.error) R.setFields(d.fields||[]); });
-  }, [source,R.selDatasets.join("|"),R.ctx.instrument,R.ctx.region,R.ctx.delay,R.ctx.universe]);
+  }, [R.selDatasets.join("|"),R.ctx.instrument,R.ctx.region,R.ctx.delay,R.ctx.universe]);
 
   // ── dataset list (text filter + category + coverage/value floors) ───────────────────
   const dsCategories = useMemo(() => [...new Set(R.datasets.map((d) => catOf(d)).filter(Boolean))].sort(), [R.datasets]);
@@ -205,7 +207,7 @@ export function DataExplorer() {
   const nSelDs = new Set(R.fields.filter((f) => R.selFields.includes(f.id)).map((f) => (f as any).dataset_id).filter(Boolean)).size;
 
   return (
-    <div className="dx">
+    <div className="dx data-page route-workspace">
       {R.flow.goal ? (
         <div className="panel" style={{ padding: "9px 14px", borderColor: "var(--acc)", background: "var(--acc-weak)" }}>
           <div className="dx-head" style={{ margin: 0 }}>
@@ -221,9 +223,6 @@ export function DataExplorer() {
       {/* context bar */}
       <div className="panel dx-ctx">
         <div className="dx-ctx-row">
-          <label className="fld"><span>Data source</span><select value={source} onChange={(e) => setSource(e.target.value as any)}>
-            <option value="hybrid">Local + refresh missing</option><option value="local">Local catalog</option><option value="live">Live BRAIN</option>
-          </select></label>
           <label className="fld"><span>Instrument</span>
             <select value={R.ctx.instrument} onChange={(e) => setCtxValid({ instrument: e.target.value })}>
               {insts.map((i) => <option key={i}>{i}</option>)}
@@ -240,6 +239,7 @@ export function DataExplorer() {
             <select value={R.ctx.universe} onChange={(e) => R.setCtx({ universe: e.target.value })}>
               {universes.map((u) => <option key={u}>{u}</option>)}
             </select></label>
+          <label className="fld"><span>Dataset scope</span><select value={themeOnly?"theme":"all"} onChange={e=>setThemeOnly(e.target.value==="theme")}><option value="all">All available</option><option value="theme">Theme datasets</option></select></label>
           <button className="btn dx-fetch-datasets" onClick={fetchDatasets} disabled={busyDs}>
             {busyDs ? <span className="spin" /> : null} Fetch datasets
           </button>
@@ -280,9 +280,9 @@ export function DataExplorer() {
                 <option value="">all categories ({dsCategories.length})</option>
                 {dsCategories.map((c) => <option key={c} value={c}>{c}</option>)}
               </select>
-              <label className="fld" style={{ width: 96 }}><span>Coverage ≥</span>
+              <label className="inline-score"><span>Coverage ≥</span>
                 <NumberInput min={0} fallback={0} step="0.05" value={covMin} onChange={setCovMin} /></label>
-              <label className="fld" style={{ width: 96 }}><span>Value ≥</span>
+              <label className="inline-score"><span>Value score ≥</span>
                 <NumberInput min={0} fallback={0} step="1" value={valMin} onChange={(v)=>setValMin(Math.round(v))} /></label>
               <span className="mut" style={{ fontSize: 11, alignSelf: "center" }}>{shownDatasets.length} shown</span>
             </div>

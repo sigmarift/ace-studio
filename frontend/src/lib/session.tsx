@@ -29,6 +29,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const [loading, setLoading] = useState(true);
   const [loginOpen, setLoginOpen] = useState(false);
   const timer = useRef<number | null>(null);
+  const expiryWarned = useRef(false);
 
   const refresh = async () => {
     const d = await api.get<any>("/session/status");
@@ -38,6 +39,10 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     } else {
       setS({ ok: !!d.ok, state: d.state || "none", remaining: d.remaining || 0,
              remaining_human: d.remaining_human || "", status: d.status || "" });
+      if (d.renew_required && !expiryWarned.current) {
+        expiryWarned.current = true;
+        setLoginOpen(true);
+      } else if ((d.remaining || 0) >= 600) expiryWarned.current = false;
     }
     setLoading(false);
   };

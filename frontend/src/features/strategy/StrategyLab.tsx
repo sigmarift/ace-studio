@@ -73,7 +73,7 @@ export function StrategyLab() {
   }
 
   return (
-    <div className="dx-split" style={{ flex: 1, minHeight: 0 }}>
+    <div className="dx-split strategy-page route-workspace" style={{ flex: 1, minHeight: 0 }}>
       {/* setup */}
       <div className="panel" style={{ padding: 14 }}>
         <div className="dx-head"><b>Strategy Lab</b>

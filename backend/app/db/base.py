@@ -43,7 +43,9 @@ def _ensure_columns() -> None:
     wanted = {
         "sim_results": [("margin", "FLOAT"), ("drawdown", "FLOAT"),
                         ("test_period", "TEXT DEFAULT 'P0Y0M0D'"),
-                        ("inversion_candidate", "BOOLEAN DEFAULT 0")],
+                        ("inversion_candidate", "BOOLEAN DEFAULT 0"),
+                        ("evidence_json", "TEXT DEFAULT '{}'") ,
+                        ("metrics_json", "TEXT DEFAULT '{}'")],
         "catalog_field_availability": [("date_coverage", "FLOAT DEFAULT 0")],
     }
     insp = inspect(engine)

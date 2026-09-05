@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { api } from "../../lib/api";
 import { useResearch } from "../../lib/store";
-import { useTheme } from "../../lib/useTheme";
+import { THEMES, useTheme } from "../../lib/useTheme";
 import { HeaderJobs } from "../HeaderJobs";
 import { SupportModal } from "../../features/support/SupportModal";
 import type { NavGroup } from "../types";
@@ -38,14 +38,11 @@ export function Header({ nav }: { nav: NavGroup[] }) {
         </button>
       ) : null}
       <HeaderJobs />
-      <button className="icon-btn" onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
-        title={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"} aria-label="Toggle theme">
-        {theme === "dark" ?
-          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
-            <circle cx="12" cy="12" r="4" /><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" /></svg> :
-          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-            <path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z" /></svg>}
-      </button>
+      <label className="eye-theme" title="Choose black, white, or the Pixel Blast research background">
+        <span>◉</span><select value={theme} onChange={e=>setTheme(e.target.value)} aria-label="Protect your eyes theme">
+          {THEMES.map(t=><option key={t.id} value={t.id}>{t.label}</option>)}
+        </select>
+      </label>
       <button className="icon-btn" onClick={() => setSupportOpen(true)} title="Report an issue" aria-label="Report an issue">
         <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
           <circle cx="12" cy="12" r="10" /><path d="M9.2 9.2a2.8 2.8 0 114.3 2.7c-.9.6-1.5 1-1.5 2.1" /><path d="M12 17h.01" /></svg>

@@ -1,7 +1,7 @@
 .dx { display: flex; flex-direction: column; gap: 12px; flex: 1; min-height: 0; }
 
 .dx-ctx { padding: 12px 14px; }
-.dx-ctx-row { display: grid; grid-template-columns: minmax(170px,1.25fr) repeat(4,minmax(105px,1fr)) auto; gap: 10px; align-items: end; }
+.dx-ctx-row { display: grid; grid-template-columns: repeat(5,minmax(105px,1fr)) auto; gap: 10px; align-items: end; }
 .dx-fetch-datasets { justify-self: end; white-space: nowrap; }
 
 /* minmax(0,1fr) is the key: without it the grid row sizes to CONTENT, so a tall panel
@@ -16,6 +16,8 @@
 
 .dx-filters { display: flex; align-items: center; gap: 6px; margin-bottom: 8px; }
 .dx-filters.wrap { flex-wrap: wrap; }
+.inline-score{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 5px 0 10px;border:1px solid var(--line);border-radius:6px;background:color-mix(in srgb,var(--surface-2) 88%,transparent);white-space:nowrap;color:var(--mut);font-size:10.5px}
+.inline-score input{width:58px;height:24px!important;padding:2px 6px!important;border:0!important;border-left:1px solid var(--line)!important;border-radius:0!important;background:transparent!important;color:var(--fg);font-variant-numeric:tabular-nums}
 .dx-field-filterbar select { width: 152px; flex: 0 0 152px; }
 
 .sub { font-size: 11px; color: var(--mut); }

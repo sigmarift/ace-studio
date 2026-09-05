@@ -30,7 +30,7 @@ export function RegionAtlas() {
   }
 
   return (
-    <div className="dx-split" style={{ flex: 1, minHeight: 0 }}>
+    <div className="dx-split regions-page route-workspace" style={{ flex: 1, minHeight: 0 }}>
       <div className="panel panel-scroll" style={{ padding: 14 }}>
         <div className="dx-head"><b>Regions</b><span className="mut">{regions.length}</span></div>
         <div style={{ display: "grid", gridTemplateColumns: "repeat(2,1fr)", gap: 8 }}>

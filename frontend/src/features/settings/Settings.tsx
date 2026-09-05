@@ -31,8 +31,17 @@ export function Settings() {
   const [pruneFit, setPruneFit] = useState(0.5);
   const [upd, setUpd] = useState<any>(null);
   const [updating, setUpdating] = useState(false);
+  const [usage, setUsage] = useState<{configured:boolean;telemetry_enabled:boolean;installation?:string}>({configured:false,telemetry_enabled:false});
 
   useEffect(() => { api.get<any>("/update/check").then((d) => { if (!d.error || d.current) setUpd(d); }); }, []);
+  useEffect(() => { api.get<any>("/support/status").then((d) => setUsage(d)); }, []);
+  async function setUsageCounting(enabled:boolean) {
+    const d = await api.post<any>("/support/telemetry/preferences", { enabled });
+    if (d.error) return toastErr(d.error);
+    setUsage((s)=>({...s,telemetry_enabled:enabled}));
+    if (enabled) await api.post("/support/telemetry/ping");
+    toast(enabled ? "Anonymous usage counting enabled." : "Anonymous usage counting disabled.", "ok");
+  }
   async function applyUpdate() {
     if (!window.confirm(`Update to ${upd?.latest}? The app will close and reopen automatically.`)) return;
     setUpdating(true);
@@ -144,7 +153,8 @@ export function Settings() {
   }
 
   return (
-    <div className="dx-split" style={{ flex: 1, minHeight: 0 }}>
+    <div className="dx-split settings-page route-workspace" style={{ flex: 1, minHeight: 0 }}>
+      <header className="terminal-title compact-title settings-title"><div><span className="eyebrow">LOCAL WORKSPACE CONTROL</span><h1>Settings</h1><p>Providers, credentials, BRAIN access, updates, privacy, appearance, and local research storage.</p></div><span className="terminal-count">{Object.values(status).filter(s=>s.set).length} AI keys</span></header>
       {/* keys + providers */}
       <div className="panel panel-scroll" style={{ padding: 14 }}>
         <div className="dx-head"><b>LLM providers</b></div>
@@ -222,7 +232,15 @@ export function Settings() {
         </div>
 
         <div className="dx-head" style={{ marginTop: 14 }}><b>Appearance</b></div>
-        <div className="mut" style={{ fontSize: 12 }}>Use the sun / moon toggle in the top bar to switch between light and dark mode.</div>
+        <div className="mut" style={{ fontSize: 12 }}>Use the appearance selector in the header to choose Black, White, Pixel Blast, Particles, or Threads. Animated backgrounds remain visible throughout the workspace, including Evolution Lab. Your choice is saved on this device.</div>
+
+        <div className="dx-head" style={{ marginTop: 14 }}><b>Anonymous usage count</b><code>{usage.installation || "—"}</code></div>
+        <label style={{display:"flex",gap:8,alignItems:"flex-start",fontSize:12}}>
+          <input type="checkbox" checked={usage.telemetry_enabled} disabled={!usage.configured}
+            onChange={(e)=>setUsageCounting(e.target.checked)}/>
+          <span>Help the maintainer count active installations. Once per day ACE sends only a random installation ID, app version, and operating-system family. It never reads or sends a MAC address, BRAIN data, expressions, credentials, or research.</span>
+        </label>
+        {!usage.configured ? <div className="mut" style={{fontSize:11}}>The maintainer has not configured the usage collector for this build.</div> : null}
 
         <div className="dx-head" style={{ marginTop: 16 }}><b>Data management</b></div>
         <div className="mut" style={{ fontSize: 12, marginBottom: 8 }}>Local database only — your BRAIN session and API keys are never touched.</div>

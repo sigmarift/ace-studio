@@ -1,98 +1,12 @@
-import { useEffect, useState } from "react";
-import { useNavigate } from "react-router-dom";
-import { api } from "../../lib/api";
-
-interface Summary {
-  total: number; passed: number; success_rate: number;
-  diversity: { operators: number; regions: number };
-  best: { alpha_id: string; expr: string; fitness: number; sharpe: number }[];
-  operator_insights: { operator: string; count: number; avg_fitness: number }[];
-}
-
-// The System Overview is wired to the live success-rate engine: it shows how the
-// research is actually doing and points at the next best move.
-export function CommandCenter() {
-  const nav = useNavigate();
-  const [s, setS] = useState<Summary | null>(null);
-  const [up, setUp] = useState(false);
-  const [catalog,setCatalog]=useState<any>({});
-  const [jobs,setJobs]=useState<any[]>([]);
-
-  useEffect(() => {
-    // only accept a well-formed summary; an error response (backend down) has no diversity
-    api.get<Summary & { error?: string }>("/analytics/summary").then((d) => { if (!d.error) setS(d); });
-    api.get<{ version?: string; error?: string }>("/health/ping").then((d) => setUp(!d.error));
-    api.get<any>("/catalog/health").then(d=>!d.error&&setCatalog(d));
-    api.get<any>("/meta/jobs?limit=20").then(d=>!d.error&&setJobs(d.jobs||[]));
-  }, []);
-
-  const rate = s ? Math.round(s.success_rate * 100) : null;
-  const kpis = [
-    { label: "Success rate", value: rate == null ? "—" : `${rate}%`, hint: "passed the gate / simulated" },
-    { label: "Submittable", value: s?.passed ?? "—", hint: "alphas clearing every metric" },
-    { label: "Simulated", value: s?.total ?? "—", hint: "total judged so far" },
-    { label: "Diversity", value: s?.diversity?.operators ?? "—", hint: "distinct operators explored" },
-    { label: "Catalog fields", value: catalog.field_concepts ?? "—", hint: `${catalog.contexts||0} region/delay/universe contexts` },
-  ];
-
-  return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 14, flex: 1, minHeight: 0 }}>
-      <div className="panel" style={{ padding: 16 }}>
-        <div style={{ fontSize: 17, fontWeight: 600 }}>System Overview</div>
-        <div className="mut" style={{ marginTop: 4 }}>
-          Backend {up ? "online" : "offline"}. {s?.total ? `${s.passed} of ${s.total} alphas have cleared the full success gate.` : "Run a simulation to start building your success record."}
-        </div>
-      </div>
-
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(150px,1fr))", gap: 14 }}>
-        {kpis.map((k) => (
-          <div key={k.label} className="panel" style={{ padding: 16 }}>
-            <div className="mut" style={{ fontSize: 11, textTransform: "uppercase", letterSpacing: ".5px" }}>{k.label}</div>
-            <div style={{ fontSize: 28, fontWeight: 700, marginTop: 6, color: "var(--acc)" }}>{k.value}</div>
-            <div className="mut" style={{ fontSize: 11, marginTop: 4 }}>{k.hint}</div>
-          </div>
-        ))}
-      </div>
-
-      <div className="dx-split" style={{ flex: 1, minHeight: 0 }}>
-        <div className="panel" style={{ padding: 16 }}>
-          <div className="dx-head"><b>Best alphas</b><span className="mut">passed the gate, by |fitness|</span></div>
-          <div className="panel-scroll">
-            <div className="panel" style={{padding:10,marginBottom:8,background:"var(--surface-2)"}}><b>System activity</b><div className="mut" style={{fontSize:12}}>{jobs.filter(x=>x.status==="running").length} running job(s) · catalog has {catalog.dataset_concepts||0} datasets and {catalog.d0_d1_fields||0} D0/D1-compatible fields.</div></div>
-            {!s?.best?.length ? <div className="empty">No gate-passing alphas yet. Generate → Simulate to fill this in.</div> :
-              <table><thead><tr><th>alpha</th><th>Sharpe</th><th>Fit</th></tr></thead>
-                <tbody>{s.best.map((b, i) => (
-                  <tr key={i}><td><code>{b.alpha_id}</code><div className="mut" style={{ fontSize: 11 }}>{(b.expr || "").slice(0, 38)}</div></td>
-                    <td>{b.sharpe?.toFixed(2)}</td><td>{b.fitness?.toFixed(2)}</td></tr>))}</tbody></table>}
-          </div>
-        </div>
-
-        <div className="panel" style={{ padding: 16 }}>
-          <div className="dx-head"><b>Next best actions</b></div>
-          <div className="panel-scroll">
-            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-              <ActionCard onClick={() => nav("/generate")} title="Research a new idea"
-                body="Turn a mechanism (or a research paper) into grounded hypotheses and alphas in Alpha Lab — research and generation in one place." />
-              <ActionCard onClick={() => nav("/strategies")} title="Analyse your selected fields"
-                body="Strategy Lab reads each selected datafield and proposes hypotheses + the exact operators to build them, composed straight into Alpha Lab." />
-              <ActionCard onClick={() => nav("/generate")} title="Generate with more diversity"
-                body={`You have explored ${s?.diversity?.operators ?? 0} distinct operators — generation now spreads across the whole toolbox, scaled to your batch size.`} />
-              <ActionCard onClick={() => nav("/results")} title="Evaluate evidence and correlation"
-                body="Results & Analytics combines performance, test-period retention, production checks and candidate diversification." />
-            </div>
-          </div>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-function ActionCard({ title, body, onClick }: { title: string; body: string; onClick: () => void }) {
-  return (
-    <div className="panel" onClick={onClick}
-      style={{ padding: "11px 13px", boxShadow: "none", cursor: "pointer", border: "1px solid var(--line)" }}>
-      <div style={{ fontWeight: 600, color: "var(--acc)" }}>{title}</div>
-      <div className="mut" style={{ fontSize: 12, marginTop: 3 }}>{body}</div>
-    </div>
-  );
+import {useEffect,useState} from "react";
+import {useNavigate} from "react-router-dom";
+import {api} from "../../lib/api";
+import "../workspace.css";
+type Summary={total:number;passed:number;success_rate:number;diversity:{operators:number;regions:number};best:{alpha_id:string;expr:string;fitness:number;sharpe:number;region?:string}[]};
+export function CommandCenter(){
+ const nav=useNavigate(),[s,setS]=useState<Summary|null>(null),[up,setUp]=useState(false),[cache,setCache]=useState<any>({}),[jobs,setJobs]=useState<any[]>([]);
+ useEffect(()=>{api.get<any>("/analytics/summary").then(d=>!d.error&&setS(d));api.get<any>("/health/ping").then(d=>setUp(!d.error));api.get<any>("/catalog/health").then(d=>!d.error&&setCache(d));api.get<any>("/meta/jobs?limit=20").then(d=>!d.error&&setJobs(d.jobs||[]))},[]);
+ const rate=s?Math.round(s.success_rate*100):0,running=jobs.filter(j=>j.status==="running"),kpis=[['Research yield',`${rate}%`,'metric-gate pass rate'],['Useful alphas',s?.passed??'—','ready for evidence review'],['Experiments',s?.total??'—','locally recorded'],['Operator breadth',s?.diversity?.operators??'—','distinct mechanisms'],['Known fields',cache.field_concepts??'—',`${cache.contexts||0} market contexts`]];
+ const actions=[['Explore data','Choose datasets and defensible fields','/data'],['Develop a mechanism','Turn selected fields into economic hypotheses','/strategies'],['Generate candidates','Create validated expressions from research','/generate'],['Review evidence','Inspect performance, PnL and correlations','/results']];
+ return <div className="terminal-page overview-page"><header className="terminal-title"><div><span className="eyebrow">RESEARCH OPERATIONS</span><h1>System overview</h1><p>{up?'All local services operational.':'Backend unavailable.'} {s?.total?`${s.passed} of ${s.total} experiments currently clear the metric gate.`:'Your research ledger is ready for its first experiment.'}</p></div><span className={`system-light ${up?'online':''}`}>{up?'ONLINE':'OFFLINE'}</span></header><section className="terminal-kpis">{kpis.map(([a,b,c])=><div key={a}><small>{a}</small><b>{b}</b><span>{c}</span></div>)}</section><div className="terminal-split"><section className="terminal-worklist"><div className="terminal-section-head"><div><b>Research leaders</b><span>Metric-passing alphas ranked by fitness</span></div><button className="text-action" onClick={()=>nav('/results')}>Open complete evidence →</button></div><div className="terminal-table-head alpha-leader"><span>Alpha / expression</span><span>Region</span><span>Sharpe</span><span>Fitness</span></div><div className="terminal-scroll">{!s?.best?.length?<div className="terminal-empty">No leaders yet. Begin with Data Explorer, then simulate candidates.</div>:s.best.map((x,i)=><button className="terminal-table-row alpha-leader" key={x.alpha_id||i} onClick={()=>nav('/results')}><span><b>{x.alpha_id}</b><code>{x.expr}</code></span><span>{x.region||'—'}</span><span>{x.sharpe?.toFixed(2)}</span><span>{x.fitness?.toFixed(2)}</span></button>)}</div></section><aside className="terminal-detail"><div className="terminal-section-head"><div><b>Next research move</b><span>Continue from the strongest available context</span></div></div><div className="action-ledger">{actions.map(([a,b,p],i)=><button key={a} onClick={()=>nav(p)}><i>{String(i+1).padStart(2,'0')}</i><span><b>{a}</b><small>{b}</small></span><strong>→</strong></button>)}</div><div className="activity-line"><span className={running.length?'pulse':''}/><div><b>{running.length} active job{running.length===1?'':'s'}</b><small>{cache.dataset_concepts||0} saved datasets · {cache.d0_d1_fields||0} D0/D1-compatible fields</small></div></div></aside></div></div>
 }

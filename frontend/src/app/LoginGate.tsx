@@ -14,12 +14,12 @@ export function LoginGate() {
 
   return (
     <>
-      {(needsLogin || loginOpen) ? <LoginModal blocking={needsLogin} onClose={closeLogin} onDone={refresh} /> : null}
+      {(needsLogin || loginOpen) ? <LoginModal blocking={needsLogin} renewing={!!s.ok&&s.remaining>0&&s.remaining<600} onClose={closeLogin} onDone={refresh} /> : null}
     </>
   );
 }
 
-function LoginModal({ blocking, onClose, onDone }: { blocking: boolean; onClose: () => void; onDone: () => Promise<void> }) {
+function LoginModal({ blocking, renewing, onClose, onDone }: { blocking: boolean; renewing:boolean; onClose: () => void; onDone: () => Promise<void> }) {
   const { toast, toastErr } = useToast();
   const [email, setEmail] = useState("");
   const [pass, setPass] = useState("");
@@ -27,10 +27,11 @@ function LoginModal({ blocking, onClose, onDone }: { blocking: boolean; onClose:
   const [url, setUrl] = useState("");
   const [busy, setBusy] = useState(false);
 
-  async function begin() {
+  async function begin(force=false) {
     setBusy(true); setMsg("Contacting BRAIN… (this can take 10–30s)"); setUrl("");
-    const r = await api.post<any>("/settings/login/begin", { email: email || null, password: pass || null });
+    const r = await api.post<any>("/settings/login/begin", { email: email || null, password: pass || null, force });
     setBusy(false);
+    if(r.job_running&&!force){if(window.confirm(`${r.error}\n\nThe session guard has requested cancellation. Continue with re-login?`))return begin(true)}
     if (r.error) { setMsg(""); return toastErr(r.error); }
     if (r.state === "done") { setMsg("Logged in — session saved."); toast("Logged in."); await onDone(); return void onClose(); }
     if (r.state === "biometrics" && r.url) {
@@ -55,9 +56,9 @@ function LoginModal({ blocking, onClose, onDone }: { blocking: boolean; onClose:
     <div className="login-overlay" onClick={blocking ? undefined : onClose} role="dialog" aria-modal="true">
       <div className="login-box" onClick={(e) => e.stopPropagation()}>
         {!blocking ? <span className="close-x" onClick={onClose}>×</span> : null}
-        <h3>Sign in to WorldQuant BRAIN</h3>
+        <h3>{renewing?"Renew your BRAIN session":"Sign in to WorldQuant BRAIN"}</h3>
         <div className="sub">
-          Your workspace is locked until a BRAIN session is active. Enter your BRAIN email and
+          {renewing?"Less than 10 minutes remain. Running simulations were stopped safely; renew before continuing.":"Your workspace is locked until a BRAIN session is active."} Enter your BRAIN email and
           password, or leave them blank to reuse credentials saved on this machine. Complete
           biometrics in your browser when requested, then finish the login here.
         </div>
@@ -68,7 +69,7 @@ function LoginModal({ blocking, onClose, onDone }: { blocking: boolean; onClose:
           <input type="password" value={pass} onChange={(e) => setPass(e.target.value)} /></label>
 
         <div className="steps">
-          <button className="btn" onClick={begin} disabled={busy}>
+          <button className="btn" onClick={()=>begin()} disabled={busy}>
             {busy ? <span className="spin" /> : null} Begin login
           </button>
           <button className="btn ghost" onClick={finish} disabled={busy}>Finish login</button>

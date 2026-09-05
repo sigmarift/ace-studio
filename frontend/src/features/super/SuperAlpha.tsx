@@ -171,7 +171,8 @@ export function SuperAlpha() {
   async function stop() { if (jobRef.current) await api.post(`/super/jobs/${jobRef.current}/cancel`); }
 
   return (
-    <div className="dx" style={{ flex: 1, minHeight: 0 }}>
+    <div className="dx super-page route-workspace" style={{ flex: 1, minHeight: 0 }}>
+      <header className="terminal-title compact-title"><div><span className="eyebrow">PORTFOLIO CONSTRUCTION</span><h1>SuperAlpha workbench</h1><p>Define an eligible alpha population, verify its size, choose combination logic, then simulate the portfolio.</p></div><div className="step-status"><span className={lines(sel).length?"done":"active"}>1 Select</span><i>→</i><span className={lines(combo).length?"active":""}>2 Combine</span><i>→</i><span className={res?"done":""}>3 Evaluate</span></div></header>
       {/* local market context for SuperAlpha */}
       <div className="panel dx-ctx">
         <div className="dx-ctx-row">

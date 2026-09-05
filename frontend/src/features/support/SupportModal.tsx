@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { createPortal } from "react-dom";
 import { api } from "../../lib/api";
 import { useToast } from "../../lib/toast";
 
@@ -29,11 +30,11 @@ export function SupportModal({ open, onClose }: { open: boolean; onClose: () => 
     toastErr(r.error || "Could not send the report.");
   }
 
-  return (
-    <div className="modal-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className="modal" style={{ maxWidth: 460 }}>
+  return createPortal(
+    <div className="modal-overlay support-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }} role="presentation">
+      <div className="modal support-modal" role="dialog" aria-modal="true" aria-labelledby="support-title">
         <div className="dx-head" style={{ marginBottom: 10 }}>
-          <b>Report an issue</b>
+          <div><span className="eyebrow">SUPPORT CHANNEL</span><b id="support-title">Report an issue</b></div>
           <button className="icon-btn" style={{ marginLeft: "auto" }} onClick={onClose} aria-label="Close">✕</button>
         </div>
 
@@ -68,6 +69,6 @@ export function SupportModal({ open, onClose }: { open: boolean; onClose: () => 
             {busy ? <><span className="spin" /> Sending…</> : "Send report"}</button>
         </div>
       </div>
-    </div>
+    </div>, document.body
   );
 }

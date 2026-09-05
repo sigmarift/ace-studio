@@ -4,346 +4,66 @@ import { api } from "../../lib/api";
 import { AlphaCell } from "../../lib/AlphaCell";
 import { useToast } from "../../lib/toast";
 import { useResearch } from "../../lib/store";
+import "./results.css";
 
-const num = (v: any) => (v == null ? "—" : (+v).toFixed(3));
-const pct = (v: any) => (v == null ? "—" : (v * 100).toFixed(2) + "%");
-// BRAIN reports margin as a fraction (0.0012 = 12 bps). Margin is conventionally read in bps.
-const bpsNum = (v: any) => (v == null ? null : v * 10000);
-const bps = (v: any) => (v == null ? "—" : (v * 10000).toFixed(1) + " bps");
-// Positive near misses can be refined directly. Strong negatives are explicit inversion candidates.
-const nearMiss = (r: any) => !r.passed && (r.inversion_candidate || ((r.sharpe || 0) > 1 && (r.fitness || 0) > 0.7));
-const MARGIN_MIN_BPS = 5;   // "thin margin" flag: alphas earning under ~5 bps per dollar traded
+const n=(v:any,d=2)=>v==null?"—":Number(v).toFixed(d);
+const pc=(v:any)=>v==null?"—":`${(Number(v)*100).toFixed(1)}%`;
+const bps=(v:any)=>v==null?"—":`${(Number(v)*10000).toFixed(1)} bp`;
+const baseline=(p:any)=>!p||p==="P0Y0M0D"||p==="P0Y";
+type Row={alpha_id:string;expr:string;region:string;delay:number;universe:string;neutralization?:string;sharpe:number;fitness:number;turnover:number;returns:number;margin:number;drawdown:number;self_corr:number;prod_corr:number;powerpool_corr:number;tests_failed:number;passed:boolean;reasons:string[];test_period:string;inversion_candidate:boolean;suggested_expression:string;evidence?:any;metrics?:Record<string,any>};
+const useful=(r:Row)=>!!r.alpha_id&&(r.passed||r.inversion_candidate||(r.sharpe||0)>=1||(r.fitness||0)>=.7);
+const focus=(r:Row,k:"self"|"production")=>r.evidence?.[k]?.focus ?? (k==="self"?r.self_corr:r.prod_corr);
+const evidenceDone=(r:Row)=>!!r.evidence&&Object.keys(r.evidence).length>0;
 
-interface Row {
-  alpha_id: string; expr: string; region: string; delay: number; universe: string;
-  sharpe: number; fitness: number; turnover: number; returns: number; margin: number; drawdown: number;
-  self_corr: number; prod_corr: number;
-  powerpool_corr: number; tests_failed: number; passed: boolean; reasons: string[]; tag: string;
-  test_period: string; inversion_candidate: boolean; suggested_expression: string;
+export function ResultsAnalytics(){
+ const {toast,toastErr}=useToast(), nav=useNavigate(), R=useResearch();
+ const [rows,setRows]=useState<Row[]>([]),[sel,setSel]=useState<Row|null>(null),[q,setQ]=useState(""),[only,setOnly]=useState("useful"),[sort,setSort]=useState("fitness");
+ const [pnl,setPnl]=useState<any>(null),[yearly,setYearly]=useState<any[]>([]),[busy,setBusy]=useState(""),[ledger,setLedger]=useState<any>(null),[holds,setHolds]=useState<any[]>([]);
+ const load=async()=>{const [d,l,h]=await Promise.all([api.get<any>("/analytics/results?limit=1000"),api.get<any>("/analytics/ledger"),api.get<any>("/analytics/test-period")]);setRows(d.results||[]);setLedger(l.error?null:l);setHolds(h.comparisons||[]);setSel(s=>s?(d.results||[]).find((x:Row)=>x.alpha_id===s.alpha_id)||s:s)};
+ useEffect(()=>{load()},[]);
+ const view=useMemo(()=>rows.filter(r=>(only==="all"||only==="useful"&&useful(r)||only==="passed"&&r.passed||only==="failed"&&!r.passed)&&(`${r.alpha_id} ${r.expr} ${r.region}`).toLowerCase().includes(q.toLowerCase())).sort((a,b)=>sort==="sharpe"?(b.sharpe??-99)-(a.sharpe??-99):sort==="recent"?0:(b.fitness??-99)-(a.fitness??-99)),[rows,q,only,sort]);
+ const hold=sel?holds.find(x=>x.test_alpha_id===sel.alpha_id):null;
+ async function open(r:Row){setSel(r);setBusy("pnl");setPnl(null);setYearly([]);const d=await api.get<any>(`/analytics/alpha/${r.alpha_id}/pnl`);setBusy("");if(d.error)return toastErr(d.error);setPnl(d.pnl);setYearly(d.yearly||[])}
+ async function check(ids:string[]){ids=[...new Set(ids.filter(Boolean))];if(!ids.length)return toast("No useful alpha needs evidence.","warn");setBusy("evidence");const j=await api.post<any>("/analytics/evidence",{alpha_ids:ids,threshold:.7});if(j.error||!j.job_id){setBusy("");return toastErr(j.error||"Could not start evidence checks.")}let s:any;do{s=await api.get<any>(`/analytics/jobs/${j.job_id}`);if(s.status==="running")await new Promise(r=>setTimeout(r,1300))}while(s.status==="running");setBusy("");if(s.status!=="done")return toastErr(s.error||s.status);await load();toast(`Evidence checked for ${ids.length} alpha${ids.length===1?"":"s"}.`,"ok")}
+ function negate(r:Row){R.setPending([r.suggested_expression||`-(${r.expr})`]);nav("/simulate")}
+ function follow(r:Row){localStorage.setItem("ace2:gen:prompt",JSON.stringify(`Evidence-led follow-up for ${r.expr}. Sharpe ${r.sharpe}, fitness ${r.fitness}, turnover ${r.turnover}. Preserve economic meaning, vary one mechanism at a time, and state a falsification test.`));nav("/generate")}
+ function evolve(r:Row){R.setEvolutionPending([r.inversion_candidate?(r.suggested_expression||`-(${r.expr})`):r.expr]);nav("/evolution")}
+ function csv(){const h=["alpha_id","expression","region","delay","universe","test_period","sharpe","fitness","returns","turnover","margin","drawdown","self_corr","prod_corr","powerpool_corr","passed"];const esc=(x:any)=>`"${String(x??"").replace(/"/g,'""')}"`;const data=[h.join(","),...view.map(r=>h.map(k=>esc((r as any)[k==="expression"?"expr":k])).join(","))].join("\n");const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([data],{type:"text/csv"}));a.download="ace-evidence.csv";a.click()}
+ const potential=rows.filter(r=>useful(r)&&!evidenceDone(r));
+ return <div className="ra">
+  <header className="ra-bar">
+   <div className="ra-kpis"><b>{rows.length}</b><span>simulated</span><b>{rows.filter(r=>r.passed).length}</b><span>metric pass</span><b>{rows.filter(r=>r.inversion_candidate).length}</b><span>opposite-sign leads</span><b>{holds.length}</b><span>holdout pairs</span></div>
+   <div className="ra-tools"><input placeholder="Find id, expression or region" value={q} onChange={e=>setQ(e.target.value)}/><select value={only} onChange={e=>setOnly(e.target.value)}><option value="useful">Potentially useful</option><option value="passed">Metric pass</option><option value="failed">Failed</option><option value="all">All results</option></select><select value={sort} onChange={e=>setSort(e.target.value)}><option value="fitness">Fitness ↓</option><option value="sharpe">Sharpe ↓</option><option value="recent">Recent</option></select><button className="btn sm" disabled={!!busy||!potential.length} onClick={()=>check(potential.slice(0,50).map(r=>r.alpha_id))}>{busy==="evidence"?<><span className="spin"/>Checking…</>:`Check useful (${potential.length})`}</button><button className="btn ghost sm" onClick={csv}>CSV</button></div>
+  </header>
+  {ledger?.total_simulated>=200?<div className="ra-ledger">Wide-search context: {ledger.total_simulated} simulations. Treat a winner as discovery evidence until its direction survives a holdout or another regime.</div>:null}
+  <div className="ra-main">
+   <section className="ra-list"><div className="ra-row ra-head"><span>Alpha / configuration</span><span>Mode</span><span>Sharpe</span><span>Fitness</span><span>Return</span><span>Turn</span><span>Margin</span><span>DD</span><span>Self</span><span>Prod</span><span>Pool</span><span>Status</span></div>
+    <div className="ra-scroll">{view.map((r,i)=><button key={`${r.alpha_id}-${i}`} className={`ra-row ${sel?.alpha_id===r.alpha_id?"selected":""}`} onClick={()=>open(r)}>
+      <span className="ra-alpha"><b>{r.alpha_id||"local"}</b><AlphaCell expr={r.expr} max={52}/><small>{r.region} · D{r.delay} · {r.universe} · {r.neutralization||"—"}</small></span>
+      <span><i className={`mode ${baseline(r.test_period)?"base":"hold"}`}>{baseline(r.test_period)?"Baseline":r.test_period}</i></span><span>{n(r.sharpe)}</span><span>{n(r.fitness)}</span><span>{pc(r.returns)}</span><span>{pc(r.turnover)}</span><span>{bps(r.margin)}</span><span>{pc(r.drawdown)}</span><span>{n(focus(r,"self"))}</span><span>{n(focus(r,"production"))}</span><span>{n(r.powerpool_corr)}</span><span className={r.passed?"good":r.inversion_candidate?"warn":"bad"}>{r.passed?"Metric pass":r.inversion_candidate?"Invert & test":"Rejected"}</span>
+    </button>)}</div>
+   </section>
+   <aside className="ra-detail">{!sel?<Welcome holds={holds}/>:<Dossier r={sel} pnl={pnl} yearly={yearly} hold={hold} busy={busy} check={()=>check([sel.alpha_id])} negate={()=>negate(sel)} follow={()=>follow(sel)} evolve={()=>evolve(sel)}/>}</aside>
+  </div>
+ </div>
 }
 
-// Three-state verdict. "Passed all gates" (green) requires the metric gate AND that the
-// production-correlation test has actually been RUN and is below 0.70. If prod-corr was never
-// run we can only say the metrics passed — never that it cleared every gate.
-type Verdict = "pass" | "metrics" | "fail";
-// The verdict AND a human reason, so a row is always explicitly PASSED/FAILED with a why. After
-// the prod-corr check runs, the reason names the deciding factor (prod-corr over/under 0.70).
-function verdictInfo(r: Row): { state: Verdict; label: string; reason: string } {
-  if (!r.passed)
-    return { state: "fail", label: "Failed", reason: (r.reasons || []).join(", ") || "failed the metric gate" };
-  if (r.prod_corr == null)
-    return { state: "metrics", label: "Metrics only", reason: "prod-corr not checked — click Verify prod-corr" };
-  if (Math.abs(r.prod_corr) >= 0.7)
-    return { state: "fail", label: "Failed", reason: `prod-corr ${(+r.prod_corr).toFixed(3)} ≥ 0.70` };
-  return { state: "pass", label: "Passed all gates", reason: `metrics ✓ + prod-corr ${(+r.prod_corr).toFixed(3)} < 0.70` };
+function Welcome({holds}:{holds:any[]}){return <div className="ra-empty"><b>Select an alpha to review its complete evidence.</b><span>Each row is evaluated independently against BRAIN self, production, power-pool and submission checks. There is no candidate correlation matrix.</span>{holds.length?<span>{holds.length} baseline/holdout comparison{holds.length===1?" is":"s are"} ready.</span>:<span>For holdout evidence, simulate the same expression and settings once with no test period and once with a test-period preset.</span>}</div>}
+
+function Dossier({r,pnl,yearly,hold,busy,check,negate,follow,evolve}:{r:Row;pnl:any;yearly:any[];hold:any;busy:string;check:()=>void;negate:()=>void;follow:()=>void;evolve:()=>void}){
+ const ev=r.evidence||{}, tests=ev.submission_tests||[], d=pnl?.diagnostics||{};
+ const stats=[['Sharpe',n(r.sharpe)],['Fitness',n(r.fitness)],['Returns',pc(r.returns)],['Turnover',pc(r.turnover)],['Margin',bps(r.margin)],['Drawdown',pc(r.drawdown)]];
+ return <><div className="ra-detail-head"><div><b>{r.alpha_id}</b><span>{baseline(r.test_period)?"Baseline / full in-sample evaluation":`Test-period run · ${r.test_period}`}</span></div><button className="btn sm" disabled={busy==="evidence"} onClick={check}>{busy==="evidence"?<span className="spin"/>:null}{evidenceDone(r)?"Refresh evidence":"Check evidence"}</button></div>
+  <div className="metric-strip">{stats.map(([a,b])=><span key={a}><small>{a}</small><b>{b}</b></span>)}</div>
+  {r.metrics&&Object.keys(r.metrics).length>6?<div className="all-metrics">{Object.entries(r.metrics).filter(([k])=>!['sharpe','fitness','returns','turnover','margin','drawdown'].includes(k)).map(([k,v])=><span key={k}><small>{k.replace(/_/g,' ')}</small><b>{typeof v==='number'?n(v):String(v??'—')}</b></span>)}</div>:null}
+  <div className="scope-note">{baseline(r.test_period)?"No test period was used. Judge this run from its reported in-sample metrics; do not describe it as holdout evidence.":hold?`Matched baseline Sharpe ${n(hold.baseline_sharpe)} → holdout ${n(hold.test_sharpe)} · ${hold.sharpe_retention==null?"no retention ratio":pc(hold.sharpe_retention)} · ${hold.assessment}`:"This is a test-period run, but no matching baseline exists yet. Simulate the same expression and configuration without a test period to measure retention."}</div>
+  <h4>Signed correlation evidence</h4><div className="corr-grid"><Corr title="Self" x={ev.self} fallback={r.self_corr}/><Corr title="Production" x={ev.production} fallback={r.prod_corr}/><Corr title="Power pool" x={{focus:r.powerpool_corr}} fallback={r.powerpool_corr}/></div>
+  {r.inversion_candidate?<div className="invert">The raw direction is negative. The minimum signed correlation is the relevant side. Negation is a new hypothesis and must be simulated.<button className="btn sm" onClick={negate}>Simulate negation</button></div>:null}
+  <h4>PnL behaviour</h4>{busy==="pnl"?<div><span className="spin"/> Loading…</div>:pnl?.points?.length?<><Spark points={pnl.points}/><div className="diag"><span>{d.start} → {d.end}</span><span>{d.calendar_years} calendar years</span><span>{d.observations} observations</span><span>{pc(d.positive_days)} positive days</span><span>{d.longest_loss_streak} day longest loss streak</span><span>PnL-implied Sharpe {n(d.pnl_implied_sharpe)}</span><span>max PnL drawdown {n(pnl.max_drawdown,0)}</span></div></>:<div className="mut">No PnL series returned.</div>}
+  {tests.length?<><h4>BRAIN submission checks</h4><div className="checks">{tests.map((t:any,i:number)=><div key={i}><b>{String(t.test||t.name||`Check ${i+1}`).replace(/_/g,' ')}</b><span className={String(t.result).toUpperCase()==="PASS"?"good":"warn"}>{t.result||n(t.value)}</span><small>{t.message||Object.entries(t).filter(([k])=>!['test','name','result','message'].includes(k)).map(([k,v])=>`${k}: ${v}`).join(' · ')}</small></div>)}</div></>:null}
+  {yearly.length?<><h4>Year-by-year stability</h4><div className="year-scroll"><table><thead><tr>{Object.keys(yearly[0]).filter(k=>k!=="alpha_id").map(k=><th key={k}>{k}</th>)}</tr></thead><tbody>{yearly.map((y,i)=><tr key={i}>{Object.keys(yearly[0]).filter(k=>k!=="alpha_id").map(k=><td key={k}>{typeof y[k]==="number"?n(y[k]):String(y[k])}</td>)}</tr>)}</tbody></table></div></>:null}
+  <div className="ra-actions"><button className="btn ghost sm" onClick={follow}>Research follow-up</button><button className="btn ghost sm" onClick={evolve}>Evolution study</button></div>
+ </>
 }
-// An alpha "needs negation" when its raw metrics are negative — the signal works inverted, so
-// you'd submit -1 * it. Drawdown/margin/returns of the RAW alpha are meaningless in that case.
-const needsNeg = (r: Row) => r.sharpe != null && r.sharpe < 0;
-
-// Eval red-flags — ONLY for alphas that don't need negation (for those we recommend negating
-// instead, since the raw drawdown/returns/margin would be misleading).
-function evalFlags(r: Row): string[] {
-  if (needsNeg(r)) return [];
-  const f: string[] = [];
-  if (r.drawdown != null && r.returns != null && Math.abs(r.drawdown) > Math.abs(r.returns))
-    f.push("drawdown > returns");
-  const mbps = bpsNum(r.margin);
-  if (mbps != null && Math.abs(mbps) < MARGIN_MIN_BPS)
-    f.push("thin margin");
-  return f;
-}
-interface Insight { operator: string; count: number; avg_fitness: number; }
-
-// Results & Analytics: filter/sort/CSV over every stored simulation result with the full
-// per-metric verdict, plus the operator-fitness insights that feed generation.
-export function ResultsAnalytics() {
-  const { toast, toastErr } = useToast();
-  const nav = useNavigate();
-  const R = useResearch();
-  const [rows, setRows] = useState<Row[]>([]);
-  const [busyReuse, setBusyReuse] = useState("");
-  const [sel, setSel] = useState<Row | null>(null);
-  const [pnl, setPnl] = useState<{ points: { date: string; pnl: number }[]; max_drawdown: number } | null>(null);
-  const [yearly, setYearly] = useState<any[]>([]);
-  const [pnlBusy, setPnlBusy] = useState(false);
-
-  async function openChart(r: Row) {
-    if (!r.alpha_id) return toast("This result has no alpha id (didn't simulate on BRAIN).", "warn");
-    setSel(r); setPnl(null); setYearly([]); setPnlBusy(true);
-    const d = await api.get<any>(`/analytics/alpha/${r.alpha_id}/pnl`);
-    setPnlBusy(false);
-    if (d.error) return toastErr(d.error);
-    setPnl(d.pnl || { points: [], max_drawdown: 0 }); setYearly(d.yearly || []);
-  }
-
-  const [prodBusy, setProdBusy] = useState(false);
-  // Run BRAIN's production-correlation test (the true submission gate) for the given alphas,
-  // then reload so verdicts become authoritative.
-  async function runProdCorr(alphaIds: string[]) {
-    const ids = [...new Set(alphaIds.filter(Boolean))];
-    if (!ids.length) return toast("No metric-passing alphas with an id to check yet.", "warn");
-    setProdBusy(true);
-    const start = await api.post<any>("/analytics/prodcorr", { alpha_ids: ids, threshold: 0.7 });
-    if (start.error || !start.job_id) { setProdBusy(false); return toastErr(start.error || "could not start"); }
-    let s: any = {};
-    for (; ;) { s = await api.get(`/analytics/jobs/${start.job_id}`); if (s.status !== "running") break; await new Promise((r) => setTimeout(r, 1500)); }
-    setProdBusy(false);
-    if (s.status !== "done") return toastErr(s.error || s.status);
-    await load();
-    if (sel) { const fresh = (await api.get<any>("/analytics/results?limit=400")).results?.find((x: Row) => x.alpha_id === sel.alpha_id); if (fresh) setSel(fresh); }
-    const res: any[] = s.result?.results || [];
-    const passed = res.filter((x) => x.submittable).length;
-    const failed = res.filter((x) => x.value != null && Math.abs(x.value) >= 0.7).length;
-    const pending = res.filter((x) => x.value == null).length;   // BRAIN hasn't computed prod-corr yet
-    toast(`Prod-corr checked · ${passed} passed · ${failed} failed${pending ? ` · ${pending} pending on BRAIN` : ""}.`, passed ? "ok" : "warn");
-  }
-
-  // Turn a near-miss expression back into a template ({field}/{field2}) and open it in Template
-  // Studio, with the retry dataset(s) noted so the user knows which data to select.
-  async function reuse(r: Row) {
-    setBusyReuse(r.alpha_id || r.expr);
-    const d = await api.post<any>("/generate/templatize", { expression: r.expr });   // backend strips vec_*
-    setBusyReuse("");
-    if (d.error) return toastErr(d.error);
-    // Negative Sharpe → the NEGATED alpha is the winner: load the template negated.
-    const neg = needsNeg(r);
-    let tmpl: string = neg ? `-(${d.template})` : d.template;
-    // Append BELOW any existing template (stack multiple reuses), replacing only an untouched example.
-    const EX = ["group_zscore(ts_rank({field}, 60), subindustry)", "group_zscore(ts_regression({field}, {field2}, 120), subindustry)"];
-    const prev = (() => { try { return String(JSON.parse(localStorage.getItem("ace2:tpl:text") || '""')); } catch { return ""; } })();
-    const keep = prev.trim() && !EX.includes(prev.trim());
-    localStorage.setItem("ace2:tpl:text", JSON.stringify(keep ? prev.replace(/\s+$/, "") + "\n" + tmpl : tmpl));
-    if (!keep) localStorage.setItem("ace2:tpl:multi", JSON.stringify(!!d.multi));
-    const prevDs = (() => { try { return JSON.parse(localStorage.getItem("ace2:tpl:retry") || "[]"); } catch { return []; } })();
-    localStorage.setItem("ace2:tpl:retry", JSON.stringify([...new Set([...prevDs, ...(d.datasets || [])])]));
-    toast(`Template appended${neg ? " (negated)" : ""}${d.datasets?.length ? ` — retry with: ${d.datasets.join(", ")}` : ""}.`, "ok");
-    nav("/templates");
-  }
-  const [rate, setRate] = useState<{ passed: number; total: number; success_rate: number }>({ passed: 0, total: 0, success_rate: 0 });
-  const [insights, setInsights] = useState<Insight[]>([]);
-  const [q, setQ] = useState("");
-  const [only, setOnly] = useState<"all" | "pass" | "fail">("all");
-  const [sort, setSort] = useState("fit_desc");
-  const [testEvidence, setTestEvidence] = useState<any[]>([]);
-  const [corr, setCorr] = useState<any>(null);
-  const [corrBusy, setCorrBusy] = useState(false);
-  const [corrYears, setCorrYears] = useState(4);
-  const [corrThreshold, setCorrThreshold] = useState(0.7);
-
-  const [ledger, setLedger] = useState<any>(null);
-  const load = async () => {
-    const d = await api.get<any>("/analytics/results?limit=400");
-    setRows(d.results || []); setRate({ passed: d.passed, total: d.total, success_rate: d.success_rate });
-    const s = await api.get<any>("/analytics/summary");
-    setInsights(s.operator_insights || []);
-    const l = await api.get<any>("/analytics/ledger");
-    if (!l.error) setLedger(l);
-    const t = await api.get<any>("/analytics/test-period");
-    if (!t.error) setTestEvidence(t.comparisons || []);
-  };
-  useEffect(() => { load(); }, []);
-
-  const view = useMemo(() => {
-    let r = rows.filter((x) => (only === "all" || (only === "pass" ? x.passed : !x.passed)));
-    const ql = q.toLowerCase();
-    if (ql) r = r.filter((x) => (x.expr || "").toLowerCase().includes(ql) || (x.alpha_id || "").toLowerCase().includes(ql));
-    const f = (x: Row) => x.fitness ?? -999;
-    r = [...r].sort(sort === "fit_asc" ? (a, b) => f(a) - f(b)
-      : sort === "sharpe" ? (a, b) => (b.sharpe ?? -999) - (a.sharpe ?? -999)
-        : (a, b) => f(b) - f(a));
-    return r;
-  }, [rows, only, q, sort]);
-
-  function csv() {
-    if (!view.length) return toast("Nothing to export.", "warn");
-    const esc = (v: any) => { const s = String(v ?? ""); return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
-    const head = "alpha_id,passed,region,delay,universe,neutralization,sharpe,fitness,turnover,tests_failed,tag,expression";
-    const body = view.map((r: any) => [r.alpha_id, r.passed, r.region, r.delay, r.universe, r.neutralization,
-      r.sharpe, r.fitness, r.turnover, r.tests_failed, r.tag, r.expr].map(esc).join(","));
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(new Blob([[head, ...body].join("\n")], { type: "text/csv" }));
-    a.download = `ace_results_${new Date().toISOString().slice(0, 10)}.csv`;
-    document.body.appendChild(a); a.click(); a.remove();
-    toast(`Exported ${view.length} row(s).`, "ok");
-  }
-
-  const maxFit = Math.max(1, ...insights.map((i) => i.avg_fitness));
-
-  async function runCandidateCorrelation() {
-    const ids = [...new Set(rows.filter((r) => r.alpha_id && (r.passed || r.inversion_candidate)).map((r) => r.alpha_id))];
-    if (ids.length < 2) return toast("Need at least two positive or inversion-candidate alphas.", "warn");
-    setCorrBusy(true);
-    const start = await api.post<any>("/analytics/correlation", { alpha_ids: ids, threshold: corrThreshold, years: corrYears });
-    if (start.error || !start.job_id) { setCorrBusy(false); return toastErr(start.error || "Could not start correlation."); }
-    let s:any={}; for(;;){s=await api.get(`/analytics/jobs/${start.job_id}`);if(s.status!=="running")break;await new Promise(r=>setTimeout(r,1400))}
-    setCorrBusy(false); if(s.status!=="done")return toastErr(s.error||s.status); setCorr(s.result);
-  }
-
-  function simulateNegated(r: Row) {
-    R.setPending([r.suggested_expression || `-(${r.expr})`]);
-    toast("Negated expression queued. Re-simulate it before treating the direction as valid.", "ok");
-    nav("/simulate");
-  }
-
-  function researchFollowup(r: Row) {
-    const direction = r.inversion_candidate ? "Test the negated direction and explain why the original sign failed." : "Preserve the positive direction while improving robustness.";
-    localStorage.setItem("ace2:gen:prompt", JSON.stringify(`Evidence-led follow-up for ${r.expr}\nObserved Sharpe ${r.sharpe}, Fitness ${r.fitness}, turnover ${r.turnover}, self correlation ${r.self_corr}, production correlation ${r.prod_corr}, powerpool correlation ${r.powerpool_corr}. ${direction} Generate economically distinct, simple variants using only my selected datafields; vary one mechanism at a time and state the falsification test.`));
-    nav("/generate");
-  }
-
-  function evolveFromResult(r: Row) {
-    R.setEvolutionPending([r.inversion_candidate ? (r.suggested_expression || `-(${r.expr})`) : r.expr]);
-    nav("/evolution");
-  }
-
-  return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 12, flex: 1, minHeight: 0 }}>
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(4,1fr)", gap: 12 }}>
-        {[
-          { l: "Success rate", v: `${Math.round(rate.success_rate * 100)}%` },
-          { l: "Passed metrics", v: rate.passed },
-          { l: "Inversion candidates", v: rows.filter((r) => r.inversion_candidate).length },
-          { l: "Holdout comparisons", v: testEvidence.length },
-        ].map((k) => (
-          <div key={k.l} className="panel" style={{ padding: 12 }}>
-            <div className="mut" style={{ fontSize: 11, textTransform: "uppercase", letterSpacing: ".5px" }}>{k.l}</div>
-            <div style={{ fontSize: 22, fontWeight: 700, color: "var(--acc)", marginTop: 4 }}>{k.v}</div>
-          </div>
-        ))}
-      </div>
-
-      {ledger && ledger.total_simulated > 0 ? (
-        <div className="mut" style={{ fontSize: 12, background: "var(--surface-2)", borderRadius: 8, padding: "8px 12px" }}>
-          <b>Experiment ledger:</b> {ledger.total_simulated} alphas simulated
-          {ledger.by_region?.length ? " · " + ledger.by_region.map((r: any) => `${r.region} ${r.simulated}`).join(" · ") : ""}.
-          {ledger.total_simulated >= 200 ? <span style={{ color: "var(--warn)" }}> ⚠ Wide sweep — a single winner here may be multiple-testing overfit; confirm it walks forward across regimes/regions.</span> : null}
-        </div>
-      ) : null}
-
-      <div className="dx-split" style={{ flex: 1, minHeight: 0 }}>
-        <div className="panel" style={{ padding: 14 }}>
-          <div className="dx-head">
-            <b>Results</b>
-            <input placeholder="filter expression / id" value={q} onChange={(e) => setQ(e.target.value)} style={{ maxWidth: 160 }} />
-            {(["all", "pass", "fail"] as const).map((o) => <span key={o} className={"pill" + (only === o ? " on" : "")} onClick={() => setOnly(o)}>{o}</span>)}
-            <select value={sort} onChange={(e) => setSort(e.target.value)} style={{ width: 120, padding: "4px 6px", fontSize: 12 }}>
-              <option value="fit_desc">fitness ↓</option><option value="fit_asc">fitness ↑</option><option value="sharpe">Sharpe ↓</option>
-            </select>
-            <button className="btn ghost sm" title="Run BRAIN production-correlation for EVERY metric-passing alpha (re-checks included)"
-              onClick={() => runProdCorr(rows.filter((r) => r.passed && r.alpha_id).map((r) => r.alpha_id))}
-              disabled={prodBusy}>{prodBusy ? <><span className="spin" /> prod-corr…</> : "Verify prod-corr"}</button>
-            <button className="btn ghost sm" onClick={csv}>CSV</button>
-          </div>
-          <div className="panel-scroll">
-            {!view.length ? <div className="empty">No results yet — Generate → Simulate.</div> :
-              <table><thead><tr><th></th><th>alpha</th><th>Sharpe</th><th>Fit</th><th>Turn</th><th>flags</th><th>verdict · why</th><th>retry</th></tr></thead>
-                <tbody>{view.map((r, i) => {
-                  const vi = verdictInfo(r); const vd = vi.state;
-                  const vc = vd === "pass" ? "var(--ok)" : vd === "metrics" ? "var(--warn)" : "var(--bad)";
-                  return (
-                  <tr key={i}>
-                    <td title={vi.label + " — " + vi.reason}>
-                      {vd === "pass" ? <span style={{ color: "var(--ok)" }}>✓</span>
-                        : vd === "metrics" ? <span style={{ color: "var(--warn)" }}>◐</span>
-                          : <span style={{ color: "var(--bad)" }}>✗</span>}</td>
-                    <td>{r.alpha_id ? <a href={`https://platform.worldquantbrain.com/alpha/${r.alpha_id}`} target="_blank" rel="noopener"><code>{r.alpha_id}</code></a> : "—"}
-                      <div style={{ fontSize: 11, marginTop: 2 }}><AlphaCell expr={r.expr} max={40} /></div></td>
-                    <td>{num(r.sharpe)}</td><td>{num(r.fitness)}</td>
-                    <td style={{ color: (r.turnover != null && r.turnover > 0.7) ? "var(--bad)" : undefined }}>{r.turnover == null ? "—" : (r.turnover * 100).toFixed(0) + "%"}</td>
-                    <td style={{ fontSize: 10.5, whiteSpace: "nowrap" }}>
-                      {needsNeg(r) ? <span className="badge" style={{ color: "var(--warn)" }} title="Metrics are negative — recommend submitting the negated signal (multiply by -1)">↔ negate</span>
-                        : evalFlags(r).map((f) => <span key={f} className="badge bad" style={{ marginRight: 3 }} title="Eval red-flag">{f === "drawdown > returns" ? "DD>Ret" : "margin<5bps"}</span>)}</td>
-                    <td style={{ fontSize: 11 }}><span style={{ color: vc, fontWeight: 600 }}>{vi.label}</span>
-                      <div className="mut" style={{ fontSize: 10.5 }}>{vi.reason}</div></td>
-                    <td style={{ whiteSpace: "nowrap" }}>
-                      {r.alpha_id ? <button className="btn ghost sm" title="Equity curve & yearly stats" onClick={() => openChart(r)}>📈</button> : null}
-                      {nearMiss(r) ?
-                        <button className="btn ghost sm" title="Has potential — reuse as a template with the same dataset"
-                          onClick={() => reuse(r)} disabled={!!busyReuse} style={{ marginLeft: 4 }}>
-                          {busyReuse === (r.alpha_id || r.expr) ? <span className="spin" /> : "⟳"}</button>
-                        : null}</td>
-                  </tr>);})}</tbody></table>}
-          </div>
-        </div>
-
-        <div className="panel" style={{ padding: 14, minWidth: 420 }}>
-          {sel ? (
-            <>
-              <div className="dx-head"><b>{sel.alpha_id}</b>
-                <button className="btn ghost sm" onClick={()=>researchFollowup(sel)}>Alpha Lab follow-up</button>
-                <button className="btn ghost sm" onClick={()=>evolveFromResult(sel)}>Evolution study</button>
-                <button className="btn ghost sm" style={{ marginLeft: "auto" }} onClick={() => setSel(null)}>← Evidence</button></div>
-              <div className="panel-scroll">
-                {pnlBusy ? <div className="mut"><span className="spin" /> Loading equity curve…</div> :
-                  !pnl?.points?.length ? <div className="empty">No PnL series available for this alpha.</div> :
-                    <>
-                      {(() => {
-                        const pts = pnl.points, n = pts.length;
-                        const ys = pts.map((p) => p.pnl), lo = Math.min(...ys), hi = Math.max(...ys), rng = hi - lo || 1;
-                        const path = pts.map((p, i) => `${(i / Math.max(1, n - 1)) * 300},${60 - ((p.pnl - lo) / rng) * 56}`).join(" ");
-                        return <svg viewBox="0 0 300 60" width="100%" height="90" preserveAspectRatio="none" style={{ background: "var(--surface-2)", borderRadius: 8 }}>
-                          <polyline points={path} fill="none" stroke="var(--acc)" strokeWidth="1.5" vectorEffect="non-scaling-stroke" />
-                        </svg>;
-                      })()}
-                      <div className="mut" style={{ fontSize: 11, marginTop: 4 }}>
-                        Cumulative PnL · {pnl.points.length} days · max drawdown {pnl.max_drawdown.toLocaleString()}
-                      </div>
-                      <div className="dx-head" style={{ marginTop: 12 }}><b>Eval</b>
-                        <span className="mut">ret {pct(sel.returns)} · margin {bps(sel.margin)} · maxDD {pct(sel.drawdown)}</span></div>
-                      {needsNeg(sel)
-                        ? <div style={{ fontSize: 12, color: "var(--warn)" }}>↔ <b>Promising opposite direction</b> — this raw alpha failed because Sharpe is {num(sel.sharpe)}. Negation is a new hypothesis and must be simulated. <button className="btn sm" onClick={()=>simulateNegated(sel)}>Test negated expression</button></div>
-                        : evalFlags(sel).length
-                          ? <div style={{ fontSize: 12, color: "var(--bad)" }}>⚠ {evalFlags(sel).join(" · ")} — weak risk/reward, review before submitting.</div>
-                          : <div style={{ fontSize: 12, color: "var(--ok)" }}>✓ Drawdown within returns and margin healthy.</div>}
-
-                      <div className="dx-head" style={{ marginTop: 12 }}><b>Submission readiness</b>
-                        {sel.alpha_id ? <button className="btn ghost sm" style={{ marginLeft: "auto" }} onClick={() => runProdCorr([sel.alpha_id])} disabled={prodBusy}>
-                          {prodBusy ? <><span className="spin" /> …</> : sel.prod_corr == null ? "Run prod-corr" : "Re-check prod-corr"}</button> : null}</div>
-                      <div className="mut" style={{ fontSize: 12 }}>
-                        Prod-corr: {sel.prod_corr == null ? <span style={{ color: "var(--warn)" }}>not checked</span>
-                          : <b style={{ color: Math.abs(sel.prod_corr) < 0.7 ? "var(--ok)" : "var(--bad)" }}>{num(sel.prod_corr)}</b>}
-                        {sel.prod_corr != null ? (Math.abs(sel.prod_corr) < 0.7 ? " — under 0.70 ✓" : " — ≥ 0.70 ✗") : ""}
-                      </div>
-                      {(() => {
-                        const vi = verdictInfo(sel);
-                        const c = vi.state === "pass" ? "var(--ok)" : vi.state === "metrics" ? "var(--warn)" : "var(--bad)";
-                        const mark = vi.state === "pass" ? "✓" : vi.state === "metrics" ? "◐" : "✗";
-                        return <div style={{ fontSize: 12, marginTop: 4, color: c, fontWeight: 600 }}>
-                          {mark} {vi.label}<span style={{ fontWeight: 400 }}> — {vi.reason}</span>
-                          {vi.state === "pass" ? <div className="mut" style={{ fontWeight: 400, fontSize: 11 }}>BRAIN takes one submission at a time — submit it there yourself.</div> : null}
-                        </div>;
-                      })()}
-                      {yearly.length ? <>
-                        <div className="dx-head" style={{ marginTop: 12 }}><b>Yearly stats</b></div>
-                        <table style={{ fontSize: 11 }}><thead><tr>{Object.keys(yearly[0]).filter((k) => k !== "alpha_id").slice(0, 5).map((k) => <th key={k}>{k}</th>)}</tr></thead>
-                          <tbody>{yearly.map((y, i) => <tr key={i}>{Object.keys(yearly[0]).filter((k) => k !== "alpha_id").slice(0, 5).map((k) => <td key={k}>{typeof y[k] === "number" ? (+y[k]).toFixed(2) : String(y[k])}</td>)}</tr>)}</tbody></table>
-                      </> : null}
-                    </>}
-              </div>
-            </>
-          ) : (<>
-          <div className="dx-head"><b>Evidence workspace</b><span className="mut">positive performance · robustness · correlation</span></div>
-          <div className="panel-scroll">
-            <div className="dx-head"><b>Test-period retention</b><span className="mut">same expression and configuration</span></div>
-            {!testEvidence.length ? <div className="empty">Run an expression once with no test period and again with a Simulation test-period preset. ACE will compare Sharpe retention here.</div> :
-              <table><thead><tr><th>alpha</th><th>period</th><th>base</th><th>test</th><th>retention</th></tr></thead><tbody>{testEvidence.slice(0,12).map((x:any,i:number)=><tr key={i}><td><code>{x.test_alpha_id||"—"}</code></td><td>{x.test_period}</td><td>{num(x.baseline_sharpe)}</td><td>{num(x.test_sharpe)}</td><td><span className={"badge "+(x.assessment.includes("strong")?"ok":x.assessment.includes("failed")?"bad":"")}>{x.sharpe_retention==null?"—":Math.round(x.sharpe_retention*100)+"%"} · {x.assessment}</span></td></tr>)}</tbody></table>}
-            <div className="mut" style={{fontSize:11,marginBottom:10}}>This is test-period holdout evidence, not a guarantee of future out-of-sample performance. Prefer stable positive Sharpe with a modest drop over a sign reversal.</div>
-            <div className="dx-head"><b>Candidate diversification</b><span className="mut">absolute pairwise PnL correlation</span></div>
-            <div className="dx-filters"><label className="fld"><span>Years</span><input type="number" min="1" max="10" value={corrYears} onChange={e=>setCorrYears(+e.target.value||4)}/></label><label className="fld"><span>|corr| limit</span><input type="number" min="0" max="1" step=".05" value={corrThreshold} onChange={e=>setCorrThreshold(+e.target.value||.7)}/></label><button className="btn sm" onClick={runCandidateCorrelation} disabled={corrBusy}>{corrBusy?<><span className="spin"/> Checking…</>:"Build correlation matrix"}</button></div>
-            {corr?<><div className="mut" style={{fontSize:11}}>Largest mutually compatible set: <b>{corr.best_set?.join(", ")||"—"}</b> · {corr.days} trading days</div>{corr.alpha_ids?.length<=12?<table><thead><tr><th></th>{corr.alpha_ids.map((x:string)=><th key={x}>{x.slice(0,5)}</th>)}</tr></thead><tbody>{corr.matrix.map((row:any[],i:number)=><tr key={i}><th>{corr.alpha_ids[i].slice(0,5)}</th>{row.map((v:number|null,j:number)=><td key={j} style={{color:v!=null&&Math.abs(v)>=corrThreshold?"var(--bad)":undefined}}>{v==null?"—":v.toFixed(2)}</td>)}</tr>)}</tbody></table>:<div className="mut">Matrix hidden above 12 alphas; use the compatible set.</div>}<div className="mut" style={{fontSize:11}}>Negating an alpha flips correlation signs but does not reduce |correlation|. Signed values are shown so negative relationships remain visible.</div></>:null}
-            <div className="dx-head" style={{marginTop:12}}><b>Operator evidence</b><span className="mut">average signed fitness</span></div>
-            {!insights.length ? <div className="empty">Not enough data yet (≥2 uses per operator).</div> :
-              <table><thead><tr><th>operator</th><th>uses</th><th>avg</th></tr></thead>
-                <tbody>{insights.map((o) => (
-                  <tr key={o.operator}><td><code>{o.operator}</code></td><td>{o.count}</td>
-                    <td><div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                      <div style={{ height: 6, borderRadius: 3, background: "var(--acc)", width: `${Math.round(60 * o.avg_fitness / maxFit)}px` }} />
-                      <span className="mut">{o.avg_fitness}</span></div></td></tr>))}</tbody></table>}
-          </div>
-          </>)}
-        </div>
-      </div>
-    </div>
-  );
-}
+function Corr({title,x,fallback}:{title:string;x:any;fallback:any}){const f=x?.focus??fallback;return <div><b>{title}</b><span>min {n(x?.min)}</span><span>max {n(x?.max)}</span><strong className={f!=null&&Math.abs(f)>=.7?"bad":"good"}>focus {n(f)}</strong></div>}
+function Spark({points}:{points:any[]}){const ys=points.map(p=>p.pnl),lo=Math.min(...ys),hi=Math.max(...ys),rg=hi-lo||1,path=points.map((p,i)=>`${i/Math.max(1,points.length-1)*500},${70-(p.pnl-lo)/rg*66}`).join(' ');return <svg className="ra-chart" viewBox="0 0 500 70" preserveAspectRatio="none"><polyline points={path} fill="none" stroke="var(--acc)" strokeWidth="1.5" vectorEffect="non-scaling-stroke"/></svg>}

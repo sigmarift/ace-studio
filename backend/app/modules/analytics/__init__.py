@@ -82,6 +82,14 @@ class ProdCorrReq(BaseModel):
     threshold: float = 0.7
 
 
+@router.post("/evidence")
+def evidence(req: ProdCorrReq):
+    """Run self/prod/submission evidence independently for every supplied alpha."""
+    def task(progress, should_cancel):
+        return service.evidence_check(req.alpha_ids, req.threshold, progress=progress)
+    return {"job_id": jobs.submit("alpha-evidence", task)}
+
+
 @router.post("/prodcorr")
 def prodcorr(req: ProdCorrReq):
     """Production-correlation check (the real submission gate) — per alpha, not as a group."""

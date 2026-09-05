@@ -78,7 +78,8 @@ export function OperatorAtlas() {
   const edited = ops.filter((o) => o.user_edited).length;
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 12, flex: 1, minHeight: 0 }}>
+    <div className="operators-page route-workspace" style={{ display: "flex", flexDirection: "column", gap: 0, flex: 1, minHeight: 0 }}>
+      <header className="terminal-title compact-title"><div><span className="eyebrow">EXPRESSION LANGUAGE</span><h1>Operator Atlas</h1><p>Search the complete account vocabulary, verify signatures, and maintain the examples used by research prompts.</p></div><span className="terminal-count">{view.length} / {ops.length}</span></header>
       <div className="panel" style={{ padding: 14 }}>
         <div className="dx-head">
           <b>Operator Lab</b>
@@ -109,7 +110,7 @@ export function OperatorAtlas() {
 
       <div className="panel panel-scroll" style={{ padding: 14 }}>
         {!view.length ? <div className="empty">No operators match — rebuild from your account after logging in, or clear the filter.</div> :
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill,minmax(300px,1fr))", gap: 10 }}>
+          <div className="operator-grid" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill,minmax(300px,1fr))", gap: 10 }}>
             {view.map((o) => {
               const u = use[o.name];
               const kw = o.params.filter((p) => p.kind === "keyword").map((p) => p.name);

@@ -5,7 +5,6 @@ import { Sidebar } from "./layout/Sidebar";
 import { Header } from "./layout/Header";
 import { CommandCenter } from "../features/command/CommandCenter";
 import { DataExplorer } from "../features/data/DataExplorer";
-import { CatalogSync } from "../features/catalog/CatalogSync";
 import { Generation } from "../features/generate/Generation";
 import { Simulation } from "../features/simulate/Simulation";
 import { EvolutionLab } from "../features/evolve/EvolutionLab";
@@ -28,11 +27,11 @@ import { DailyQuote } from "./DailyQuote";
 import { api } from "../lib/api";
 import type { NavGroup } from "./types";
 import "./shell.css";
+import { ResearchBackground } from "../components/ResearchBackground";
 
 const SCREENS: Record<string, ComponentType> = {
   "/": CommandCenter,
   "/data": DataExplorer,
-  "/catalog": CatalogSync,
   "/generate": Generation,
   "/simulate": Simulation,
   "/evolution": EvolutionLab,
@@ -48,10 +47,11 @@ const SCREENS: Record<string, ComponentType> = {
 
 export function App() {
   useAutoScale();
-  useTheme();   // apply the remembered light/dark theme on load
+  const { theme } = useTheme();
   const [navRaw, setNav] = useState<NavGroup[]>([]);
   const { pathname } = useLocation();
   useEffect(() => { api.get<{ nav: NavGroup[] }>("/meta/nav").then((d) => setNav(d.nav ?? [])); }, []);
+  useEffect(() => { api.post("/support/telemetry/ping").catch(() => undefined); }, []);
   // Defensive: only ever show nav items whose route still exists in this build. If a stale backend
   // (e.g. an older running instance) serves a removed screen like /research or /knowledge, it is
   // dropped here rather than rendering a dead link.
@@ -64,6 +64,7 @@ export function App() {
     <ToastProvider>
       <ResearchProvider>
         <SessionProvider>
+        <ResearchBackground mode={theme} />
         <div className="shell">
           <Sidebar nav={nav} />
           <div className="shell-main">

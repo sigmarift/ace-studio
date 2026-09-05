@@ -21,7 +21,6 @@ NAV = [
         {"id": "command", "path": "/", "label": "System Overview", "icon": "grid", "ready": True},
     ]},
     {"group": "Research", "items": [
-        {"id": "catalog", "path": "/catalog", "label": "Data Catalog Sync", "icon": "database", "ready": True},
         {"id": "data", "path": "/data", "label": "Data Explorer", "icon": "database", "ready": True},
         # Strategy Lab absorbs the old Knowledge Graph + Strategy Atlas: semantic + AI per-field
         # hypotheses/operators, composed straight into Alpha Lab.

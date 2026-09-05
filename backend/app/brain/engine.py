@@ -103,6 +103,18 @@ def require_session():
     return s
 
 
+def require_session_window(min_seconds: int = 600):
+    """Refuse long BRAIN work when too little authenticated time remains."""
+    state = session_status()
+    remaining = int(state.get("remaining") or 0)
+    if not state.get("ok") or remaining < min_seconds:
+        raise SessionExpired(
+            f"Your BRAIN session has {state.get('remaining_human') or 'less than 10 minutes'} remaining. "
+            "Log in again before starting a simulation batch."
+        )
+    return require_session()
+
+
 # ── retry wrapper ────────────────────────────────────────────────────────────────────
 
 def brain_call(what: str, fn, *args, tries: int = 3, **kwargs):
@@ -347,7 +359,47 @@ def alpha_pnl(alpha_id: str) -> dict:
         pts.append({"date": str(r[date_col])[:10], "pnl": round(v, 2)})
         peak = max(peak, v)
         dd = min(dd, v - peak)
-    return {"points": pts, "max_drawdown": round(dd, 2)}
+    daily = [pts[i]["pnl"] - pts[i - 1]["pnl"] for i in range(1, len(pts))]
+    import statistics
+    wins = sum(1 for x in daily if x > 0)
+    losses = sum(1 for x in daily if x < 0)
+    longest_loss = cur = 0
+    for x in daily:
+        cur = cur + 1 if x < 0 else 0; longest_loss = max(longest_loss, cur)
+    vol = statistics.pstdev(daily) if len(daily) > 1 else 0.0
+    mean = statistics.fmean(daily) if daily else 0.0
+    pnl_sharpe = (mean / vol * (252 ** .5)) if vol else None
+    dates = [p["date"] for p in pts if p.get("date")]
+    years = len({d[:4] for d in dates})
+    return {"points": pts, "max_drawdown": round(dd, 2), "diagnostics": {
+        "observations": len(daily), "start": dates[0] if dates else "", "end": dates[-1] if dates else "",
+        "calendar_years": years, "positive_days": round(wins / len(daily), 4) if daily else None,
+        "negative_days": round(losses / len(daily), 4) if daily else None,
+        "longest_loss_streak": longest_loss, "daily_mean_pnl": round(mean, 4),
+        "daily_pnl_volatility": round(vol, 4), "pnl_implied_sharpe": round(pnl_sharpe, 3) if pnl_sharpe is not None else None}}
+
+
+def alpha_correlations(alpha_id: str, threshold: float = .7) -> dict:
+    """Return signed min/max correlation distributions and submission checks for one alpha."""
+    s = require_session()
+    def summary(kind, fn, min_col, max_col):
+        try: df = brain_call(f"{kind} correlation", fn, s, alpha_id)
+        except Exception as e: return {"min": None, "max": None, "focus": None, "error": str(e).splitlines()[0][:160]}
+        if df is None or getattr(df, "empty", True): return {"min": None, "max": None, "focus": None}
+        def val(col):
+            try: return _json_safe(float(df[col].iloc[0])) if col in df.columns else None
+            except Exception: return None
+        lo, hi = val(min_col), val(max_col)
+        return {"min": lo, "max": hi, "focus": hi}
+    self_corr = summary("self", ace.get_self_corr, "alpha_min_self_corr", "alpha_max_self_corr")
+    prod_corr = summary("production", ace.get_prod_corr, "alpha_min_prod_corr", "alpha_max_prod_corr")
+    try:
+        tests_df = brain_call("submission checks", ace.get_check_submission, s, alpha_id)
+        tests = _json_safe(tests_df.to_dict(orient="records")) if tests_df is not None and not getattr(tests_df, "empty", True) else []
+    except Exception as e:
+        tests = [{"test": "SUBMISSION_CHECKS", "result": "ERROR", "message": str(e).splitlines()[0][:160]}]
+    return {"alpha_id": alpha_id, "threshold": threshold, "self": self_corr, "production": prod_corr,
+            "submission_tests": tests}
 
 
 def prod_corr(alpha_id: str, threshold: float = 0.7) -> dict:

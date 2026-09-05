@@ -88,3 +88,14 @@
 
   color-scheme: light;
 }
+
+:root[data-theme="pixel"],
+:root[data-theme="particles"],
+:root[data-theme="threads"] {
+  --bg: #080b10;
+  --bg-2: #05070be8;
+  --bg-glow: #141a23;
+  --surface: #0e131bdc;
+  --surface-2: #151c26e8;
+  color-scheme: dark;
+}
