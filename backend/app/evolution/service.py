@@ -129,11 +129,26 @@ def _atlas_variants(expressions: list[str], atlas: list[dict], windows: list[int
         if expr not in seen and len(out) < cap:
             seen.add(expr); out.append({"expression": expr, "parent": parent, "mutation": mutation})
     unsafe = {"bucket", "densify", "ts_step", "group_cartesian_product", "group_multi_regression", "multi_regression"}
+    def values_for(param):
+        values = list(PARAMETER_VALUES.get(param["name"].lower(), []))
+        default = str(param.get("default") or "").strip()
+        if default and default not in {str(x) for x in values}: values.insert(0, default)
+        return values
     def add_parameterized(name, args, params, base, mutation):
-        add(f"{name}({', '.join(args)})", base, mutation)
-        for param in [p for p in params if p["kind"] == "keyword"]:
-            for value in PARAMETER_VALUES.get(param["name"].lower(), [])[:3]:
-                add(f"{name}({', '.join(args)}, {param['name']}={value})", base,
+        keywords = [p for p in params if p["kind"] == "keyword"]
+        required = [p for p in keywords if p.get("required")]
+        required_parts = []
+        for param in required:
+            values = values_for(param)
+            if not values: return  # never emit a call missing a required keyword
+            required_parts.append(f"{param['name']}={values[0]}")
+        call_args = [*args, *required_parts]
+        add(f"{name}({', '.join(call_args)})", base, mutation)
+        for param in keywords:
+            for value in values_for(param)[:3]:
+                variants = [x for x in required_parts if not x.startswith(param["name"] + "=")]
+                variants.append(f"{param['name']}={value}")
+                add(f"{name}({', '.join([*args, *variants])})", base,
                     mutation + f" · {param['name']}={value}")
     family_order = ["time-series", "cross-sectional", "group", "regression", "arithmetic",
                     "logical", "turnover-control", "transform", "vector"]
@@ -197,6 +212,13 @@ def preview(protocol: dict) -> dict:
     fields = protocol.get("fields") or []
     seeds = list(dict.fromkeys(str(x).strip() for x in protocol.get("expressions", []) if str(x).strip()))
     checked = gen.validate_expressions(seeds, fields, preset["max_operators"], multi_field=True)
+    max_fields = int((protocol.get("direction") or {}).get("max_fields_per_expression", 2))
+    field_ids = {f.get("id") for f in fields}
+    for verdict in checked["results"]:
+        used = set(gen._fields_in(verdict["expr"], field_ids))
+        if verdict["ok"] and (not used or len(used) > max_fields):
+            verdict["ok"] = False
+            verdict["issues"].append(f"field count {len(used)} exceeds mode limit {max_fields}")
     valid = [canonical(x["expr"]) for x in checked["results"] if x["ok"]]
     invalid = [{"expression": x["expr"], "issues": x["issues"]} for x in checked["results"] if not x["ok"]]
     candidate_count = max(4, min(int(protocol.get("candidate_count", 30)), 400))
@@ -247,11 +269,23 @@ def preview(protocol: dict) -> dict:
     family_by_name = {x["name"]: x["family"] for x in atlas}
     operators_used = sorted({op for row in generated for op in gen._operators_in(row["expression"])})
     families_used = sorted({family_by_name[op] for op in operators_used if op in family_by_name})
+    generated_field_counts = {fid: 0 for fid in field_map}
+    mutation_counts: dict[str, int] = {}
+    for row in generated:
+        for fid in set(gen._fields_in(row["expression"], set(field_map))):
+            generated_field_counts[fid] = generated_field_counts.get(fid, 0) + 1
+        family = str(row.get("mutation", "seed")).split(" ", 1)[0]
+        mutation_counts[family] = mutation_counts.get(family, 0) + 1
+    rejected = list((protocol.get("direction") or {}).get("rejection_ledger") or [])
+    rejection_counts: dict[str, int] = {}
+    for row in rejected: rejection_counts[row.get("reason", "validation")] = rejection_counts.get(row.get("reason", "validation"), 0) + 1
     return {"preset": preset_name, "expanded": preset, "valid_seeds": valid, "invalid_seeds": invalid,
             "seed_profiles": seed_profiles[:8], "relationship_counts": relationship_counts,
             "generated_candidates": generated, "generated_count": len(generated),
             "operator_atlas_count": len(atlas), "operators_used": operators_used,
             "operator_families_used": families_used,
+            "field_coverage": generated_field_counts, "mutation_coverage": mutation_counts,
+            "rejected_candidates": rejected[:250], "rejection_counts": rejection_counts,
             "field_count": len(fields), "candidate_count": candidate_count,
             "pilot_configurations": candidate_count, "promoted_candidates": promoted,
             "max_configurations": max_configurations,
@@ -281,6 +315,34 @@ def _checkpoint(run_id: int, payload: dict) -> None:
 
 def _replace_word(expr: str, old: str, new: str) -> str:
     return re.sub(r"(?<![\w.])" + re.escape(old) + r"(?![\w])", new, expr, count=1)
+
+
+def _typed_subtrees(expression: str, fields: list[dict]) -> list[tuple[str, str]]:
+    """Collect replaceable expression subtrees with a coarse semantic datatype."""
+    types={str(f.get("id")):str(f.get("type") or "MATRIX").upper() for f in fields}
+    groups=set(GROUPS); out=[]
+    try: stack=[V.parse(expression)]
+    except Exception: return out
+    while stack:
+        node=stack.pop(); text=_serialize(node)
+        if isinstance(node,V.Ident): kind="group" if node.name in groups else "vector" if types.get(node.name)=="VECTOR" else "scalar"
+        elif isinstance(node,V.Call): kind="group" if node.name in {"bucket","densify"} else "scalar"
+        else: kind="scalar"
+        if text and len(text)<len(expression): out.append((text,kind))
+        if isinstance(node,V.Call): stack.extend(node.args)
+        elif isinstance(node,V.KwArg): stack.append(node.value)
+        elif isinstance(node,V.Unary): stack.append(node.operand)
+        elif isinstance(node,V.BinOp): stack.extend([node.left,node.right])
+    return out
+
+
+def _typed_crossover(left: str, right: str, fields: list[dict], rng: random.Random) -> tuple[str,str]:
+    """Exchange a datatype-compatible subtree, preserving the receiving parent's structure."""
+    a=_typed_subtrees(left,fields); b=_typed_subtrees(right,fields)
+    pairs=[(x,y,k) for x,k in a for y,j in b if k==j and x!=y]
+    if not pairs: return left,"typed crossover unavailable"
+    old,new,kind=rng.choice(pairs)
+    return left.replace(old,new,1),f"typed crossover ({kind}) {old}→{new}"
 
 
 def _mutate(expr: str, fields: list, rng: random.Random, mate: str = "", direction: dict | None = None) -> tuple[str, str]:
@@ -356,8 +418,7 @@ def _mutate(expr: str, fields: list, rng: random.Random, mate: str = "", directi
                 if positional: return _serialize(positional[0]), f"simplify by removing {root.name}"
         except Exception: pass
     elif kind == "crossover":
-        op = rng.choice(["add", "subtract", "multiply"])
-        return f"{op}({expr}, {mate})", f"crossover with {op}"
+        return _typed_crossover(expr,mate,fields,rng)
     if direction:
         return expr, "no permitted mutation available"
     return f"rank({expr})", "cross-sectional normalization"
@@ -532,9 +593,9 @@ def _build_unique_population(parents: list[str], fields: list[dict], size: int, 
     if "crossover" in allowed and len(parents) > 1:
         for i, left in enumerate(parents):
             for right in parents[i + 1:]:
-                for op in ("add", "subtract", "multiply"):
-                    systematic.append({"expression": f"{op}({left}, {right})", "parent": left,
-                        "mutation": f"crossover with {op}"})
+                for seed in range(3):
+                    child,mutation=_typed_crossover(left,right,fields,random.Random(offset+i*31+seed))
+                    if child!=left: systematic.append({"expression":child,"parent":left,"mutation":mutation})
     # Interleave method families. A large selected field pool must not crowd every
     # structural method out of the candidate target.
     buckets: dict[str, list[dict]] = {}
@@ -547,7 +608,10 @@ def _build_unique_population(parents: list[str], fields: list[dict], size: int, 
                 if buckets.get(name): ordered.append(buckets[name].pop(0))
         if buckets.get("seed"): ordered.append(buckets["seed"].pop(0))
     raw.extend(ordered)
-    valid = _valid_candidates(raw, fields, max_ops, categories)
+    diagnostics = candidate_diagnostics(raw, fields, max_ops, categories, direction)
+    valid = diagnostics["accepted"]
+    ledger = direction.setdefault("rejection_ledger", [])
+    ledger.extend(diagnostics["rejected"][:2000])
     chosen, seen = [], {expression_hash(x) for x in evaluated}
     for row in valid:
         key = expression_hash(row["expression"])
@@ -564,23 +628,56 @@ def _build_unique_population(parents: list[str], fields: list[dict], size: int, 
         except Exception: continue
         if key in seen: continue
         row = {"expression": child, "parent": parent, "mutation": mutation}
-        checked = _valid_candidates([row], fields, max_ops, categories)
+        detail = candidate_diagnostics([row], fields, max_ops, categories, direction)
+        checked = detail["accepted"]
+        ledger.extend(detail["rejected"])
         if checked:
             checked[0]["expression"] = canonical(child)
             chosen.append(checked[0]); frontier.append(child); seen.add(key)
     return chosen
 
 
-def _valid_candidates(candidates: list[dict], fields: list, max_ops: int, categories: dict | None = None) -> list[dict]:
+def _rejection_reason(expression: str, verdict: dict, fields: list, categories: dict | None,
+                      direction: dict | None) -> str:
+    """Return one stable, user-facing reason for a discarded genetic candidate."""
+    issues = [str(x).lower() for x in verdict.get("issues", [])]
+    joined = " ".join(issues)
+    if "parse" in joined or "syntax" in joined or "parenthes" in joined: return "syntax"
+    if "keyword" in joined: return "missing or invalid keyword"
+    if "argument" in joined or "arity" in joined or "parameter" in joined: return "arity"
+    if "vector" in joined or "matrix" in joined or "type" in joined: return "datatype"
+    if "operator" in joined: return "operator"
+    ids = {f.get("id") for f in fields}
+    used = set(gen._fields_in(expression, ids))
+    max_fields = int((direction or {}).get("max_fields_per_expression", 2))
+    if not used or len(used) > max_fields: return "field count"
+    if categories and len({categories.get(x) for x in used if categories.get(x)}) > 2:
+        return "category limit"
+    if _structurally_redundant(expression): return "duplication or redundant structure"
+    return "validation"
+
+
+def candidate_diagnostics(candidates: list[dict], fields: list, max_ops: int,
+                          categories: dict | None = None, direction: dict | None = None) -> dict:
+    """Validate candidates while preserving an auditable rejection ledger."""
+    if not candidates: return {"accepted": [], "rejected": [], "counts": {}}
     multi = any(len(set(gen._fields_in(c["expression"], {f.get("id") for f in fields}))) > 1 for c in candidates)
     checked = gen.validate_expressions([c["expression"] for c in candidates], fields, max_ops, multi)
-    out = [c for c, verdict in zip(candidates, checked["results"])
-           if verdict["ok"] and not _structurally_redundant(c["expression"])]
-    if categories:
-        ids = {f.get("id") for f in fields}
-        out = [c for c in out if len({categories.get(fid) for fid in gen._fields_in(c["expression"], ids)
-                                      if categories.get(fid)}) <= 2]
-    return out
+    accepted, rejected, counts = [], [], {}
+    for candidate, verdict in zip(candidates, checked["results"]):
+        reason = _rejection_reason(candidate["expression"], verdict, fields, categories, direction)
+        valid = bool(verdict.get("ok")) and reason not in {"field count", "category limit", "duplication or redundant structure"}
+        if valid:
+            accepted.append(candidate)
+        else:
+            counts[reason] = counts.get(reason, 0) + 1
+            rejected.append({**candidate, "reason": reason, "issues": verdict.get("issues", [])})
+    return {"accepted": accepted, "rejected": rejected, "counts": counts}
+
+
+def _valid_candidates(candidates: list[dict], fields: list, max_ops: int, categories: dict | None = None,
+                      direction: dict | None = None) -> list[dict]:
+    return candidate_diagnostics(candidates, fields, max_ops, categories, direction)["accepted"]
 
 
 def _structurally_redundant(expression: str) -> bool:
@@ -704,6 +801,10 @@ def run_evolution(*, run_id: int, protocol: dict, progress, should_cancel) -> di
     protocol["categories"] = categories; protocol["effective_field_count"] = len(fields)
     seeds = list(dict.fromkeys(e.strip() for e in protocol["expressions"] if e.strip()))
     checked = gen.validate_expressions(seeds, fields, max_ops, multi_field=True)
+    max_fields = int((protocol.get("direction") or {}).get("max_fields_per_expression", 2))
+    field_ids = {f.get("id") for f in fields}
+    checked["results"] = [x for x in checked["results"]
+        if 1 <= len(set(gen._fields_in(x["expr"], field_ids))) <= max_fields]
     seeds = [canonical(x["expr"]) for x in checked["results"] if x["ok"]]
     if not seeds:
         raise RuntimeError("None of the seed expressions passed validation with the selected fields.")
@@ -750,8 +851,13 @@ def run_evolution(*, run_id: int, protocol: dict, progress, should_cancel) -> di
                     evaluated, max_ops, categories, protocol.get("direction") or {}, rng)
             candidates = [c for c in candidates if c["expression"] not in evaluated][:wanted]
             if not candidates: break
+            rejected_total = len((protocol.get("direction") or {}).get("rejection_ledger") or [])
             progress(total=budget, done=used_budget,
-                message=f"Pilot generation {generation + 1}: testing {len(candidates)} unique candidates")
+                message=f"Generation {generation + 1}/{planned_generations}: simulating {len(candidates)} accepted candidates",
+                generation=generation + 1, generation_total=planned_generations,
+                target_candidates=candidate_target, generated_candidates=len(evaluated) + len(candidates),
+                accepted_candidates=len(candidates), rejected_candidates=rejected_total,
+                simulated_candidates=len(evaluated))
             rows = simulate([c["expression"] for c in candidates], pilot_universe, pilot_neutralization)
             for candidate in candidates:
                 expr = candidate["expression"]
@@ -770,7 +876,11 @@ def run_evolution(*, run_id: int, protocol: dict, progress, should_cancel) -> di
                 "history": history, "archive": archive, "evidence": evidence, "lineage": lineage,
                 "final": final, "rng_state": rng.getstate()})
             progress(total=budget, done=used_budget,
-                log=f"generation {generation + 1}: {len(scored)} new; {len(evaluated)}/{candidate_target} unique candidates")
+                log=f"generation {generation + 1}: {len(scored)} new; {len(evaluated)}/{candidate_target} unique candidates",
+                generation=generation + 1, generation_total=planned_generations,
+                target_candidates=candidate_target, generated_candidates=len(evaluated),
+                accepted_candidates=len(scored), rejected_candidates=rejected_total,
+                simulated_candidates=len(evaluated))
 
         preset = PRESETS.get(protocol.get("preset", "balanced"), PRESETS["balanced"])
         remaining_configs = [(u, n) for u in universes for n in neutralizations
@@ -827,12 +937,23 @@ def run_evolution(*, run_id: int, protocol: dict, progress, should_cancel) -> di
             item["status"] = "survivor" if item["expression"] in survivor_ids else "evaluated"
             item["expression_hash"] = expression_hash(item["expression"])
         evolved = sorted(archive.values(), key=lambda x: (x.get("pareto_rank", 999), -x.get("selection_score", 0)))
+        field_coverage = {f.get("id"): 0 for f in fields if f.get("id")}
+        operator_coverage: dict[str, int] = {}
+        for item in evolved:
+            for fid in set(gen._fields_in(item["expression"], set(field_coverage))): field_coverage[fid] += 1
+            for op in gen._operators_in(item["expression"]): operator_coverage[op] = operator_coverage.get(op, 0) + 1
+        rejections = list((protocol.get("direction") or {}).get("rejection_ledger") or [])
+        rejection_counts: dict[str, int] = {}
+        for item in rejections: rejection_counts[item.get("reason", "validation")] = rejection_counts.get(item.get("reason", "validation"), 0) + 1
         out = {"run_id": run_id, "hypothesis": protocol.get("hypothesis", ""), "evaluations": used_budget,
                "evaluated_expressions": len(evaluated), "target_expressions": candidate_target,
                "budget": budget, "generations": history, "pareto_survivors": final[:elite_n],
                "evolved_expressions": evolved, "search_exhausted": len(evaluated) < candidate_target and not should_cancel(),
                "promotion": {"pilot": len(evaluated), "promoted": len(promoted),
                              "additional_configurations": len(remaining_configs)},
+               "coverage": {"fields": field_coverage, "operators": operator_coverage},
+               "rejections": {"total": len(rejections), "counts": rejection_counts,
+                              "items": rejections[:500]},
                "robustness": robustness, "cancelled": should_cancel(), "random_seed": random_seed,
                "checkpoint": {"phase": "robustness" if should_cancel() and len(evaluated) >= candidate_target else ("pilot" if should_cancel() else "complete"),
                    "next_generation": planned_generations if len(evaluated) >= candidate_target else len(history),

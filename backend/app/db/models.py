@@ -285,12 +285,47 @@ class Prompt(Base):
     source_research_id: Mapped[int] = mapped_column(Integer, default=0)
 
 
+class PromptRevision(Base):
+    __tablename__ = "prompt_revisions"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    prompt_id: Mapped[int] = mapped_column(Integer, index=True)
+    revision: Mapped[int] = mapped_column(Integer, default=1)
+    created_at: Mapped[float] = mapped_column(Float, default=_now, index=True)
+    body: Mapped[str] = mapped_column(Text, default="")
+    protocol_json: Mapped[str] = mapped_column(Text, default="{}")
+    evidence_json: Mapped[str] = mapped_column(Text, default="{}")
+
+
+class ResearchCollection(Base):
+    """Reusable fields/data nugget with its economic context and applicability."""
+    __tablename__ = "research_collections"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    created_at: Mapped[float] = mapped_column(Float, default=_now, index=True)
+    updated_at: Mapped[float] = mapped_column(Float, default=_now)
+    name: Mapped[str] = mapped_column(String, default="")
+    theme: Mapped[str] = mapped_column(String, default="")
+    description: Mapped[str] = mapped_column(Text, default="")
+    fields_json: Mapped[str] = mapped_column(Text, default="[]")
+    context_json: Mapped[str] = mapped_column(Text, default="{}")
+
+
 class TemplateAsset(Base):
     __tablename__ = "template_assets"
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     created_at: Mapped[float] = mapped_column(Float, default=_now, index=True)
     updated_at: Mapped[float] = mapped_column(Float, default=_now)
     name: Mapped[str] = mapped_column(String, default="")
+    template_text: Mapped[str] = mapped_column(Text, default="")
+    nugget: Mapped[str] = mapped_column(Text, default="")
+    context_json: Mapped[str] = mapped_column(Text, default="{}")
+
+
+class TemplateRevision(Base):
+    __tablename__ = "template_revisions"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    asset_id: Mapped[int] = mapped_column(Integer, index=True)
+    revision: Mapped[int] = mapped_column(Integer, default=1)
+    created_at: Mapped[float] = mapped_column(Float, default=_now, index=True)
     template_text: Mapped[str] = mapped_column(Text, default="")
     nugget: Mapped[str] = mapped_column(Text, default="")
     context_json: Mapped[str] = mapped_column(Text, default="{}")

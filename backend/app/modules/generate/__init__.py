@@ -183,6 +183,9 @@ class TemplateAssetReq(BaseModel):
 @router.get("/templates/saved")
 def saved_templates(limit: int = 100): return {"templates": service.list_template_assets(limit)}
 
+@router.get("/templates/saved/{asset_id}/revisions")
+def saved_template_revisions(asset_id:int): return {"revisions":service.template_revisions(asset_id)}
+
 
 @router.post("/templates/saved")
 def save_template(req: TemplateAssetReq):
@@ -207,6 +210,41 @@ def prompts(scope: str = ""):
 def delete_prompt(pid: int):
     service.delete_prompt(pid)
     return {"ok": True}
+
+
+class PromptRevisionReq(BaseModel):
+    body: str
+    protocol: dict = {}
+
+
+@router.get("/prompts/{pid}/revisions")
+def prompt_revisions(pid: int):
+    from app.db.base import SessionLocal
+    from app.db import models as M
+    from sqlalchemy import select
+    import json
+    with SessionLocal() as db:
+        rows = db.scalars(select(M.PromptRevision).where(M.PromptRevision.prompt_id == pid)
+                          .order_by(M.PromptRevision.revision.desc())).all()
+        return {"revisions": [{"id": x.id, "revision": x.revision, "created_at": x.created_at,
+            "body": x.body, "protocol": json.loads(x.protocol_json or "{}"),
+            "evidence": json.loads(x.evidence_json or "{}")} for x in rows]}
+
+
+@router.post("/prompts/{pid}/revisions")
+def save_prompt_revision(pid: int, req: PromptRevisionReq):
+    from app.db.base import SessionLocal
+    from app.db import models as M
+    from sqlalchemy import select, func
+    import json
+    with SessionLocal() as db:
+        prompt = db.get(M.Prompt, pid)
+        if not prompt: raise HTTPException(404, "No such prompt")
+        revision = int(db.scalar(select(func.max(M.PromptRevision.revision)).where(M.PromptRevision.prompt_id == pid)) or 0) + 1
+        row = M.PromptRevision(prompt_id=pid, revision=revision, body=req.body,
+                               protocol_json=json.dumps(req.protocol))
+        prompt.body = req.body; db.add(row); db.commit()
+        return {"id": row.id, "revision": revision}
 
 
 @router.post("/prompts/clear")

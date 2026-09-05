@@ -10,7 +10,7 @@ import { useToast } from "../../lib/toast";
 // datafields. For each field (single) or field pairing (multi) it proposes an economically-sound
 // hypothesis and the exact operators to build it, then composes a prompt constrained to ONLY those
 // fields + operators and auto-loads it into Alpha Lab ② Generate. Not a twin-finder.
-interface Item { fields: string[]; idea: string; mechanism: string; operators: string[]; sign: string; horizon: string; }
+interface Item { fields: string[]; idea: string; mechanism: string; operators: string[]; sign: string; horizon: string; information_arrival?:string; regime?:string; transformation?:string; neutralization_rationale?:string; falsification?:string; baseline?:string; alternative_explanation?:string; }
 
 export function StrategyLab() {
   const R = useResearch();
@@ -71,6 +71,7 @@ export function StrategyLab() {
     toast(`Composed a constrained prompt (${chosen.length} hypotheses · ${chosenOps.length} operators) → Alpha Lab.`, "ok");
     nav("/generate");
   }
+  async function saveAll(){let saved=0;for(const it of chosen){const d=await api.post<any>("/research/hypotheses",{hypothesis:it,context:{...R.ctx,fields:it.fields,operators:it.operators,source:"strategy-lab"}});if(!d.error&&!d.duplicate)saved++}toast(`Saved ${saved} new reusable hypotheses; duplicates were retained once.`,`ok`)}
 
   return (
     <div className="dx-split strategy-page route-workspace" style={{ flex: 1, minHeight: 0 }}>
@@ -115,7 +116,8 @@ export function StrategyLab() {
       <div className="panel" style={{ padding: 14 }}>
         <div className="dx-head"><b>Hypotheses</b>
           {items.length ? <span className="mut">{chosen.length}/{items.length} kept</span> : null}
-          {items.length ? <button className="btn sm" style={{ marginLeft: "auto" }} onClick={compose}
+          {items.length ? <button className="btn ghost sm" style={{ marginLeft: "auto" }} onClick={saveAll}>Save kept</button> : null}
+          {items.length ? <button className="btn sm" onClick={compose}
             title="Compose the kept hypotheses into a constrained prompt and open Alpha Lab">Compose → Alpha Lab →</button> : null}
         </div>
         <div className="panel-scroll">
@@ -136,6 +138,7 @@ export function StrategyLab() {
                   </div>
                   {it.operators.length ? <div className="mut" style={{ fontSize: 11, marginTop: 4 }}>
                     ops: {it.operators.join(", ")}</div> : null}
+                  <div className="hypothesis-protocol"><span><b>Arrival</b>{it.information_arrival||"not specified"}</span><span><b>Regime</b>{it.regime||"all / test"}</span><span><b>Transform</b>{it.transformation||"baseline first"}</span><span><b>Neutralize</b>{it.neutralization_rationale||"test explicitly"}</span><span><b>Falsify</b>{it.falsification||"required before generation"}</span><span><b>Baseline</b>{it.baseline||"simplest valid expression"}</span><span><b>Alternative</b>{it.alternative_explanation||"not specified"}</span></div>
                 </div>))}
             </div>}
         </div>

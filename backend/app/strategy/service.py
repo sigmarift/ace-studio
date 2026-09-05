@@ -177,7 +177,9 @@ def field_intel(*, fields, categories, region, delay, instrument, universe, mode
         f"Return ONLY a JSON array of EXACTLY {n} strings, each in this EXACT delimited form:\n"
         f"  {idform} {DELIM} idea (short title) {DELIM} mechanism: why it predicts returns and why it "
         f"persists (2-3 sentences) {DELIM} operators: comma-separated exact operator names to use {DELIM} "
-        f"sign (+/-) {DELIM} horizon in days")
+        f"sign (+/-) {DELIM} horizon in days {DELIM} information arrival {DELIM} applicable regime "
+        f"{DELIM} necessary transformation {DELIM} neutralization rationale {DELIM} falsification rule "
+        f"{DELIM} simple baseline {DELIM} alternative explanation")
     progress(message=f"analysing {len(field_ids)} field(s)…")
     res = L.MultiLLM(chain).generate_list(meta, n=n)
 
@@ -200,6 +202,13 @@ def field_intel(*, fields, categories, region, delay, instrument, universe, mode
             "operators": ops,
             "sign": parts[4] if len(parts) > 4 else "",
             "horizon": parts[5] if len(parts) > 5 else "",
+            "information_arrival": parts[6] if len(parts) > 6 else "",
+            "regime": parts[7] if len(parts) > 7 else "",
+            "transformation": parts[8] if len(parts) > 8 else "",
+            "neutralization_rationale": parts[9] if len(parts) > 9 else "",
+            "falsification": parts[10] if len(parts) > 10 else "",
+            "baseline": parts[11] if len(parts) > 11 else "",
+            "alternative_explanation": parts[12] if len(parts) > 12 else "",
         })
     return {"items": items, "operators": sorted(set(all_ops)),
             "provider": res.provider, "model": res.model}

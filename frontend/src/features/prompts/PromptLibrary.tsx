@@ -14,6 +14,7 @@ export function PromptLibrary() {
   const [prompts, setPrompts] = useState<Prompt[]>([]);
   const [sel, setSel] = useState<Prompt | null>(null);
   const [q, setQ] = useState("");
+  const [draft,setDraft]=useState(""); const [revisions,setRevisions]=useState<any[]>([]);
   const fileRef = useRef<HTMLInputElement>(null);
 
   async function exportAll() {
@@ -39,6 +40,7 @@ export function PromptLibrary() {
     setSel((cur) => cur ? (d.prompts || []).find((p) => p.id === cur.id) || null : (d.prompts?.[0] || null));
   });
   useEffect(() => { load(); }, []);
+  useEffect(()=>{if(sel&&draft==="")setDraft(sel.body)},[sel?.id]);
 
   const view = useMemo(() => prompts.filter((p) =>
     !q || p.name.toLowerCase().includes(q.toLowerCase()) || (p.category || "").toLowerCase().includes(q.toLowerCase())), [prompts, q]);
@@ -49,6 +51,8 @@ export function PromptLibrary() {
     if (d.error) return toastErr(d.error);
     setSel(null); toast("Deleted."); load();
   }
+  async function openPrompt(p:Prompt){setSel(p);setDraft(p.body);const d=await api.get<any>(`/generate/prompts/${p.id}/revisions`);setRevisions(d.revisions||[])}
+  async function saveRevision(){if(!sel)return;const d=await api.post<any>(`/generate/prompts/${sel.id}/revisions`,{body:draft,protocol:{scope:sel.scope,category:sel.category,region:sel.region,datasets:sel.datasets}});if(d.error)return toastErr(d.error);toast(`Saved revision ${d.revision}.`,`ok`);load();openPrompt({...sel,body:draft})}
 
   return (
     <div className="dx-split prompts-page route-workspace" style={{ flex: 1, minHeight: 0 }}>
@@ -63,7 +67,7 @@ export function PromptLibrary() {
         <div className="panel-scroll">
           {!view.length ? <div className="empty">No saved prompts yet. Run research or explore strategies, then “Push”.</div> :
             view.map((p) => (
-              <div key={p.id} onClick={() => setSel(p)}
+              <div key={p.id} onClick={() => openPrompt(p)}
                 style={{ padding: "8px 10px", borderRadius: 8, cursor: "pointer", marginBottom: 4,
                   background: sel?.id === p.id ? "var(--surface-2)" : "transparent", border: "1px solid " + (sel?.id === p.id ? "var(--line)" : "transparent") }}>
                 <div style={{ fontWeight: 600, fontSize: 13 }}>{p.name} <span className="mut" style={{ fontSize: 11 }}>#{p.id}</span></div>
@@ -86,6 +90,7 @@ export function PromptLibrary() {
             <button className="btn sm" style={{ marginLeft: "auto" }}
               onClick={() => { localStorage.setItem("ace2:gen:prompt", JSON.stringify(sel.body)); localStorage.setItem("ace2:gen:reqds", JSON.stringify(sel.datasets || [])); localStorage.setItem("ace2:lab:stage", JSON.stringify("generate")); toast("Loaded into Alpha Lab."); nav("/generate"); }}>Open In Alpha Lab →</button>
             <button className="btn ghost sm" onClick={() => { navigator.clipboard?.writeText(sel.body); toast("Copied."); }}>Copy</button>
+            <button className="btn ghost sm" disabled={draft===sel.body} onClick={saveRevision}>Save revision</button>
             <button className="btn ghost sm" style={{ color: "var(--bad)" }} onClick={() => del(sel)}>Delete</button>
           </> : null}
         </div>
@@ -95,7 +100,7 @@ export function PromptLibrary() {
         </div> : null}
         <div className="panel-scroll">
           {!sel ? <div className="empty">Select a prompt to view it. Prompts carry their dataset knowledge, so opening one in Alpha Lab restores which data to fetch — for single- or multi-field alphas alike.</div> :
-            <pre style={{ whiteSpace: "pre-wrap", fontSize: 12.5, margin: 0, lineHeight: 1.6 }}>{sel.body}</pre>}
+            <><textarea value={draft} onChange={e=>setDraft(e.target.value)} style={{width:"100%",height:"70%",resize:"none",lineHeight:1.55}}/><div className="dx-filters wrap"><b>History</b>{revisions.map(r=><button className="btn ghost sm" key={r.id} onClick={()=>setDraft(r.body)}>v{r.revision} · {new Date(r.created_at*1000).toLocaleDateString()}</button>)}</div></>}
         </div>
       </div>
     </div>

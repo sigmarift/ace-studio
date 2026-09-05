@@ -174,3 +174,47 @@ def push(req: PushReq):
                                     research_id=req.research_id)
         return {"ok": True, "prompt_id": saved["id"], "name": saved["name"], "duplicate": saved["duplicate"]}
     return {"job_id": jobs.submit("push-prompt", task)}
+
+
+class CollectionReq(BaseModel):
+    name: str
+    theme: str = ""
+    description: str = ""
+    fields: list[dict] = []
+    context: dict = {}
+
+
+@router.get("/collections")
+def collections(limit: int = 100):
+    from app.db.base import SessionLocal
+    from app.db import models as M
+    from sqlalchemy import select
+    import json
+    with SessionLocal() as db:
+        rows = db.scalars(select(M.ResearchCollection).order_by(M.ResearchCollection.updated_at.desc()).limit(limit)).all()
+        return {"collections": [{"id": x.id, "name": x.name, "theme": x.theme, "description": x.description,
+            "fields": json.loads(x.fields_json or "[]"), "context": json.loads(x.context_json or "{}")}
+            for x in rows]}
+
+
+@router.post("/collections")
+def save_collection(req: CollectionReq):
+    from app.db.base import SessionLocal
+    from app.db import models as M
+    import json
+    if not req.name.strip() or not req.fields: raise HTTPException(400, "Name the collection and include fields.")
+    with SessionLocal() as db:
+        row = M.ResearchCollection(name=req.name.strip(), theme=req.theme.strip(),
+            description=req.description.strip(), fields_json=json.dumps(req.fields), context_json=json.dumps(req.context))
+        db.add(row); db.commit(); db.refresh(row)
+        return {"id": row.id, "name": row.name}
+
+
+@router.delete("/collections/{collection_id}")
+def delete_collection(collection_id: int):
+    from app.db.base import SessionLocal
+    from app.db import models as M
+    with SessionLocal() as db:
+        row = db.get(M.ResearchCollection, collection_id)
+        if not row: raise HTTPException(404, "No such collection")
+        db.delete(row); db.commit(); return {"ok": True}

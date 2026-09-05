@@ -70,6 +70,32 @@ def test_atlas_variants_cover_families_lookbacks_and_keyword_parameters():
     assert "regression_neut(rank(field_a), rank(field_b))" in expressions
 
 
+def test_required_keyword_arguments_are_always_supplied_together():
+    atlas = [{"name": "custom_window", "family": "time-series", "params": [
+        {"name": "x", "kind": "positional", "required": True},
+        {"name": "d", "kind": "positional", "required": True},
+        {"name": "k", "kind": "keyword", "required": True},
+        {"name": "dense", "kind": "keyword", "required": True},
+    ]}]
+    rows = service._atlas_variants(["rank(field_a)"], atlas, [20], 100)
+    expressions = [x["expression"] for x in rows]
+    assert expressions
+    assert all("k=" in x and "dense=" in x for x in expressions)
+
+
+def test_single_field_mode_uses_pool_but_never_combines_fields():
+    direction = {"allowed_mutations": list(service.MUTATION_METHODS),
+                 "max_fields_per_expression": 1}
+    rows = service._build_unique_population(
+        ["rank(ts_delta(field_a, 20))"], FIELDS, 20, 0, set(), 6,
+        {x["id"]: x["category"] for x in FIELDS}, direction, service.random.Random(29))
+    assert rows
+    ids = {x["id"] for x in FIELDS}
+    used = [set(service.gen._fields_in(x["expression"], ids)) for x in rows]
+    assert all(len(x) == 1 for x in used)
+    assert len(set().union(*used)) > 1
+
+
 def test_fixed_random_seed_reproduces_unique_population():
     args = (["rank(ts_delta(field_a, 20))"], FIELDS, 20, 0, set(), 6,
             {x["id"]: x["category"] for x in FIELDS},

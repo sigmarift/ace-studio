@@ -29,7 +29,7 @@ class JobManager:
             self._jobs[jid] = job
             self._cancels[jid] = ev
 
-        def progress(message=None, log=None, total=None, done=None):
+        def progress(message=None, log=None, total=None, done=None, **details):
             with self._lock:
                 if message is not None:
                     job["message"] = message
@@ -37,6 +37,10 @@ class JobManager:
                     job["total"] = total
                 if done is not None:
                     job["done"] = done
+                for key, value in details.items():
+                    if key in {"generation", "generation_total", "target_candidates", "generated_candidates",
+                               "rejected_candidates", "simulated_candidates", "accepted_candidates"}:
+                        job[key] = value
                 if log is not None:
                     job["log"].append({"t": time.time(), "msg": str(log)[:500]})
                     if len(job["log"]) > 200:

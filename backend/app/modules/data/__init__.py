@@ -34,6 +34,30 @@ def field_prefix(fid: str) -> str:
     return fid.split("_", 1)[0].lower() if "_" in fid else "general"
 
 
+def _field_research_metadata(row: dict) -> dict:
+    text = f"{row.get('id', '')} {row.get('description', '')}".lower()
+    unit = "category" if any(x in text for x in ("sector", "industry", "country", "classification")) else \
+        "timestamp" if any(x in text for x in ("date", "time", "days since")) else \
+        "percentage" if any(x in text for x in ("percent", "%", "margin", "yield", "rate")) else \
+        "currency" if any(x in text for x in ("usd", "dollar", "revenue", "income", "price")) else \
+        "count" if any(x in text for x in ("count", "number of", "volume")) else \
+        "ratio" if any(x in text for x in ("ratio", "per share", "score", "return")) else "unknown"
+    lag = "event-driven" if any(x in text for x in ("news", "estimate", "transaction", "trade", "price")) else \
+        "quarterly/reporting lag" if any(x in text for x in ("fundamental", "income", "balance", "quarter")) else "unknown"
+    vector = str(row.get("type", "")).upper() == "VECTOR"
+    reductions = ["vec_avg", "vec_sum"] if any(x in text for x in ("amount", "value", "volume")) else \
+        ["vec_max", "vec_min"] if any(x in text for x in ("high", "low", "boundary", "extreme")) else \
+        ["vec_avg", "vec_stddev", "vec_count"] if vector else []
+    coverage = float(row.get("dateCoverage") or row.get("coverage") or 0)
+    if coverage > 1: coverage /= 100
+    alpha_count = int(row.get("alphaCount") or 0)
+    score = round(max(0, min(100, coverage * 70 + (15 if row.get("description") else 0) +
+                                 (10 if row.get("is_virgin") else max(0, 10 - alpha_count / 20)) + 5)))
+    reason = ("strong historical coverage" if coverage >= .8 else "moderate historical coverage" if coverage >= .5 else "limited historical coverage")
+    return {"unit": unit, "reporting_lag": lag, "vector_reductions": reductions,
+            "quality_score": score, "research_potential": f"{reason}; {unit} semantics; {'low' if alpha_count < 20 else 'established'} existing usage"}
+
+
 def _guard(fn, *a, **k):
     try:
         return fn(*a, **k)
@@ -79,10 +103,12 @@ def datafields(req: FieldsReq):
         return {"count": 0, "fetched": raw, "duplicates": 0, "vector": 0, "matrix": 0, "fields": []}
 
     cols = [c for c in ["id", "description", "type", "alphaCount", "dateCoverage",
-                        "coverage", "is_virgin", "dataset_id"] if c in df.columns]
+                        "coverage", "is_virgin", "dataset_id", "startDate", "endDate",
+                        "lastUpdated", "frequency"] if c in df.columns]
     out = df[cols].head(req.limit).to_dict(orient="records")
     for row in out:
         row["prefix"] = field_prefix(row.get("id", ""))
+        row.update(_field_research_metadata(row))
     n_vec = int((df["type"].astype(str).str.upper() == "VECTOR").sum()) if "type" in df.columns else 0
     n_mat = int((df["type"].astype(str).str.upper() == "MATRIX").sum()) if "type" in df.columns else 0
     _learn(knowledge.ingest_fields, req.region, req.delay, req.dataset_ids, out)

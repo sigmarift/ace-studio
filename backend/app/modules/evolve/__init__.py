@@ -65,10 +65,6 @@ def _protocol(req: StudyReq) -> dict:
     if req.scope in {"keep", "preserve"}:
         mutations = [x for x in mutations if x != "field"]
     resolved_fields = list(req.fields)
-    if req.field_mode == "single":
-        chosen = req.primary_field_id or str(req.fields[0].get("id") or "")
-        resolved_fields = [f for f in req.fields if str(f.get("id") or "") == chosen]
-        if not resolved_fields: raise HTTPException(400, "Choose one selected field for single-field evolution.")
     if req.field_mode == "multiple" and req.scope in {"same_dataset", "same_category"}:
         from app.catalog.service import compatible_fields, local_fields
         by_id = {f.get("id"): f for f in resolved_fields}
@@ -86,7 +82,7 @@ def _protocol(req: StudyReq) -> dict:
     p.update(expanded)
     p["fields"] = resolved_fields
     p["field_mode"] = req.field_mode
-    p["primary_field_id"] = resolved_fields[0].get("id") if req.field_mode == "single" else ""
+    p["primary_field_id"] = ""
     p["categories"] = {**req.categories,
         **{f["id"]: f.get("category", "") for f in resolved_fields if f.get("id")}}
     atlas = service.operator_atlas_catalog()
@@ -95,7 +91,8 @@ def _protocol(req: StudyReq) -> dict:
         "catalog_policy": "selected",
         "max_catalog_fields": req.candidate_count, "economic_review": False,
         "concurrency": 3, "baselines": [], "direction": {"allowed_mutations": mutations,
-            "operator_atlas": atlas, "windows": lookbacks or service.WINDOWS},
+            "operator_atlas": atlas, "windows": lookbacks or service.WINDOWS,
+            "max_fields_per_expression": 1 if req.field_mode == "single" else 2},
         "random_seed": req.random_seed if req.random_seed is not None else secrets.randbelow(2**31),
         "specification": {"application_version": __version__, "created_at": time.time(),
             "mutation_grammar": service.MUTATION_GRAMMAR_VERSION,

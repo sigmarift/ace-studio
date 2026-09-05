@@ -4,6 +4,8 @@ by delay (delay 0 is strict on Sharpe/Fitness) but the caller may override."""
 
 from __future__ import annotations
 
+import math
+
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
@@ -58,6 +60,26 @@ class SimReq(BaseModel):
     randomize: bool = False
     range_from: int = 1
     range_to: int = 0        # 0 = to the end
+
+
+@router.post("/estimate")
+def estimate(req: SimReq):
+    """Explain configuration cost and locally reusable matches before consuming BRAIN capacity."""
+    from app.db.base import SessionLocal
+    from app.db import models as M
+    from sqlalchemy import select
+    expressions=list(dict.fromkeys(x.strip() for x in req.expressions if x.strip()))
+    queue=[{"expression":e,"universe":u,"neutralization":n,"test_period":req.test_period}
+           for e in expressions for u in (req.universes or ["TOP3000"]) for n in (req.neutralizations or ["INDUSTRY"])]
+    with SessionLocal() as db:
+        for item in queue:
+            match=db.scalar(select(M.SimResult).where(M.SimResult.expression==item["expression"],
+                M.SimResult.region==req.region,M.SimResult.delay==req.delay,M.SimResult.universe==item["universe"],
+                M.SimResult.neutralization==item["neutralization"],M.SimResult.test_period==req.test_period).limit(1))
+            item["local_match"]={"alpha_id":match.alpha_id,"passed":match.passed_gate} if match else None
+    return {"expressions":len(expressions),"configurations":len(queue),
+            "reusable":sum(1 for x in queue if x["local_match"]),"new_configurations":sum(1 for x in queue if not x["local_match"]),
+            "batches":math.ceil(len(queue)/max(2,min(10,req.limit_of_multi))),"queue":queue[:1000]}
 
 
 @router.post("/run")

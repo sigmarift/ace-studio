@@ -49,6 +49,7 @@ export function Simulation() {
   const [prog, setProg] = useState<{ done: number; total: number; msg: string } | null>(null);
   const [res, setRes] = usePersistentState<any | null>("sim:res", null);
   const [jobId, setJobId] = usePersistentState<string>("sim:job", "");
+  const [estimate,setEstimate]=useState<any>(null);
   const jobRef = useRef<string>(jobId);
   jobRef.current = jobId;
 
@@ -133,6 +134,7 @@ export function Simulation() {
     setExpr(failed.join("\n"));
     run(failed);
   }
+  async function estimateRun(){if(!exprs.length)return toast("Add expressions first.","warn");const d=await api.post<any>("/simulate/estimate",{expressions:exprs,region:R.ctx.region,delay:R.ctx.delay,instrument:R.ctx.instrument,universes:unis,neutralizations:neuts,decay,truncation:trunc,test_period:testPeriod,concurrency:conc,limit_of_multi:multi});if(d.error)return toastErr(d.error);setEstimate(d)}
 
   async function run(override?: string[]) {
     const list = override && override.length ? override : exprs;
@@ -243,7 +245,9 @@ export function Simulation() {
       <div className="panel" style={{ padding: 14 }}>
         <div className="dx-head"><b>Simulation</b>
           <span className="mut">{R.ctx.region} · D{R.ctx.delay} · {exprs.length}{exprs.length !== allExprs.length ? ` of ${allExprs.length}` : ""} expr</span>
+          <button className="btn ghost sm" style={{marginLeft:"auto"}} onClick={estimateRun}>Estimate & inspect queue</button>
           {busy ? <span className="badge ok" style={{ marginLeft: "auto" }}>running</span> : null}</div>
+        {estimate?<div className="cost-readout"><b>{estimate.expressions} expressions × {unis.length} universes × {neuts.length} neutralizations = {estimate.configurations} configurations</b><span>{estimate.new_configurations} new · {estimate.reusable} exact local matches · {estimate.batches} batches</span></div>:null}
         <label className="fld"><span>Expressions (One Per Line — From Generation)</span>
           <textarea value={expr} onChange={(e) => setExpr(e.target.value)} style={{ minHeight: 92 }} /></label>
 

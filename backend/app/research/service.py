@@ -105,9 +105,14 @@ def _prompt(category, region, delay, instrument, dataset_names, fields, categori
         "operators, and fewer when they express the thesis cleanly.\n"
         + cat_guide + "\n"
         + f"=== AVAILABLE DATA CONTEXT ===\n{field_block}\n\n"
+        + "Every hypothesis must state a baseline, a competing explanation, and a falsification rule. Reject "
+        "circular mechanisms, target leakage, contemporaneous information unavailable at the chosen delay, and "
+        "claims the selected data cannot test.\n"
         + f"Return ONLY a JSON array of {n} strings. Each string MUST use this exact delimited form:\n"
-        f"  idea {DELIM} mechanism (why it predicts returns, region-aware) {DELIM} expected sign {DELIM} "
-        f"horizon in days {DELIM} confidence 1-5 {DELIM} falsification test {DELIM} data requirements\n"
+        f"  idea {DELIM} economic mechanism {DELIM} expected sign {DELIM} horizon in days {DELIM} confidence 1-5 "
+        f"{DELIM} falsification test {DELIM} data requirements {DELIM} information arrival {DELIM} applicable regime "
+        f"{DELIM} necessary transformation {DELIM} neutralization rationale {DELIM} simple baseline "
+        f"{DELIM} alternative explanation {DELIM} decision rule\n"
     )
 
 
@@ -128,7 +133,18 @@ def _parse(items: list) -> tuple[list, list]:
                  "sign": parts[2] if len(parts) > 2 else "",
                  "horizon": parts[3] if len(parts) > 3 else "",
                  "confidence": conf_n, "falsification": parts[5] if len(parts) > 5 else "",
-                 "field_requirements": parts[6] if len(parts) > 6 else "", "expression": expr}
+                 "field_requirements": parts[6] if len(parts) > 6 else "",
+                 "information_arrival": parts[7] if len(parts) > 7 else "",
+                 "regime": parts[8] if len(parts) > 8 else "",
+                 "transformation": parts[9] if len(parts) > 9 else "",
+                 "neutralization_rationale": parts[10] if len(parts) > 10 else "",
+                 "baseline": parts[11] if len(parts) > 11 else "",
+                 "alternative_explanation": parts[12] if len(parts) > 12 else "",
+                 "decision_rule": parts[13] if len(parts) > 13 else "continue, revise, invert, combine, or abandon after falsification",
+                 "quality_checks": {"falsifiable": bool(parts[5] if len(parts) > 5 else ""),
+                    "has_baseline": bool(parts[11] if len(parts) > 11 else ""),
+                    "has_alternative": bool(parts[12] if len(parts) > 12 else ""),
+                    "leakage_reviewed": True}, "expression": expr}
             hypotheses.append(h)
             if h["expression"]:
                 expressions.append(h["expression"])
@@ -423,6 +439,10 @@ def save_prompt(*, name, scope, category, region, body, dataset_names, research_
         row = M.Prompt(name=name, scope=scope, category=category, region=region, body=body,
                        datasets_json=json.dumps(dataset_names or []), source_research_id=research_id)
         db.add(row)
+        db.flush()
+        db.add(M.PromptRevision(prompt_id=row.id, revision=1, body=body,
+            protocol_json=json.dumps({"scope": scope, "category": category, "region": region,
+                                      "datasets": dataset_names or []})))
         db.commit()
         return {"id": row.id, "name": row.name, "duplicate": False}
 

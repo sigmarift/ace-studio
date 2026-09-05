@@ -186,9 +186,26 @@ def list_ops(scope: str = "") -> list:
         if scope:
             q = q.where(M.OperatorRef.scope == scope)
         rows = db.scalars(q).all()
-        return [{"name": r.name, "scope": r.scope, "signature": r.signature,
-                 "params": json.loads(r.params_json or "[]"), "example": r.example,
-                 "notes": r.notes, "user_edited": r.user_edited} for r in rows]
+        usage = {x.key: {"uses": x.count, "mean_abs_fitness": x.sum_abs_fitness / max(1, x.count)}
+                 for x in db.scalars(select(M.Usage).where(M.Usage.kind == "operator")).all()}
+        out=[]
+        for r in rows:
+            params=json.loads(r.params_json or "[]")
+            low=r.name.lower()
+            input_type="VECTOR" if low.startswith("vec_") else "GROUP" if low=="densify" else "SCALAR/MATRIX"
+            output_type="GROUP" if low in {"bucket","densify"} else "SCALAR"
+            semantic=[]
+            for p in params:
+                n=str(p.get("name","")).lower()
+                role="window" if n in {"d","window","lookback","period"} else "group" if "group" in n else "lag" if n=="lag" else "threshold" if n in {"threshold","limit","lower","upper"} else "regression setting" if n in {"rettype","lambda"} else "input"
+                p["semantic_role"]=role
+                p["value_domain"]="positive integer" if role=="window" else "group identifier" if role=="group" else "declared by BRAIN signature"
+                semantic.append(role)
+            out.append({"name":r.name,"scope":r.scope,"signature":r.signature,"params":params,
+                "example":r.example,"notes":r.notes,"user_edited":r.user_edited,"input_type":input_type,
+                "output_type":output_type,"semantic_roles":sorted(set(semantic)),"evidence":usage.get(r.name,{}),
+                "common_invalid_usage":"VECTOR input requires vec_* reduction first" if input_type!="VECTOR" else "Do not pass MATRIX fields to vec_* operators"})
+        return out
 
 
 def param_spec_map() -> dict:

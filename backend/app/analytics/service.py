@@ -36,6 +36,14 @@ def summary() -> dict:
         best = db.scalars(select(M.SimResult).where(M.SimResult.passed_gate.is_(True))
                           .order_by(desc(M.SimResult.fitness)).limit(8)).all()
         rows = db.scalars(select(M.SimResult)).all()
+        funnel = {
+            "fields": db.scalar(select(func.count()).select_from(M.FieldConcept)) or 0,
+            "hypotheses": db.scalar(select(func.count()).select_from(M.SavedHypothesis)) or 0,
+            "research_sessions": db.scalar(select(func.count()).select_from(M.ResearchSession)) or 0,
+            "templates": db.scalar(select(func.count()).select_from(M.TemplateAsset)) or 0,
+            "expressions": db.scalar(select(func.count(func.distinct(M.SimResult.expression)))) or 0,
+            "simulations": n_all, "useful": n_pass,
+        }
 
     # Operator evidence rewards positive realised fitness. Negative results are retained as
     # inversion candidates but do not teach generation that the original direction worked.
@@ -61,6 +69,8 @@ def summary() -> dict:
                   "fitness": b.fitness, "region": b.region, "delay": b.delay} for b in best],
         "operator_insights": insights,
         "diversity": {"operators": len(agg), "regions": len(regions_used)},
+        "funnel": funnel,
+        "validation_yield": round(n_pass / max(1, funnel["expressions"]), 3),
     }
 
 

@@ -26,6 +26,7 @@ function fieldNature(f: any): string {
   if (has("sector", "industry", "country", "currency", "exchange", "classification", "grouping")) return "group";
   return "continuous";
 }
+function fieldModeEstimate(fields:any[]):number { return Math.max(4,new Set(fields.map(fieldNature)).size*6); }
 
 export function DataExplorer() {
   const R = useResearch();
@@ -55,6 +56,8 @@ export function DataExplorer() {
   const [fPrefix, setFPrefix] = usePersistentState<string[]>("data:prefixes", []);
   const [dateCovMin, setDateCovMin] = usePersistentState("data:date-coverage-min", 0);
   const [sampleN, setSampleN] = usePersistentState("data:sample", 50);
+  const [compare, setCompare] = useState(false);
+  const [collectionName, setCollectionName] = useState("");
 
   const insts = R.instruments();
   const regions = R.regions(R.ctx.instrument);
@@ -202,6 +205,14 @@ export function DataExplorer() {
     R.setSelFields([...new Set(picked)]);
     toast(`Sampled up to ${sampleN} field(s) from each of ${Object.keys(byDs).length} dataset(s) — ${picked.length} total.`, "ok");
   };
+  const stratifiedSample = () => {
+    const strata: Record<string, any[]> = {};
+    shownFields.forEach((f:any)=>{const key=`${f.dataset_id||"?"}|${f.category||"?"}|${f.type||"?"}|${Number(f.dateCoverage||0)>=.8?"long":"short"}`;(strata[key]=strata[key]||[]).push(f)});
+    const target=Math.max(1,sampleN), groups=Object.values(strata), picked:string[]=[];
+    let i=0; while(picked.length<target&&groups.some(g=>g.length)){const g=groups[i++%groups.length];if(g.length)picked.push(g.splice(Math.floor(Math.random()*g.length),1)[0].id)}
+    R.setSelFields([...new Set(picked)]); toast(`Stratified ${picked.length} fields across dataset, category, type, and history.`,`ok`);
+  };
+  async function saveCollection(){const selected=R.fields.filter(f=>R.selFields.includes(f.id));if(!selected.length)return toast("Select fields first.","warn");const d=await api.post<any>("/research/collections",{name:collectionName||`Field collection · ${R.ctx.region}`,theme:dsCat,description:`Reusable ${R.ctx.region} D${R.ctx.delay} research data nugget`,fields:selected,context:R.ctx});if(d.error)return toastErr(d.error);setCollectionName("");toast(`Saved ${d.name}.`,`ok`)}
 
   const nSelV = R.fields.filter((f) => R.selFields.includes(f.id) && String(f.type).toUpperCase() === "VECTOR").length;
   const nSelDs = new Set(R.fields.filter((f) => R.selFields.includes(f.id)).map((f) => (f as any).dataset_id).filter(Boolean)).size;
@@ -330,12 +341,14 @@ export function DataExplorer() {
             <button className="btn ghost sm" onClick={() => R.setSelFields([])}>Clear</button>
             <button className="btn ghost sm" onClick={sample}>Sample</button>
             <button className="btn ghost sm" onClick={samplePerDataset} title="Sample this many fields from EACH dataset (equal coverage)">Per dataset</button>
+            <button className="btn ghost sm" onClick={stratifiedSample}>Stratified</button>
+            <button className="btn ghost sm" disabled={R.selFields.length<2} onClick={()=>setCompare(v=>!v)}>Compare</button>
             <NumberInput min={1} fallback={50} value={sampleN} onChange={setSampleN} style={{ width: 64 }} />
           </div>
           <div className="panel-scroll">
             {!R.fields.length ? <div className="empty">Select datasets, then fetch fields.</div> :
               !shownFields.length ? <div className="empty">No fields match the filter.</div> :
-                <table><thead><tr><th></th><th>field</th><th>type</th><th>date coverage</th><th>alphas</th></tr></thead>
+                <table><thead><tr><th></th><th>field</th><th>type / unit</th><th>history / quality</th><th>alphas</th></tr></thead>
                   <tbody>{shownFields.map((f) => {
                     const t = String(f.type).toUpperCase();
                     return <tr key={f.id}>
@@ -343,12 +356,14 @@ export function DataExplorer() {
                       <td title={f.description || f.id}><code>{f.id}</code><div className="mut sub">{(f.description || "").slice(0, 50)}</div></td>
                       <td><span className={"badge " + (t === "VECTOR" ? "vec" : "mat")}>{t}</span>
                         <span className="badge" style={{ marginLeft: 4, opacity: 0.85 }} title="Data nature — pick operators that fit it">{fieldNature(f)}</span>
-                        {f.is_virgin ? <span className="badge virgin">virgin</span> : null}</td>
-                      <td title="Fraction of the platform history for which this field has observations">{f.dateCoverage==null?"—":`${Math.round(Number(f.dateCoverage)*100)}%`}</td>
+                        {f.is_virgin ? <span className="badge virgin">virgin</span> : null}<div className="mut sub">{(f as any).unit||"unit unknown"}</div></td>
+                      <td title={(f as any).research_potential||"Fraction of platform history with observations"}>{(f as any).startDate?`${(f as any).startDate} → ${(f as any).endDate||"present"}`:f.dateCoverage==null?"dates unavailable":`${Math.round(Number(f.dateCoverage)*100)}% history`}<div className="mut sub">quality {(f as any).quality_score??Math.round(Number(f.dateCoverage||0)*100)} · {(f as any).reporting_lag||"lag unknown"}</div></td>
                       <td>{f.alphaCount ?? "—"}{(f as any).coverage != null ? <div className="mut sub">{Math.round((Number((f as any).coverage) || 0) * 100)}% cov</div> : null}</td>
                     </tr>;
                   })}</tbody></table>}
           </div>
+          {compare?<div className="field-comparison"><b>Selected-field comparison</b>{R.fields.filter(f=>R.selFields.includes(f.id)).slice(0,12).map((f:any)=><div key={f.id}><code>{f.id}</code><span>{f.type} · {f.unit||fieldNature(f)} · {f.dateCoverage==null?"dates unavailable":`${Math.round(Number(f.dateCoverage)*100)}% history`} · {f.alphaCount||0} alphas</span><small>{f.research_potential||f.description}</small></div>)}</div>:null}
+          {R.selFields.length?<div className="dx-filters"><input value={collectionName} onChange={e=>setCollectionName(e.target.value)} placeholder="Name this reusable field collection"/><button className="btn ghost sm" onClick={saveCollection}>Save data nugget</button><span className="mut">Estimated hypothesis capacity: {Math.min(999,R.selFields.length*(fieldModeEstimate(R.fields.filter(f=>R.selFields.includes(f.id)))))}</span></div>:null}
         </div>
       </div>
     </div>

@@ -30,7 +30,7 @@ import keys as keymgr      # noqa: E402
 
 from app.db.base import SessionLocal
 from app.db import models as M
-from sqlalchemy import desc, select
+from sqlalchemy import desc, select, func
 
 
 # ── registry / validator ─────────────────────────────────────────────────────────────
@@ -1137,17 +1137,30 @@ def save_template_asset(payload: dict) -> dict:
     text = str(payload.get("template_text") or "").strip()
     if not text: raise ValueError("Template text is required.")
     with SessionLocal() as db:
-        row = M.TemplateAsset(name=name, template_text=text, nugget=str(payload.get("nugget") or ""),
-                              context_json=json.dumps(payload.get("context") or {}))
-        db.add(row); db.commit(); db.refresh(row)
-        return {"id": row.id, "name": row.name}
+        row = db.scalar(select(M.TemplateAsset).where(M.TemplateAsset.name == name))
+        if not row:
+            row = M.TemplateAsset(name=name); db.add(row); db.flush()
+        revision = int(db.scalar(select(func.max(M.TemplateRevision.revision)).where(M.TemplateRevision.asset_id == row.id)) or 0) + 1
+        row.template_text=text; row.nugget=str(payload.get("nugget") or "")
+        row.context_json=json.dumps(payload.get("context") or {}); row.updated_at=time.time()
+        db.add(M.TemplateRevision(asset_id=row.id,revision=revision,template_text=text,nugget=row.nugget,context_json=row.context_json))
+        db.commit(); db.refresh(row)
+        return {"id": row.id, "name": row.name, "revision": revision}
 
 
 def list_template_assets(limit: int = 100) -> list[dict]:
     with SessionLocal() as db:
         rows = db.scalars(select(M.TemplateAsset).order_by(desc(M.TemplateAsset.updated_at)).limit(limit)).all()
+        versions={x.id:int(db.scalar(select(func.max(M.TemplateRevision.revision)).where(M.TemplateRevision.asset_id==x.id)) or 1) for x in rows}
     return [{"id": x.id, "name": x.name, "template_text": x.template_text, "nugget": x.nugget,
-             "context": json.loads(x.context_json or "{}"), "updated_at": x.updated_at} for x in rows]
+             "context": json.loads(x.context_json or "{}"), "updated_at": x.updated_at,"revision":versions[x.id]} for x in rows]
+
+
+def template_revisions(asset_id:int)->list[dict]:
+    with SessionLocal() as db:
+        rows=db.scalars(select(M.TemplateRevision).where(M.TemplateRevision.asset_id==asset_id).order_by(desc(M.TemplateRevision.revision))).all()
+    return [{"id":x.id,"revision":x.revision,"created_at":x.created_at,"template_text":x.template_text,
+             "nugget":x.nugget,"context":json.loads(x.context_json or "{}")} for x in rows]
 
 
 def delete_template_asset(asset_id: int) -> bool:
