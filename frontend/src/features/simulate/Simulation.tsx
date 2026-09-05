@@ -50,6 +50,7 @@ export function Simulation() {
   const [res, setRes] = usePersistentState<any | null>("sim:res", null);
   const [jobId, setJobId] = usePersistentState<string>("sim:job", "");
   const [estimate,setEstimate]=useState<any>(null);
+  const [transferStudy]=useState<any>(()=>{try{return JSON.parse(localStorage.getItem("ace2:sim:transfer-study")||"null")}catch{return null}});
   const jobRef = useRef<string>(jobId);
   jobRef.current = jobId;
 
@@ -247,6 +248,7 @@ export function Simulation() {
           <span className="mut">{R.ctx.region} · D{R.ctx.delay} · {exprs.length}{exprs.length !== allExprs.length ? ` of ${allExprs.length}` : ""} expr</span>
           <button className="btn ghost sm" style={{marginLeft:"auto"}} onClick={estimateRun}>Estimate & inspect queue</button>
           {busy ? <span className="badge ok" style={{ marginLeft: "auto" }}>running</span> : null}</div>
+        {transferStudy?<div className="cost-readout"><b>{transferStudy.mode==="regions"?"Cross-region":"D0/D1"} verified field study · {transferStudy.contexts?.length||0} contexts · {transferStudy.field_ids?.length||0} common fields</b><span>Expressions entered here are preflighted again before the selected transfer sweep runs.</span></div>:null}
         {estimate?<div className="cost-readout"><b>{estimate.expressions} expressions × {unis.length} universes × {neuts.length} neutralizations = {estimate.configurations} configurations</b><span>{estimate.new_configurations} new · {estimate.reusable} exact local matches · {estimate.batches} batches</span></div>:null}
         <label className="fld"><span>Expressions (One Per Line — From Generation)</span>
           <textarea value={expr} onChange={(e) => setExpr(e.target.value)} style={{ minHeight: 92 }} /></label>

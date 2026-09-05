@@ -1,83 +1,35 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { api } from "../../lib/api";
 import { useResearch } from "../../lib/store";
 import { useToast } from "../../lib/toast";
 
-interface Reg {
-  region: string; delays: number[]; universes: string[]; neutralizations: string[];
-  datasets_known: number; fields_known: number; cross_region_datasets: number;
-  delay0: boolean; note: string;
-}
-
-// Region & Universe Atlas: what each market is like, what's available, how much the studio
-// has learned there, and where ideas transfer across regions. Set your working region here.
-export function RegionAtlas() {
-  const R = useResearch();
-  const { toast } = useToast();
-  const [regions, setRegions] = useState<Reg[]>([]);
-  const [sel, setSel] = useState<string>(R.ctx.region);
-
-  useEffect(() => { api.get<{ regions: Reg[] }>("/regions/info").then((d) => setRegions(d.regions || [])); }, []);
-  const cur = regions.find((r) => r.region === sel);
-
-  function useRegion(r: Reg) {
-    // Robust even when options are thin: fall back to a sensible delay/universe so a
-    // dataset fetch from the Data Explorer always has a valid context.
-    const delay = (r.delays && r.delays.includes(R.ctx.delay)) ? R.ctx.delay : (r.delays?.[0] ?? 1);
-    const universe = (r.universes && r.universes[0]) || R.ctx.universe || "TOP3000";
-    R.setCtx({ region: r.region, delay, universe });
-    toast(`Working region set to ${r.region} · ${universe} · D${delay}. Fetch datasets in the Data Explorer.`);
-  }
-
-  return (
-    <div className="dx-split regions-page route-workspace" style={{ flex: 1, minHeight: 0 }}>
-      <div className="panel panel-scroll" style={{ padding: 14 }}>
-        <div className="dx-head"><b>Regions</b><span className="mut">{regions.length}</span></div>
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(2,1fr)", gap: 8 }}>
-          {regions.map((r) => (
-            <div key={r.region} onClick={() => setSel(r.region)} className="panel"
-              style={{ padding: "10px 12px", boxShadow: "none", cursor: "pointer",
-                borderColor: sel === r.region ? "var(--acc)" : "var(--line)" }}>
-              <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                <b>{r.region}</b>
-                {r.delay0 ? <span className="badge" style={{ background: "var(--acc-weak)", color: "var(--acc)" }}>D0</span> : null}
-                {R.ctx.region === r.region ? <span className="badge ok">active</span> : null}
-              </div>
-              <div className="mut" style={{ fontSize: 11, marginTop: 3 }}>
-                {r.datasets_known} datasets · {r.fields_known} fields known
-                {r.cross_region_datasets ? ` · ${r.cross_region_datasets} shared` : ""}
-              </div>
-            </div>))}
-        </div>
-      </div>
-
-      <div className="panel panel-scroll" style={{ padding: 14 }}>
-        <div className="dx-head"><b>{cur ? cur.region : "Region"}</b>
-          {cur ? <button className="btn sm" style={{ marginLeft: "auto" }} onClick={() => useRegion(cur)}>Use this region</button> : null}</div>
-        {!cur ? <div className="empty">Pick a region.</div> :
-          <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-            <div className="mut" style={{ fontSize: 13, lineHeight: 1.6 }}>{cur.note}</div>
-            {cur.delay0 ? <div className="panel" style={{ padding: "9px 11px", boxShadow: "none", background: "var(--acc-weak)", borderColor: "var(--acc)" }}>
-              <b style={{ color: "var(--acc)" }}>Delay 0 available</b>
-              <div className="mut" style={{ fontSize: 12 }}>Delay-0 alphas are judged on Sharpe — the gate here is stricter (Sharpe 2.69 / Fitness 1.5).</div>
-            </div> : null}
-            <div>
-              <div className="mut" style={{ fontSize: 11, textTransform: "uppercase", letterSpacing: ".5px", marginBottom: 4 }}>Delays</div>
-              <div className="dx-filters wrap">{cur.delays.map((d) => <span key={d} className="chip">D{d}</span>)}</div>
-            </div>
-            <div>
-              <div className="mut" style={{ fontSize: 11, textTransform: "uppercase", letterSpacing: ".5px", marginBottom: 4 }}>Universes</div>
-              <div className="dx-filters wrap">{cur.universes.map((u) => <span key={u} className="chip">{u}</span>)}</div>
-            </div>
-            <div>
-              <div className="mut" style={{ fontSize: 11, textTransform: "uppercase", letterSpacing: ".5px", marginBottom: 4 }}>Neutralizations</div>
-              <div className="dx-filters wrap">{cur.neutralizations.map((n) => <span key={n} className="chip">{n}</span>)}</div>
-            </div>
-            {cur.cross_region_datasets ? <div className="mut" style={{ fontSize: 12 }}>
-              {cur.cross_region_datasets} of this region's datasets also exist elsewhere — the Knowledge Graph shows exactly where, so you can replay a winning idea across regions.
-            </div> : null}
-          </div>}
-      </div>
-    </div>
-  );
+type Reg={region:string;delays:number[];universes:string[];neutralizations:string[];datasets_known:number;fields_known:number;cross_region_datasets:number;delay0:boolean;note:string};
+type Mode="regions"|"delays";
+export function RegionAtlas(){
+ const R=useResearch(),nav=useNavigate(),{toast,toastErr}=useToast();
+ const [regions,setRegions]=useState<Reg[]>([]),[mode,setMode]=useState<Mode>("regions"),[selected,setSelected]=useState<string[]>([R.ctx.region]);
+ const [datasetIds,setDatasetIds]=useState<string[]>([]),[result,setResult]=useState<any>(null),[busy,setBusy]=useState(""),[progress,setProgress]=useState(""),[q,setQ]=useState("");
+ useEffect(()=>{api.get<any>("/regions/info").then(d=>setRegions(d.regions||[]))},[]);
+ const current=regions.find(x=>x.region===R.ctx.region), canWalk=!!current?.delays.includes(0)&&!!current?.delays.includes(1);
+ const contexts=useMemo(()=>{
+  if(mode==="delays")return canWalk?[1,0].map(delay=>({region:R.ctx.region,delay,universe:R.universes(R.ctx.instrument,R.ctx.region,delay).includes(R.ctx.universe)?R.ctx.universe:(R.universes(R.ctx.instrument,R.ctx.region,delay)[0]||R.ctx.universe)})):[];
+  return selected.map(region=>{const delay=R.delays(R.ctx.instrument,region).includes(R.ctx.delay)?R.ctx.delay:(R.delays(R.ctx.instrument,region)[0]??R.ctx.delay);const us=R.universes(R.ctx.instrument,region,delay);return{region,delay,universe:us.includes(R.ctx.universe)?R.ctx.universe:(us[0]||R.ctx.universe)}});
+ },[mode,selected,R.ctx,R.options,canWalk]);
+ async function execute(stage:"datasets"|"fields"){
+  if(contexts.length<2)return toast(mode==="regions"?"Select at least two regions.":"This region must support both D0 and D1.","warn");
+  if(stage==="fields"&&!datasetIds.length)return toast("Select at least one shared dataset.","warn");
+  setBusy(stage);setProgress(`Starting ${stage} comparison…`);const start=await api.post<any>("/regions/common/start",{instrument:R.ctx.instrument,contexts,dataset_ids:datasetIds,stage});
+  if(start.error||!start.job_id){setBusy("");return toastErr(start.error||"Could not start comparison.")}
+  let s:any={};for(;;){s=await api.get<any>(`/regions/jobs/${start.job_id}`);setProgress(`${s.message||stage}${s.total?` · ${s.done||0}/${s.total}`:""}`);if(s.status!=="running")break;await new Promise(r=>setTimeout(r,1200))}
+  setBusy("");setProgress("");if(s.status!=="done")return toastErr(s.error||s.status);setResult((old:any)=>stage==="fields"?{...(old||{}),...s.result}:s.result);if(stage==="datasets")setDatasetIds([]);
+  const count=s.result[stage==="datasets"?"dataset_count":"field_count"]||0;toast(`${count} exact shared ${stage} found.`,count?"ok":"warn");
+ }
+ function toggleRegion(x:string){setSelected(v=>v.includes(x)?v.filter(y=>y!==x):[...v,x]);setResult(null);setDatasetIds([])}
+ function useStudy(destination:"/generate"|"/simulate"){if(!result?.fields?.length)return toast("Fetch shared fields first.","warn");const primary=contexts[0];R.setCtx(primary);R.setDatasets(result.datasets||[]);R.setSelDatasets(datasetIds);R.setFields(result.fields);R.setSelFields(result.fields.map((x:any)=>x.id));localStorage.setItem("ace2:sim:sweepregions",JSON.stringify(mode==="regions"?contexts.slice(1).map(x=>x.region):[]));localStorage.setItem("ace2:sim:transfer-study",JSON.stringify({mode,contexts,dataset_ids:datasetIds,field_ids:result.fields.map((x:any)=>x.id)}));toast(`${result.fields.length} verified shared fields are ready.`,"ok");nav(destination)}
+ const datasets=(result?.datasets||[]).filter((x:any)=>`${x.id} ${x.name} ${x.description}`.toLowerCase().includes(q.toLowerCase()));
+ return <main className="transfer-lab"><header className="terminal-title"><div><span className="eyebrow">MARKET COMPARABILITY</span><h1>Market Transfer Lab</h1><p>Build an exact shared data foundation before testing an idea across regions or delays.</p></div><div className="transfer-summary"><b>{contexts.length}</b><span>contexts</span><b>{result?.dataset_count||0}</b><span>shared datasets</span><b>{result?.field_count||0}</b><span>shared fields</span></div></header>
+  <nav className="transfer-mode"><button className={mode==="regions"?"on":""} onClick={()=>{setMode("regions");setResult(null)}}><b>Cross-region</b><span>Same field IDs across two or more markets</span></button><button className={mode==="delays"?"on":""} onClick={()=>{setMode("delays");setResult(null)}} disabled={!canWalk}><b>D0 / D1 comparability</b><span>{canWalk?`Both delays available in ${R.ctx.region}`:`${R.ctx.region} does not expose both delays`}</span></button></nav>
+  <div className="transfer-body"><section className="market-rail"><div className="terminal-section-head"><div><b>{mode==="regions"?"Choose markets":"Active market"}</b><span>Exact availability only; no semantic guessing</span></div></div>{mode==="regions"?<div className="market-list">{regions.map(x=><button key={x.region} className={selected.includes(x.region)?"active":""} onClick={()=>toggleRegion(x.region)}><span><b>{x.region}</b><small>{x.note}</small></span><i>{x.datasets_known}D · {x.fields_known}F</i></button>)}</div>:<div className="delay-study"><b>{R.ctx.region}</b><span>D1 baseline ↔ D0 robustness</span><small>The study only admits datasets and fields present under both delays.</small></div>}<div className="context-ledger">{contexts.map((x,i)=><div key={`${x.region}-${x.delay}`}><i>{i+1}</i><span><b>{x.region} · D{x.delay}</b><small>{x.universe}</small></span></div>)}</div><button className="btn" disabled={!!busy||contexts.length<2} onClick={()=>execute("datasets")}>{busy==="datasets"?<><span className="spin"/>Fetching shared datasets…</>:"Fetch & compare datasets"}</button>{progress?<div className="transfer-progress"><span className="spin"/>{progress}</div>:null}</section>
+   <section className="shared-ledger"><div className="shared-head"><div><b>Shared data ledger</b><span>Select common datasets, then resolve their common fields.</span></div><input value={q} onChange={e=>setQ(e.target.value)} placeholder="Filter shared datasets"/></div>{!result?<div className="terminal-empty">Choose the study contexts and fetch datasets. ACE queries every context, saves the metadata locally, and keeps the exact intersection.</div>:<><div className="shared-actions"><span>{datasetIds.length} dataset{datasetIds.length===1?"":"s"} selected</span><button className="text-action" onClick={()=>setDatasetIds(datasets.map((x:any)=>x.id))}>Select shown</button><button className="text-action" onClick={()=>setDatasetIds([])}>Clear</button><button className="btn sm" disabled={!!busy||!datasetIds.length} onClick={()=>execute("fields")}>{busy==="fields"?<><span className="spin"/>Comparing fields…</>:"Fetch common fields"}</button></div><div className="dataset-ledger">{datasets.map((x:any)=><label key={x.id}><input type="checkbox" checked={datasetIds.includes(x.id)} onChange={()=>setDatasetIds(v=>v.includes(x.id)?v.filter(y=>y!==x.id):[...v,x.id])}/><span><b>{x.id}</b><small>{x.name||x.description||"No description"}</small></span><i>{x.category_id||x.category_name||"—"}</i></label>)}</div>{result.fields?<div className="field-result"><div><b>{result.field_count} fields verified in every context</b><span>These fields can now ground generation, cross-region simulation, or D0/D1 testing.</span></div><div>{result.fields.slice(0,80).map((x:any)=><code key={x.id} title={x.description}>{x.id}<i>{x.type||"MATRIX"}</i></code>)}</div><footer><button className="btn ghost" disabled={!result.field_count} onClick={()=>useStudy("/generate")}>Generate with shared fields →</button><button className="btn" disabled={!result.field_count} onClick={()=>useStudy("/simulate")}>Use in Simulation →</button></footer></div>:null}</>}</section></div></main>
 }

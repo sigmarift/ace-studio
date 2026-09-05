@@ -227,7 +227,7 @@ export function Settings() {
         </div>
 
         <div className="dx-head" style={{ marginTop: 14 }}><b>Appearance</b></div>
-        <div className="mut" style={{ fontSize: 12 }}>Use the appearance selector in the header to choose Black, White, Pixel Blast, Particles, or Threads. Animated backgrounds remain visible throughout the workspace, including Evolution Lab. Your choice is saved on this device.</div>
+        <div className="mut" style={{ fontSize: 12 }}>Use the appearance selector in the header to choose night themes, warm/cool/sage light modes, Pixel Blast, Particles, Threads, or Aurora. Animated backgrounds remain visible throughout the workspace, including Evolution Lab. Your choice is saved on this device.</div>
 
         <div className="dx-head" style={{ marginTop: 16 }}><b>Data management</b></div>
         <div className="mut" style={{ fontSize: 12, marginBottom: 8 }}>Local database only — your BRAIN session and API keys are never touched.</div>

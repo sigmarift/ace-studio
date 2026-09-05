@@ -154,7 +154,7 @@ Navigation comes from `backend/app/modules/meta/__init__.py`; React routes are d
 | `/super` | SuperAlpha | Separate selection/combo vocabulary, validation, previews and simulation. |
 | `/prompts` | Prompt Library | Reusable dataset-focused generation or template instructions. |
 | `/operators` | Operator Atlas | Live signatures, examples, usage and protected user notes. |
-| `/regions` | R & U Atlas | Region/universe notes and cross-region context. |
+| `/regions` | Market Transfer Lab | Fetches and locally stores exact dataset/field intersections across selected regions or D0/D1, then hands the verified field pool to Simulation. |
 | `/settings` | Settings | BRAIN login, AI keys, providers/models, tests, theme and updates. Opened from the header. |
 
 The shared frontend store is `frontend/src/lib/store.tsx`. It persists market context, datasets, fields, selected IDs, pending simulation expressions and guided-flow state under `ace2-research`. Feature controls use `usePersistentState`. If a persisted value changes meaning, migrate it or use a new versioned key.
@@ -211,6 +211,8 @@ Each run stores its random seed, canonical seed hashes, complete field snapshots
 ### Simulation and evidence
 
 Simulation supports expressions, universes, neutralizations, decay, truncation, concurrency, tags and optional submission checks. Cross-region simulation chooses a valid universe and neutralization independently for each region and performs final live field verification.
+
+Market Transfer Lab can first fetch two or more selected regions, intersect their dataset IDs, fetch fields only for the shared datasets the user chooses, and retain only field IDs present everywhere. Its D0/D1 mode applies the same procedure to both delays in one region. All fetched metadata is stored in SQLite and the verified study context is handed to Simulation. This D0/D1 comparison is a delay-robustness check; classical temporal walk-forward evidence still comes from the Simulation test-period controls and matched baseline/holdout analysis.
 
 Default internal thresholds:
 

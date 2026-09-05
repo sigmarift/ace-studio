@@ -6,6 +6,8 @@ export type ApiResult<T> = T & { error?: string };
 
 async function request<T = any>(path: string, init?: RequestInit): Promise<ApiResult<T>> {
   let res: Response;
+  const requestId=crypto.randomUUID();
+  window.dispatchEvent(new CustomEvent("ace-api-start",{detail:requestId}));
   try {
     res = await fetch(`/api${path}`, {
       headers: { "Content-Type": "application/json" },
@@ -13,6 +15,8 @@ async function request<T = any>(path: string, init?: RequestInit): Promise<ApiRe
     });
   } catch {
     return { error: "network error — is the ACE Studio server running?" } as ApiResult<T>;
+  } finally {
+    window.dispatchEvent(new CustomEvent("ace-api-end",{detail:requestId}));
   }
   const text = await res.text();
   if (!text) return (res.ok ? {} : { error: `server error ${res.status}` }) as ApiResult<T>;
@@ -25,8 +29,11 @@ async function request<T = any>(path: string, init?: RequestInit): Promise<ApiRe
 
 async function upload<T = any>(path: string, form: FormData): Promise<ApiResult<T>> {
   let res: Response;
+  const requestId=crypto.randomUUID();
+  window.dispatchEvent(new CustomEvent("ace-api-start",{detail:requestId}));
   try { res = await fetch(`/api${path}`, { method: "POST", body: form }); }
   catch { return { error: "network error — is the ACE Studio server running?" } as ApiResult<T>; }
+  finally { window.dispatchEvent(new CustomEvent("ace-api-end",{detail:requestId})); }
   const text = await res.text();
   if (!text) return (res.ok ? {} : { error: `server error ${res.status}` }) as ApiResult<T>;
   try { return JSON.parse(text) as ApiResult<T>; } catch { return { error: text.slice(0, 200) } as ApiResult<T>; }

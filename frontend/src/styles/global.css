@@ -22,13 +22,14 @@ body {
   line-height: 1.45;
   -webkit-font-smoothing: antialiased;
 }
-:root:is([data-theme="pixel"],[data-theme="particles"],[data-theme="threads"]) body { background: #05070a; }
-:root:is([data-theme="pixel"],[data-theme="particles"],[data-theme="threads"]) .shell { position: relative; z-index: 1; }
-:root:is([data-theme="pixel"],[data-theme="particles"],[data-theme="threads"]) .shell-main { background: #080b10bd; }
-:root:is([data-theme="pixel"],[data-theme="particles"],[data-theme="threads"]) .sidebar,
-:root:is([data-theme="pixel"],[data-theme="particles"],[data-theme="threads"]) .header { backdrop-filter: blur(14px) saturate(.8); }
-:root:is([data-theme="pixel"],[data-theme="particles"],[data-theme="threads"]) .shell-content,
-:root:is([data-theme="pixel"],[data-theme="particles"],[data-theme="threads"]) .evolution-workspace { background: transparent !important; }
+:root:is([data-theme="pixel"],[data-theme="particles"],[data-theme="threads"],[data-theme="aurora"]) body { background: #05070a; }
+:root:is([data-theme="pixel"],[data-theme="particles"],[data-theme="threads"],[data-theme="aurora"],[data-theme="aurora-light"]) .shell { position: relative; z-index: 1; }
+:root:is([data-theme="pixel"],[data-theme="particles"],[data-theme="threads"],[data-theme="aurora"]) .shell-main { background: #080b10bd; }
+:root[data-theme="aurora-light"] .shell-main{background:#f7faf8ba}
+:root:is([data-theme="pixel"],[data-theme="particles"],[data-theme="threads"],[data-theme="aurora"],[data-theme="aurora-light"]) .sidebar,
+:root:is([data-theme="pixel"],[data-theme="particles"],[data-theme="threads"],[data-theme="aurora"],[data-theme="aurora-light"]) .header { backdrop-filter: blur(14px) saturate(.8); }
+:root:is([data-theme="pixel"],[data-theme="particles"],[data-theme="threads"],[data-theme="aurora"],[data-theme="aurora-light"]) .shell-content,
+:root:is([data-theme="pixel"],[data-theme="particles"],[data-theme="threads"],[data-theme="aurora"],[data-theme="aurora-light"]) .evolution-workspace { background: transparent !important; }
 
 /* Auto-scale: the whole UI zooms via a CSS variable so a compact layout stays compact
    (and scroll-free) at 125%+ OS zoom or on very large displays. */
@@ -142,7 +143,9 @@ input:focus, select:focus, textarea:focus { border-color: var(--acc); box-shadow
 input[type="checkbox"] { width: auto; accent-color: var(--acc); }
 select { cursor: pointer; color-scheme: dark; }
 select option { background: var(--surface-2); color: var(--fg); }
-[data-theme="light"] select { color-scheme: light; }
+:root:is([data-theme="light"],[data-theme="light-cool"],[data-theme="light-soft"],[data-theme="aurora-light"]) select { color-scheme: light; }
+
+button[data-click-busy="true"]:not(:has(.spin))::before{content:"";display:inline-block;width:12px;height:12px;border:2px solid color-mix(in srgb,currentColor 35%,transparent);border-top-color:currentColor;border-radius:50%;animation:sp .6s linear infinite;flex:0 0 auto}
 
 .pill {
   display: inline-flex; align-items: center; gap: 5px; cursor: pointer;

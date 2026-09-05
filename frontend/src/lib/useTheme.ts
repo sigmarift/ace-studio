@@ -2,10 +2,14 @@ import { useEffect, useState } from "react";
 
 export const THEMES = [
   { id: "dark", label: "Black" },
-  { id: "light", label: "White" },
+  { id: "light", label: "Warm paper" },
+  { id: "light-cool", label: "Cool daylight" },
+  { id: "light-soft", label: "Soft sage" },
   { id: "pixel", label: "Pixel Blast" },
   { id: "particles", label: "Particles" },
   { id: "threads", label: "Threads" },
+  { id: "aurora", label: "Aurora night" },
+  { id: "aurora-light", label: "Aurora day" },
 ];
 const VALID_THEMES = new Set(THEMES.map((item) => item.id));
 

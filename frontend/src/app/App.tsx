@@ -25,6 +25,7 @@ import { SessionProvider, useSession } from "../lib/session";
 import { LoginGate } from "./LoginGate";
 import { DailyQuote } from "./DailyQuote";
 import { api } from "../lib/api";
+import { useButtonBusyFeedback } from "../lib/useButtonBusyFeedback";
 import type { NavGroup } from "./types";
 import "./shell.css";
 import { ResearchBackground } from "../components/ResearchBackground";
@@ -47,6 +48,7 @@ const SCREENS: Record<string, ComponentType> = {
 
 export function App() {
   useAutoScale();
+  useButtonBusyFeedback();
   const { theme } = useTheme();
   const [navRaw, setNav] = useState<NavGroup[]>([]);
   const { pathname } = useLocation();

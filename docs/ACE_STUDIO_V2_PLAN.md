@@ -125,7 +125,7 @@ No screen scrolls; each is a compact, panelled workspace. SuperAlpha is fully se
 | `/results` | **Results & Analytics** | Filter/sort/CSV, PnL sparklines, per-alpha drill-down, gate pass/fail per metric. |
 | `/portfolio` | **Correlation & Portfolio** | Pairwise correlation, max-uncorrelated set, self/prod/powerpool gate, submit set (user-chosen). |
 | `/operators` | **Operator Atlas** | Every operator with signature, family, your usage & avg-fitness, diversity nudges. |
-| `/regions` | **Region & Universe Atlas** | Market factors per region/universe; delay-0 focus; what transfers across regions. |
+| `/regions` | **Market Transfer Lab** | Finds exact datasets and fields shared across regions or D0/D1 before generation and simulation. |
 | `/prompts` | **Prompt Library** | Dataset-focused prompts, saved & versioned, with win-rate. |
 | `/settings` | **Settings** | Keys, model per provider + Test key, tags, appearance/scale, session. |
 | `/support` | **Support** | File issues; plain-language error inbox. |

@@ -37,8 +37,8 @@ REM   /E   include subdirectories (even empty)
 REM   /XD  exclude directories   /XF exclude files
 REM Excluding "%CD%\data" by full path drops only the top-level data\ folder.
 robocopy "." "%OUTDIR%" /E ^
-  /XD ".git" ".claude" "secrets" ".venv" "node_modules" "__pycache__" ".ipynb_checkpoints" "dist" "%CD%\data" ^
-  /XF "session.pkl" "ace.log" ".env" "*.pyc" >nul
+  /XD ".git" ".claude" "secrets" ".venv" "node_modules" "__pycache__" ".ipynb_checkpoints" "dist" "pyi_dist" "pyi_work" "pyi_spec" "%CD%\data" ^
+  /XF "session.pkl" "ace.log" ".env" "*.pyc" "ACE Studio.zip" "ACE-Studio-pyi-*.zip" >nul
 if errorlevel 8 (
   echo [error] robocopy failed while copying files. Nothing was zipped.
   pause
@@ -65,9 +65,10 @@ echo   Done. Share this single file with anyone:
 echo(
 echo      %OUTZIP%
 echo(
-echo   They unzip it, open the "ACE Studio" folder, and
-echo   double-click run.bat. It pulls the latest code, installs
-echo   everything, and launches the app.
+echo   Windows: unzip, open "ACE Studio", and double-click run.bat.
+echo   Linux/macOS: unzip, then run:  bash run.sh
+echo   Both launchers install Python and frontend dependencies,
+echo   including the animated-theme packages, before startup.
 echo(
 echo   Included the private-repo update token (update_token.txt)
 echo   so recipients auto-update. It grants read-only pull access

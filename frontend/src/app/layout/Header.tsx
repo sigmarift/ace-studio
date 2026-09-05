@@ -38,7 +38,7 @@ export function Header({ nav }: { nav: NavGroup[] }) {
         </button>
       ) : null}
       <HeaderJobs />
-      <label className="eye-theme" title="Choose black, white, or the Pixel Blast research background">
+      <label className="eye-theme" title="Choose a calm light, dark, or animated research background">
         <span>◉</span><select value={theme} onChange={e=>setTheme(e.target.value)} aria-label="Protect your eyes theme">
           {THEMES.map(t=><option key={t.id} value={t.id}>{t.label}</option>)}
         </select>

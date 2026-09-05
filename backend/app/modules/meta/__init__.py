@@ -41,7 +41,7 @@ NAV = [
     {"group": "Analyse", "items": [
         {"id": "results", "path": "/results", "label": "Results & Analytics", "icon": "chart", "ready": True},
         {"id": "operators", "path": "/operators", "label": "Operator Atlas", "icon": "list", "ready": True},
-        {"id": "regions", "path": "/regions", "label": "R & U Atlas", "icon": "globe", "ready": True},
+        {"id": "regions", "path": "/regions", "label": "Market Transfer Lab", "icon": "globe", "ready": True},
     ]},
     # Settings lives on the header (gear icon) and Success is reached from there — neither clutters
     # the sidebar. Their routes still exist; they are just not sidebar entries.
