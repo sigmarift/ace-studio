@@ -494,13 +494,14 @@ def multisimulation_progress(
     # batch: keep every child that produced an alpha, and just log + skip the ones that errored or
     # were cancelled. Their BRAIN messages are collected so the caller can surface them.
     children_list, child_errors = [], []
-    for child in children:
+    for child_index, child in enumerate(children):
         cj = s.get(brain_api_url + "/simulations/" + child).json()
         alpha = cj.get("alpha", 0)
         if alpha == 0:
             msg = str(cj.get("message") or cj.get("status") or "failed").split("<link")[0].strip()
             logger.error(f"Child Simulation failed: {cj}")
-            child_errors.append(msg)
+            child_errors.append({"index": child_index, "status": cj.get("status") or "failed",
+                                 "message": msg, "simulation_id": cj.get("id") or child})
             continue
         children_list.append(get_simulation_result_json(s, alpha))
     if not children_list:
@@ -722,7 +723,16 @@ def simulate_multi_alpha(
     simulate_response = start_simulation(s, simulate_data_list)
     simulation_result = multisimulation_progress(s, simulate_response)
     errs = simulation_result.get("errors", []) or []
-    err_rows = [{"alpha_id": None, "simulate_data": {}, "error": e} for e in errs]
+    err_rows = []
+    for e in errs:
+        if isinstance(e, dict):
+            idx = e.get("index")
+            original = simulate_data_list[idx] if isinstance(idx, int) and 0 <= idx < len(simulate_data_list) else {}
+            err_rows.append({"alpha_id": None, "simulate_data": original,
+                             "error": e.get("message") or e.get("status") or "failed",
+                             "status": e.get("status"), "simulation_id": e.get("simulation_id")})
+        else:
+            err_rows.append({"alpha_id": None, "simulate_data": {}, "error": e})
 
     if not simulation_result["completed"]:
         return err_rows or [{"alpha_id": None, "simulate_data": x} for x in simulate_data_list]

@@ -175,6 +175,10 @@ def operator_issues(expr: str, specs: dict) -> list:
                     if getattr(kw, "name", None) and kw.name not in valid_names:
                         issues.append(("UNKNOWN_KWARG", f"{nm}: '{kw.name}=' is not a parameter of this operator"))
             low = nm.lower()
+            if low == "clamp":
+                supplied = {str(getattr(kw, "name", "")).lower() for kw in kw_args}
+                if not ({"lower", "upper"} & supplied):
+                    issues.append(("CLAMP_BOUND_REQUIRED", "clamp(): supply at least one bound as lower=… or upper=…"))
             if low == "densify" and pos_args:
                 a = pos_args[0]
                 ok = (isinstance(a, V.Call) and a.name.lower() == "bucket") or \

@@ -9,15 +9,6 @@
 
 export default {
   async fetch(request, env) {
-    const url = new URL(request.url);
-    if (request.method === "GET" && url.pathname === "/stats") {
-      const supplied = (request.headers.get("authorization") || "").replace(/^Bearer\s+/i, "").trim();
-      if (!env.ADMIN_SECRET || supplied !== String(env.ADMIN_SECRET).trim()) return new Response("forbidden", { status: 403 });
-      if (!env.ACE_USAGE) return Response.json({ configured: false, unique_installations: 0 });
-      let cursor, count = 0;
-      do { const page = await env.ACE_USAGE.list({ prefix: "install:", cursor }); count += page.keys.length; cursor = page.list_complete ? undefined : page.cursor; } while (cursor);
-      return Response.json({ configured: true, unique_installations: count });
-    }
     if (request.method !== "POST") {
       return new Response("ace-support: ok", { status: 200 });
     }
@@ -32,13 +23,6 @@ export default {
 
     let body;
     try { body = await request.json(); } catch { return new Response("bad json", { status: 400 }); }
-    if (body?.kind === "telemetry") {
-      if (!env.ACE_USAGE) return new Response("usage store not configured", { status: 503 });
-      const id = String(body.installation_id || "");
-      if (!/^[0-9a-f-]{36}$/i.test(id)) return new Response("bad installation id", { status: 400 });
-      await env.ACE_USAGE.put(`install:${id}`, JSON.stringify({ last_seen: new Date().toISOString(), version: String(body.version || "?"), os: String(body.os || "?") }));
-      return Response.json({ ok: true });
-    }
     const {
       category = "?", message = "", email = "",
       app = "ACE Studio", version = "?", os = "?", python = "?", logs = "",

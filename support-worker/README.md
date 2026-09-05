@@ -21,23 +21,7 @@ wrangler login             # opens the browser
 wrangler secret put TG_TOKEN        # paste the bot token
 wrangler secret put TG_CHAT         # paste your numeric chat id
 wrangler secret put SHARED_SECRET   # paste the value from ../support_token.txt
-wrangler secret put ADMIN_SECRET    # protects the private aggregate usage endpoint
 wrangler deploy
-```
-
-## Optional anonymous installation count
-
-Create a Workers KV namespace named `ACE_USAGE` and bind it to this Worker with the variable name
-`ACE_USAGE` in the Cloudflare dashboard (Settings → Bindings → KV Namespace). Users must opt in
-under ACE Settings. The app sends one daily heartbeat containing a random installation UUID, app
-version, and OS family. It does not inspect or send MAC addresses, hostnames, BRAIN content,
-expressions, sessions, or AI keys.
-
-Read the aggregate count privately:
-
-```bash
-curl https://ace-support.0mwanikifred.workers.dev/stats \
-  -H "Authorization: Bearer <ADMIN_SECRET>"
 ```
 
 Or via the **Cloudflare dashboard**: Workers → create `ace-support` → paste `worker.js` → Settings →

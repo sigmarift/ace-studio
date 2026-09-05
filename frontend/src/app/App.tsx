@@ -51,7 +51,6 @@ export function App() {
   const [navRaw, setNav] = useState<NavGroup[]>([]);
   const { pathname } = useLocation();
   useEffect(() => { api.get<{ nav: NavGroup[] }>("/meta/nav").then((d) => setNav(d.nav ?? [])); }, []);
-  useEffect(() => { api.post("/support/telemetry/ping").catch(() => undefined); }, []);
   // Defensive: only ever show nav items whose route still exists in this build. If a stale backend
   // (e.g. an older running instance) serves a removed screen like /research or /knowledge, it is
   // dropped here rather than rendering a dead link.

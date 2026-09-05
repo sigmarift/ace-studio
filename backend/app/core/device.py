@@ -1,4 +1,4 @@
-"""Privacy-preserving installation identity for local diversity and opt-in counting."""
+"""Local, opaque identity used only to seed deterministic research diversity."""
 from __future__ import annotations
 import hashlib
 import uuid

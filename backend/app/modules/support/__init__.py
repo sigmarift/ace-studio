@@ -10,8 +10,6 @@ from __future__ import annotations
 
 import platform
 import sys
-import json
-from datetime import date
 from pathlib import Path
 
 from fastapi import APIRouter
@@ -75,56 +73,7 @@ def _log_tail(limit: int = 6000) -> str:
 @router.get("/status")
 def status():
     """Whether an issue-reporting collector is configured (so the UI can adapt)."""
-    from app.core.device import installation_id
-    prefs = _telemetry_prefs()
-    return {"configured": bool(_cfg("support_url.txt")), "telemetry_enabled": bool(prefs.get("enabled")),
-            "installation": installation_id().split("-")[0]}
-
-
-def _telemetry_path() -> Path:
-    return Path(get_settings().data_dir) / "telemetry.json"
-
-
-def _telemetry_prefs() -> dict:
-    try: return json.loads(_telemetry_path().read_text(encoding="utf-8"))
-    except Exception: return {"enabled": False}
-
-
-class TelemetryPreference(BaseModel):
-    enabled: bool
-
-
-@router.post("/telemetry/preferences")
-def telemetry_preferences(req: TelemetryPreference):
-    p = _telemetry_prefs(); p["enabled"] = req.enabled
-    _telemetry_path().parent.mkdir(parents=True, exist_ok=True)
-    _telemetry_path().write_text(json.dumps(p, indent=2), encoding="utf-8")
-    return {"ok": True, "enabled": req.enabled}
-
-
-@router.post("/telemetry/ping")
-def telemetry_ping():
-    """Opt-in, at-most-daily anonymous installation heartbeat."""
-    p, today = _telemetry_prefs(), date.today().isoformat()
-    if not p.get("enabled"): return {"ok": True, "sent": False, "reason": "disabled"}
-    if p.get("last_sent") == today and p.get("last_version") == _version():
-        return {"ok": True, "sent": False, "reason": "already sent"}
-    url, token = _cfg("support_url.txt"), _cfg("support_token.txt")
-    if not url: return {"ok": False, "sent": False, "error": "Usage counting is not configured."}
-    from app.core.device import installation_id
-    headers = {"User-Agent": "ace-studio-usage", "Content-Type": "application/json"}
-    if token: headers["Authorization"] = f"Bearer {token}"
-    try:
-        import requests
-        r = requests.post(url, json={"kind": "telemetry", "installation_id": installation_id(),
-                          "version": _version(), "os": platform.system()}, headers=headers, timeout=10)
-        if not 200 <= r.status_code < 300:
-            return {"ok": False, "sent": False, "error": f"Collector returned HTTP {r.status_code}."}
-        p.update({"last_sent": today, "last_version": _version()})
-        _telemetry_path().write_text(json.dumps(p, indent=2), encoding="utf-8")
-        return {"ok": True, "sent": True}
-    except Exception as e:
-        return {"ok": False, "sent": False, "error": str(e).splitlines()[0][:160]}
+    return {"configured": bool(_cfg("support_url.txt"))}
 
 
 class ReportReq(BaseModel):
