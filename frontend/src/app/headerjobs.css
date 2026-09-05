@@ -1,5 +1,5 @@
 /* Header background-job indicator: a small chip + a dropdown of running jobs. */
-.hjobs { position: relative; display: inline-flex; }
+.hjobs { position: relative; z-index: 10002; display: inline-flex; }
 
 .hjobs-btn {
   display: inline-flex; align-items: center; gap: 6px;
@@ -10,7 +10,7 @@
 .hjobs-btn b { font-weight: 700; }
 
 .hjobs-pop {
-  position: absolute; right: 0; top: 38px; width: 260px; z-index: 60;
+  position: absolute; right: 0; top: 38px; width: 320px; z-index: 10003;
   background: var(--surface); border: 1px solid var(--line); border-radius: 10px;
   box-shadow: var(--shadow); padding: 6px; max-height: 320px; overflow-y: auto;
 }
@@ -26,9 +26,11 @@
 }
 .hjobs-close:hover { color: var(--fg); border-color: var(--acc); }
 .hjobs-item { padding: 8px 10px; border-bottom: 1px solid var(--line); }
+.hjobs-itemhead { display:flex; align-items:center; justify-content:space-between; gap:10px; }
 .hjobs-item:last-child { border-bottom: none; }
 .hjobs-kind { font-weight: 600; font-size: 12px; color: var(--fg); }
 .hjobs-msg { color: var(--mut); font-size: 11px; margin-top: 2px; word-break: break-word; }
 .hjobs-bar { height: 4px; border-radius: 3px; background: var(--faint); margin-top: 5px; overflow: hidden; }
 .hjobs-bar > div { height: 100%; background: var(--acc); transition: width var(--tap); }
-.hjobs-stop { margin-top: 6px; padding: 3px 8px; border: 1px solid var(--bad); border-radius: 5px; background: transparent; color: var(--bad); cursor: pointer; font-size: 10px; }
+.hjobs-stop { flex:none; padding: 3px 9px; border: 1px solid var(--bad); border-radius: 5px; background: var(--surface); color: var(--bad); cursor: pointer; font-size: 10px; }
+.hjobs-stop:hover { background:color-mix(in srgb,var(--bad) 12%,var(--surface)); }

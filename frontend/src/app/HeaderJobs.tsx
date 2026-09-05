@@ -88,10 +88,9 @@ export function HeaderJobs() {
           </div>
           {running.map((j) => (
             <div key={j.id} className="hjobs-item">
-              <div className="hjobs-kind">{label(j.kind)}</div>
+              <div className="hjobs-itemhead"><div className="hjobs-kind">{label(j.kind)}</div><button className="hjobs-stop" onClick={()=>cancel(j.id)}>Stop</button></div>
               <div className="hjobs-msg">{j.message || "working…"}{j.total ? ` · ${j.done}/${j.total}` : ""}</div>
               {j.total ? <div className="hjobs-bar"><div style={{ width: `${Math.round(100 * j.done / Math.max(1, j.total))}%` }} /></div> : null}
-              <button className="hjobs-stop" onClick={()=>cancel(j.id)}>Stop</button>
             </div>
           ))}
         </div>

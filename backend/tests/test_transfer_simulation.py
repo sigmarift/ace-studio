@@ -42,3 +42,22 @@ def test_transfer_settings_expand_each_market_independently(monkeypatch):
         ("EUR","TOP2500",["MARKET","SECTOR"]),("EUR","TOP1200",["MARKET","SECTOR"]),
         ("USA","TOP3000",["INDUSTRY"]),
     ]
+
+
+def test_transfer_progress_reports_global_configuration_total(monkeypatch):
+    updates=[]
+    def fake_run(**kwargs):
+        local=len(kwargs["expressions"])*len(kwargs["universes"])*len(kwargs["neutralizations"])
+        kwargs["progress"](done=local,total=local,message="local")
+        return {"simulated":local,"passed":0,"errors":[],"results":[]}
+    monkeypatch.setattr(service,"run_simulation",fake_run)
+    monkeypatch.setattr(service,"_valid_neuts",lambda instrument,region,values:values)
+    service.run_transfer_study(
+        study_id=8,expressions=["rank(a)","rank(b)"],instrument="EQUITY",
+        contexts=[{"region":"EUR","delay":1,"universe":"TOP2500","neutralizations":["MARKET","SECTOR"]},
+                  {"region":"USA","delay":1,"universe":"TOP3000","neutralizations":["INDUSTRY"]}],
+        neutralizations=["INDUSTRY"],decay=4,truncation=.08,test_period="P0Y0M0D",
+        concurrency=2,limit_of_multi=10,tag="",winner_tag="",check_submission=False,
+        progress=lambda **kw:updates.append(kw),should_cancel=lambda:False)
+    assert {u.get("total") for u in updates}=={6}
+    assert updates[-1]["done"]==6

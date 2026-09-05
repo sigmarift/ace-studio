@@ -123,6 +123,7 @@
 
 /* ── header ──────────────────────────────────────────────────────────────────── */
 .header {
+  position: relative; z-index: 10000; overflow: visible;
   flex: none; height: var(--header-h);
   border-bottom: 1px solid var(--line);
   display: flex; align-items: center; gap: 10px; padding: 0 18px;

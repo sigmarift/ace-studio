@@ -125,6 +125,8 @@ export function Simulation() {
   const exprs = allExprs;   // range now applies at the CONFIG level (backend), not to expressions
   const transferConfigCount = transferSettings.reduce((sum,x)=>sum+x.universes.length*x.neutralizations.length,0);
   const totalConfigs = allExprs.length * Math.max(1, transferStudy?transferConfigCount:unis.length*Math.max(1,neuts.length));
+  const previousTotal=useRef(0);
+  useEffect(()=>{const before=previousTotal.current;if(totalConfigs>0&&(rangeTo<=0||rangeTo===before))setRangeTo(totalConfigs);previousTotal.current=totalConfigs},[totalConfigs]);
 
   async function poll(id: string) {
     let s: any = {};
@@ -158,7 +160,8 @@ export function Simulation() {
     if (transferStudy&&transferSettings.some(x=>!x.universes.length||!x.neutralizations.length)) return toast("Pick at least one universe and neutralization for every transfer context.","warn");
     // Quota estimate: configs = expr × universes × neutralizations, then the config range/randomize.
     const total = list.length * Math.max(1,transferStudy?transferConfigCount:unis.length*neuts.length);
-    const eff = Math.max(0, (rangeTo > 0 ? Math.min(rangeTo, total) : total) - Math.max(0, rangeFrom));
+    const eff = Math.max(0, Math.min(rangeTo > 0 ? rangeTo : total, total) - Math.max(0, rangeFrom));
+    if(!eff)return toast("The config range is empty. Set To above From.","warn");
     if (eff > 300 && !window.confirm(`This will run about ${eff} simulations (of ${total} configs${rnd ? ", randomized" : ""}). That can take a while and use BRAIN quota. Continue?`)) return;
     localStorage.setItem("ace2-tag", tag); localStorage.setItem("ace2-winnertag", winnerTag);
     setBusy(true); setRes(null); setProg({ done: 0, total: 0, msg: "starting…" });
@@ -301,11 +304,11 @@ export function Simulation() {
         </div>
 
         <div className="section" style={{ fontSize: 11, color: "var(--mut)", textTransform: "uppercase", letterSpacing: ".5px", marginTop: 10 }}>
-          Simulate A Range Of Configs (Of {totalConfigs} = {allExprs.length} expr × {unis.length} univ × {neuts.length} neut)</div>
+          Simulate A Range Of Configs (Of {totalConfigs} = {allExprs.length} expr × {transferStudy?`${transferConfigCount} transfer settings`:`${unis.length} univ × ${neuts.length} neut`})</div>
         <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr auto", gap: 8, alignItems: "end" }}>
           <label className="fld"><span>From index (0-based)</span><NumberInput min={0} fallback={0} value={rangeFrom} onChange={setRangeFrom} /></label>
-          <label className="fld"><span>To (0 = end)</span><NumberInput min={0} fallback={0} value={rangeTo} onChange={setRangeTo} /></label>
-          <button className="btn ghost sm" onClick={() => { setRangeFrom(0); setRangeTo(0); }}>All</button>
+          <label className="fld"><span>To index (exclusive)</span><NumberInput min={1} max={Math.max(1,totalConfigs)} fallback={Math.max(1,totalConfigs)} value={rangeTo||totalConfigs} onChange={setRangeTo} /></label>
+          <button className="btn ghost sm" onClick={() => { setRangeFrom(0); setRangeTo(totalConfigs); }}>All</button>
         </div>
         <div className="dx-filters" style={{ marginTop: 6 }}>
           <span className={"pill" + (rnd ? " on" : "")} onClick={() => setRnd((v) => !v)}

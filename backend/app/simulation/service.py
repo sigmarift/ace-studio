@@ -364,10 +364,15 @@ def run_transfer_study(*, study_id, expressions, contexts, instrument, neutraliz
                        min_sharpe=None, min_fitness=None, randomize=False, range_from=0, range_to=0,
                        progress, should_cancel) -> dict:
     """Evaluate one immutable expression set under every verified study context."""
-    groups=[]; total=len(contexts); all_results=[]
+    groups=[]; all_results=[]
     config_counts=[len(dict.fromkeys(x.strip() for x in expressions if x.strip()))*max(1,len(ctx.get("neutralizations") or neutralizations)) for ctx in contexts]
-    global_total=sum(config_counts); global_lo=max(0,int(range_from or 0)); global_hi=int(range_to) if range_to and int(range_to)>0 else global_total
-    offset=0
+    global_total=sum(config_counts)
+    global_lo=min(global_total,max(0,int(range_from or 0)))
+    global_hi=min(global_total,max(global_lo,int(range_to))) if range_to and int(range_to)>0 else global_total
+    selected_total=max(0,global_hi-global_lo)
+    if selected_total <= 0:
+        raise RuntimeError("The selected transfer config range is empty — set To above From.")
+    offset=0; overall_done=0
     for i,ctx in enumerate(contexts):
         if should_cancel(): break
         region,delay,universe=ctx["region"],int(ctx["delay"]),ctx["universe"]
@@ -377,7 +382,9 @@ def run_transfer_study(*, study_id, expressions, contexts, instrument, neutraliz
         if local_hi<=local_lo:
             groups.append({"context":ctx,"simulated":0,"passed":0,"skipped_by_range":True,"results":[]})
             continue
-        progress(total=total,done=i,message=f"transfer · {region} D{delay} · {universe} · {', '.join(context_neuts)}")
+        context_selected=local_hi-local_lo
+        progress(total=selected_total,done=overall_done,
+                 message=f"{region} D{delay} · {universe} · {context_selected} configs · 0/{context_selected}")
         thresholds=gate_thresholds(delay)
         try:
             valid=_valid_neuts(instrument,region,context_neuts)
@@ -389,7 +396,11 @@ def run_transfer_study(*, study_id, expressions, contexts, instrument, neutraliz
                 min_fitness=min_fitness if min_fitness is not None else thresholds["fitness"],max_corr=max_corr,
                 tag=tag,winner_tag=winner_tag,winner_color="GREEN",tag_winners_above=1,
                 check_submission=check_submission,get_pnl=False,get_stats=False,
-                progress=lambda **kw: progress(total=total,done=i,message=f"{region} D{delay} · {kw.get('message','simulating')}"),
+                progress=lambda **kw: progress(
+                    total=selected_total,
+                    done=min(selected_total,overall_done+min(context_selected,int(kw.get('done') or 0))),
+                    message=f"{region} D{delay} · {universe} · {context_selected} configs · "
+                            f"{min(context_selected,int(kw.get('done') or 0))}/{context_selected}"),
                 should_cancel=should_cancel,transfer_study_id=study_id,randomize=randomize,
                 range_from=local_lo,range_to=0 if local_hi>=context_count else local_hi)
             group={"context":ctx,"simulated":result.get("simulated",0),"passed":result.get("passed",0),
@@ -397,7 +408,9 @@ def run_transfer_study(*, study_id, expressions, contexts, instrument, neutraliz
             all_results.extend(group["results"]); groups.append(group)
         except Exception as exc:
             groups.append({"context":ctx,"simulated":0,"passed":0,"error":str(exc).splitlines()[0][:200]})
-        progress(total=total,done=i+1)
+        overall_done+=context_selected
+        progress(total=selected_total,done=overall_done,
+                 message=f"transfer · {overall_done}/{selected_total} configurations complete")
     # Cross-context evidence per expression makes transferability explicit.
     evidence=[]
     for expr in dict.fromkeys(expressions):
