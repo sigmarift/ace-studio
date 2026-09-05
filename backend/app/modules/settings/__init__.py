@@ -100,6 +100,11 @@ class LoginReq(BaseModel):
     force: bool = False
 
 
+@router.get("/login/status")
+def login_status():
+    return {"credentials_saved": sm.credentials_available()}
+
+
 @router.post("/login/begin")
 def login_begin(req: LoginReq):
     # Guard against the classic footgun: re-logging in gives you a NEW BRAIN session and CANCELS the
