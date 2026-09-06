@@ -54,6 +54,15 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     return () => { if (timer.current) window.clearInterval(timer.current); };
   }, []);
 
+  // A persisted session is admitted immediately while BRAIN validation runs in the backend.
+  // Poll briefly in that transitional state so the verified expiry appears as soon as the
+  // background request finishes instead of waiting for the normal 30-second interval.
+  useEffect(() => {
+    if (s.state !== "unknown") return;
+    const quick = window.setInterval(refresh, 1000);
+    return () => window.clearInterval(quick);
+  }, [s.state]);
+
   const value: SessionCtx = {
     s, loading, loginOpen,
     openLogin: () => setLoginOpen(true),

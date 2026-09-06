@@ -276,7 +276,7 @@ export function Simulation() {
           <label className="fld"><span>Multi-batch (2–10)</span><NumberInput min={2} max={10} fallback={10} value={multi} onChange={setMulti} /></label>
           <label className="fld" title="In-sample test period. Accepts P0Y0M0D, shorthand like P1Y or P0Y6M, or a bare number as years (1 → P1Y0M0D).">
             <span>Test period</span>
-            <select value={testPeriod} onChange={(e) => setTestPeriod(e.target.value)}><option value="P0Y0M0D">Full period (baseline)</option><option value="P1Y0M0D">Hold out 1 year</option><option value="P2Y0M0D">Hold out 2 years</option><option value="P3Y0M0D">Hold out 3 years</option></select></label>
+            <select value={testPeriod} onChange={(e) => setTestPeriod(e.target.value)}><option value="P0Y0M0D">Full period (baseline)</option><option value="P1Y0M0D">Hold out 1 year</option><option value="P2Y0M0D">Hold out 2 years</option><option value="P3Y0M0D">Hold out 3 years</option><option value="P4Y0M0D">Hold out 4 years</option><option value="P5Y0M0D">Hold out 5 years</option><option value="P6Y0M0D">Hold out 6 years</option></select></label>
           <label className="fld"><span>Sharpe ≥ {R.ctx.delay === 0 ? "(D0)" : ""}</span><NumberInput step="0.01" min={0} fallback={0} value={gate.sharpe} onChange={(v) => setGate({ ...gate, sharpe: v })} /></label>
           <label className="fld"><span>Fitness ≥</span><NumberInput step="0.1" min={0} fallback={0} value={gate.fitness} onChange={(v) => setGate({ ...gate, fitness: v })} /></label>
         </div>

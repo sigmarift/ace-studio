@@ -15,6 +15,7 @@ import os
 import sys
 import threading
 import time
+import json
 from pathlib import Path
 
 from app.core.config import get_settings
@@ -70,7 +71,34 @@ class SessionExpired(Exception):
 _lock = threading.Lock()
 _cache: dict = {"operators": None, "fields": {}, "options": None}
 _OPTIONS_FILE = _settings.data_dir / "wqb_options.json"
-_ui_session_cache: dict = {}
+_UI_SESSION_FILE = _SECRETS / "session-status.json"
+
+
+def _load_ui_session_cache() -> dict:
+    """Load non-secret, last-verified timing data so restarts never begin at zero."""
+    try:
+        saved = json.loads(_UI_SESSION_FILE.read_text(encoding="utf-8"))
+        if isinstance(saved, dict) and saved.get("state") in {"valid", "unknown", "expired"}:
+            return saved
+    except Exception:
+        pass
+    return {}
+
+
+def _save_ui_session_cache(state: dict) -> None:
+    """Persist only status/expiry metadata; the authenticated session remains in session.pkl."""
+    try:
+        payload = {k: v for k, v in state.items() if k in {
+            "ok", "state", "remaining", "remaining_human", "status", "_cached_at"
+        }}
+        tmp = _UI_SESSION_FILE.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(payload), encoding="utf-8")
+        os.replace(tmp, _UI_SESSION_FILE)
+    except Exception:
+        pass
+
+
+_ui_session_cache: dict = _load_ui_session_cache()
 _ui_session_refreshing = False
 
 
@@ -114,6 +142,7 @@ def ui_session_status() -> dict:
                 fresh = session_status()
                 _ui_session_cache.clear()
                 _ui_session_cache.update(fresh, _cached_at=time.time())
+                _save_ui_session_cache(_ui_session_cache)
             finally:
                 _ui_session_refreshing = False
         threading.Thread(target=refresh_status, daemon=True).start()
@@ -126,6 +155,10 @@ def session_restart() -> dict:
         _cache["fields"].clear()
         _cache["options"] = None
         _ui_session_cache.clear()
+        try:
+            _UI_SESSION_FILE.unlink(missing_ok=True)
+        except Exception:
+            pass
     return sm.soft_reset()
 
 
