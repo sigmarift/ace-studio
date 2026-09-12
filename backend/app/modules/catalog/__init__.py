@@ -12,6 +12,7 @@ router = APIRouter()
 
 
 class PlanReq(BaseModel):
+    contexts: list[str] = []
     instruments: list[str] = []
     regions: list[str] = []
     delays: list[int] = []
@@ -20,7 +21,7 @@ class PlanReq(BaseModel):
     include_fields: bool = True
     coverage_min: float = 0
     value_min: float = 0
-    request_budget: int = Field(100, ge=1, le=10000)
+    request_budget: int = Field(0, ge=0, le=10000)  # retained for old clients; zero/unlimited is enforced
     refresh_mode: str = "all"       # all|missing|stale
     stale_days: int = Field(30, ge=0, le=3650)
 
@@ -43,7 +44,7 @@ def start(run_id: int):
 
 
 @router.post("/runs/{run_id}/resume")
-def resume(run_id: int, additional_requests: int = 100, retry_errors: bool = True):
+def resume(run_id: int, additional_requests: int = 0, retry_errors: bool = True):
     if not service.resume(run_id, additional_requests, retry_errors): raise HTTPException(404, "no such sync plan")
     def task(progress, should_cancel): return service.execute(run_id, progress, should_cancel)
     return {"job_id": jobs.submit("catalog-sync", task), "run_id": run_id}
@@ -75,18 +76,25 @@ def detail(run_id: int):
 def health(): return service.health()
 
 
+@router.get("/matrix")
+def matrix(): return service.scope_matrix()
+
+
 @router.get("/datasets")
 def datasets(instrument: str="EQUITY", region: str="USA", delay: int=1, universe: str="TOP3000", category: str="", search: str=""):
-    rows = service.local_datasets(instrument, region, delay, universe, category, search)
-    return {"count": len(rows), "datasets": rows, "source": "local"}
+    status = service.context_status(instrument, region, delay, universe)
+    rows = service.local_datasets(instrument, region, delay, universe, category, search) if status["datasets_ready"] else []
+    return {"count": len(rows), "datasets": rows, "source": "local", "catalog": status}
 
 
 @router.get("/fields")
 def fields(dataset_ids: str="", instrument: str="EQUITY", region: str="USA", delay: int=1,
            universe: str="TOP3000", search: str="", data_type: str="ALL", field_ids: str=""):
-    rows = service.local_fields([x for x in dataset_ids.split(",") if x], instrument, region, delay, universe,
-                                search, data_type, [x for x in field_ids.split(",") if x])
-    return {"count": len(rows), "fields": rows, "source": "local"}
+    selected = [x for x in dataset_ids.split(",") if x]
+    status = service.context_status(instrument, region, delay, universe, selected)
+    rows = service.local_fields(selected, instrument, region, delay, universe,
+                                search, data_type, [x for x in field_ids.split(",") if x]) if status["fields_ready"] else []
+    return {"count": len(rows), "fields": rows, "source": "local", "catalog": status}
 
 
 @router.get("/compatible/{field_id}")
@@ -117,12 +125,6 @@ def graph(limit: int = 500): return service.graph(limit)
 
 @router.delete("/reset")
 def reset(): return service.reset_catalog()
-
-
-@router.get("/transfer")
-def transfer(dataset_ids: str = "", field_ids: str = "", instrument: str = "EQUITY"):
-    return {"contexts": service.transfer_contexts([x for x in dataset_ids.split(",") if x],
-        [x for x in field_ids.split(",") if x], instrument)}
 
 
 def on_startup():

@@ -11,6 +11,7 @@ never submits).
 from __future__ import annotations
 
 from collections import defaultdict
+import json
 
 from sqlalchemy import func, select, desc
 
@@ -185,6 +186,34 @@ def test_period_evidence() -> dict:
     return {"comparisons": out, "count": len(out)}
 
 
+def alpha_pnl(alpha_id: str, refresh: bool = False) -> dict:
+    """Load an alpha dossier once, then serve it from SQLite on later visits.
+
+    Summary metrics are already stored with every simulation. PnL and yearly recordsets are
+    larger and are fetched lazily the first time a user opens the result. Caching them here makes
+    the complete Results screen available without repeatedly contacting BRAIN.
+    """
+    with SessionLocal() as db:
+        row = db.scalar(select(M.SimResult).where(M.SimResult.alpha_id == alpha_id)
+                        .order_by(desc(M.SimResult.created_at)))
+        evidence = json.loads(row.evidence_json or "{}") if row else {}
+        cached = evidence.get("pnl_cache")
+        if cached and not refresh:
+            return {**cached, "source": "local"}
+    pnl = engine.alpha_pnl(alpha_id)
+    yearly = engine.alpha_yearly(alpha_id)
+    payload = {"pnl": pnl, "yearly": yearly}
+    if row:
+        with SessionLocal() as db:
+            current = db.get(M.SimResult, row.id)
+            if current:
+                evidence = json.loads(current.evidence_json or "{}")
+                evidence["pnl_cache"] = payload
+                current.evidence_json = json.dumps(evidence)
+                db.commit()
+    return {**payload, "source": "brain"}
+
+
 def prod_corr_check(alpha_ids: list, threshold: float = 0.7, progress=None) -> dict:
     """Run BRAIN's PRODUCTION-correlation test for each alpha. This is the true submission gate:
     an alpha is submittable only if its prod-corr is below the threshold. BRAIN accepts ONE
@@ -288,10 +317,17 @@ def reset_all() -> dict:
     or your BRAIN session/API keys."""
     out = {}
     with SessionLocal() as db:
-        for label, model in (("results", M.SimResult), ("usage", M.Usage), ("prompts", M.Prompt),
-                             ("templates", M.TemplateAsset),
-                             ("research_sessions", M.ResearchSession), ("datasets", M.Dataset),
-                             ("fields", M.Field)):
+        for label, model in (("results", M.SimResult), ("usage", M.Usage),
+                             ("prompt_revisions", M.PromptRevision), ("prompts", M.Prompt),
+                             ("template_revisions", M.TemplateRevision), ("templates", M.TemplateAsset),
+                             ("evolution_individuals", M.EvolutionIndividual), ("evolution_runs", M.EvolutionRun),
+                             ("hypotheses", M.SavedHypothesis), ("collections", M.ResearchCollection),
+                             ("research_sessions", M.ResearchSession),
+                             ("account_alphas", M.AccountAlphaSnapshot), ("account_syncs", M.AccountResearchSync),
+                             ("catalog_tasks", M.CatalogSyncTask), ("catalog_runs", M.CatalogSyncRun),
+                             ("field_availability", M.FieldAvailability), ("field_concepts", M.FieldConcept),
+                             ("dataset_availability", M.DatasetAvailability), ("dataset_concepts", M.DatasetConcept),
+                             ("datasets", M.Dataset), ("fields", M.Field)):
             try:
                 out[label] = int(db.query(model).delete() or 0)
             except Exception:

@@ -219,6 +219,36 @@ class EvolutionIndividual(Base):
     survived: Mapped[bool] = mapped_column(Boolean, default=False)
 
 
+class AccountAlphaSnapshot(Base):
+    """Read-only local snapshot of one alpha owned by the authenticated BRAIN user."""
+    __tablename__ = "account_alpha_snapshots"
+    alpha_id: Mapped[str] = mapped_column(String, primary_key=True)
+    created_at: Mapped[float] = mapped_column(Float, default=0, index=True)
+    fetched_at: Mapped[float] = mapped_column(Float, default=_now, index=True)
+    status: Mapped[str] = mapped_column(String, default="", index=True)
+    region: Mapped[str] = mapped_column(String, default="", index=True)
+    delay: Mapped[int] = mapped_column(Integer, default=1)
+    universe: Mapped[str] = mapped_column(String, default="")
+    expression: Mapped[str] = mapped_column(Text, default="")
+    operators_json: Mapped[str] = mapped_column(Text, default="[]")
+    fields_json: Mapped[str] = mapped_column(Text, default="[]")
+    datasets_json: Mapped[str] = mapped_column(Text, default="[]")
+    metrics_json: Mapped[str] = mapped_column(Text, default="{}")
+    payload_json: Mapped[str] = mapped_column(Text, default="{}")
+
+
+class AccountResearchSync(Base):
+    __tablename__ = "account_research_syncs"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    quarter: Mapped[str] = mapped_column(String, index=True)
+    status: Mapped[str] = mapped_column(String, default="running", index=True)
+    fetched: Mapped[int] = mapped_column(Integer, default=0)
+    error: Mapped[str] = mapped_column(Text, default="")
+    summary_json: Mapped[str] = mapped_column(Text, default="{}")
+    created_at: Mapped[float] = mapped_column(Float, default=_now)
+    updated_at: Mapped[float] = mapped_column(Float, default=_now)
+
+
 class SimResult(Base):
     """A simulated alpha and its verdict against the success gate. `passed_gate` and
     `gate_reasons` capture exactly which metrics passed/failed, so the success-rate engine
@@ -373,3 +403,27 @@ class TemplateRevision(Base):
     template_text: Mapped[str] = mapped_column(Text, default="")
     nugget: Mapped[str] = mapped_column(Text, default="")
     context_json: Mapped[str] = mapped_column(Text, default="{}")
+
+
+class ResearchAudit(Base):
+    """Immutable provenance for generation, simulation, evaluation and maintenance actions."""
+    __tablename__ = "research_audit"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    created_at: Mapped[float] = mapped_column(Float, default=_now, index=True)
+    stage: Mapped[str] = mapped_column(String, index=True)
+    experiment_id: Mapped[str] = mapped_column(String, default="", index=True)
+    fingerprint: Mapped[str] = mapped_column(String, default="", index=True)
+    provider: Mapped[str] = mapped_column(String, default="")
+    model: Mapped[str] = mapped_column(String, default="")
+    prompt_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    completion_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    request_count: Mapped[int] = mapped_column(Integer, default=0)
+    payload_json: Mapped[str] = mapped_column(Text, default="{}")
+
+
+class CatalogSnapshot(Base):
+    __tablename__ = "catalog_snapshots"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    created_at: Mapped[float] = mapped_column(Float, default=_now, index=True)
+    name: Mapped[str] = mapped_column(String, default="")
+    payload_json: Mapped[str] = mapped_column(Text, default="{}")

@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
 import { useToast } from "../lib/toast";
-import { useResearch } from "../lib/store";
 import "./headerjobs.css";
 
 interface Job { id: string; kind: string; status: string; message: string; total: number; done: number; }
@@ -12,15 +11,19 @@ const LABEL: Record<string, string> = {
   rewrite: "Master prompt", "push-prompt": "Save prompt", "knowledge-judge": "AI verify",
   "knowledge-xregion": "Cross-region", "cross-region-sweep": "Cross-region sweep", "batch-queue": "Batch queue",
   "walk-forward": "Walk-forward", "prod-corr": "Prod-corr", correlation: "Correlation",
-  "market-transfer": "Market comparison", "transfer-simulation": "Transfer simulation",
+  "account-research-sync": "Account Research Sync", "catalog-sync": "Data Catalog Sync",
+  evolve: "Evolution Study", evolution: "Evolution Study",
 };
-const label = (k: string) => LABEL[k] || k;
+const WORDS: Record<string,string> = { ai:"AI", api:"API", llm:"LLM", pnl:"PnL", prod:"Production", corr:"Correlation", d0:"D0", d1:"D1" };
+const label = (k: string) => LABEL[k] || String(k || "background-job")
+  .trim().split(/[\s_-]+/).filter(Boolean)
+  .map((word) => WORDS[word.toLowerCase()] || `${word.charAt(0).toUpperCase()}${word.slice(1).toLowerCase()}`)
+  .join(" ");
 
 // Background-job indicator living in the HEADER. Shows a spinner + running count when work is in
 // flight; click to see per-job progress. Toasts when a job finishes. Hidden when nothing runs.
 export function HeaderJobs() {
   const { toast, toastErr } = useToast();
-  const { transferStudy } = useResearch();
   const [jobs, setJobs] = useState<Job[]>([]);
   const [open, setOpen] = useState(false);
   const prev = useRef<Record<string, string>>({});
@@ -34,8 +37,8 @@ export function HeaderJobs() {
       const d = await api.get<{ jobs: Job[] }>("/meta/jobs");
       if (!alive || d.error) return;
       const list = d.jobs || [];
-      const directIds=[transferStudy?.active_job_id,(()=>{try{return JSON.parse(localStorage.getItem("ace2:sim:job")||'""')}catch{return ""}})()].filter(Boolean) as string[];
-      const recovered=await Promise.all(directIds.filter(id=>!list.some(j=>j.id===id)).map(async id=>{const path=id===transferStudy?.active_job_id?`/regions/jobs/${id}`:`/simulate/jobs/${id}`;return api.get<Job>(path)}));
+      const directIds=[(()=>{try{return JSON.parse(localStorage.getItem("ace2:sim:job")||'""')}catch{return ""}})()].filter(Boolean) as string[];
+      const recovered=await Promise.all(directIds.filter(id=>!list.some(j=>j.id===id)).map(id=>api.get<Job>(`/simulate/jobs/${id}`)));
       for(const job of recovered)if(job?.id&&!job.error)list.push(job);
       if (seeded.current) {
         for (const j of list) {
@@ -55,7 +58,7 @@ export function HeaderJobs() {
     tick();
     const t = window.setInterval(tick, 2000);
     return () => { alive = false; window.clearInterval(t); window.removeEventListener("ace-job-started",wake); };
-  }, [transferStudy?.active_job_id]);
+  }, []);
 
   const runningCount = jobs.filter((j) => j.status === "running").length;
 

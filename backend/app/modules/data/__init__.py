@@ -77,9 +77,15 @@ def datasets(region: str = "USA", universe: str = "TOP3000", delay: int = 1,
     rows = _guard(engine.get_datasets, region=region, universe=universe, delay=delay,
                   instrument_type=instrument_type, theme=theme, coverage_min=coverage_min,
                   value_min=value_min, category=category)
+    # The local catalog is the durable source used when this context is opened again. Unlike
+    # optional knowledge enrichment, persistence must not fail silently after a successful BRAIN
+    # response: reporting success without saving is what left Data Explorer empty on revisit.
+    try:
+        catalog.ingest_datasets(instrument_type, region, delay, universe, rows)
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(500, f"Datasets were retrieved but could not be saved locally: {e}")
     _learn(knowledge.ingest_datasets, region, delay, instrument_type, universe, rows)
-    _learn(catalog.ingest_datasets, instrument_type, region, delay, universe, rows)
-    return {"count": len(rows), "datasets": rows}
+    return {"count": len(rows), "datasets": rows, "saved_locally": True}
 
 
 class FieldsReq(BaseModel):

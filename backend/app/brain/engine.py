@@ -72,6 +72,7 @@ _lock = threading.Lock()
 _cache: dict = {"operators": None, "fields": {}, "options": None}
 _OPTIONS_FILE = _settings.data_dir / "wqb_options.json"
 _UI_SESSION_FILE = _SECRETS / "session-status.json"
+_PROFILE_FILE = _SECRETS / "brain-profile.json"
 
 
 def _load_ui_session_cache() -> dict:
@@ -109,6 +110,41 @@ def session_status() -> dict:
     u = sm.ui_session()
     return {**u, "status": sm.status_line(),
             "remaining_human": sm.format_time(u.get("remaining", 0))}
+
+
+def user_profile() -> dict:
+    """Return the authenticated account identity without exposing credentials."""
+    try:
+        cached = json.loads(_PROFILE_FILE.read_text(encoding="utf-8"))
+        session_mtime = _SESSION.stat().st_mtime
+        if cached.get("session_mtime") == session_mtime and cached.get("user_id"):
+            return {"user_id": cached["user_id"], "display_name": cached.get("display_name", "")}
+    except Exception:
+        pass
+    s = require_session()
+    response = s.get(f"{ace.brain_api_url}/users/self", timeout=15)
+    response.raise_for_status()
+    raw = response.json() if response.content else {}
+    profile = {
+        "user_id": str(raw.get("id") or raw.get("userId") or raw.get("username") or ""),
+        "display_name": str(raw.get("name") or raw.get("displayName") or ""),
+    }
+    try:
+        _PROFILE_FILE.write_text(json.dumps({**profile, "session_mtime": _SESSION.stat().st_mtime}), encoding="utf-8")
+    except Exception:
+        pass
+    return profile
+
+
+def cached_user_profile() -> dict:
+    """Read identity metadata only when it belongs to the current session file."""
+    try:
+        cached = json.loads(_PROFILE_FILE.read_text(encoding="utf-8"))
+        if cached.get("session_mtime") == _SESSION.stat().st_mtime:
+            return {"user_id": cached.get("user_id", ""), "display_name": cached.get("display_name", "")}
+    except Exception:
+        pass
+    return {}
 
 
 def ui_session_status() -> dict:

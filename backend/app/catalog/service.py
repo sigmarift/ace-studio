@@ -25,27 +25,45 @@ def _num(v, default=0.0):
     except (TypeError, ValueError): return default
 
 
+def _full_dataset_sync_at(db, context_key: str):
+    """Newest complete, unfiltered catalog scan for a context (partial Explorer caches do not count)."""
+    rows = db.execute(select(M.CatalogSyncTask.updated_at, M.CatalogSyncRun.scope_json).join(
+        M.CatalogSyncRun, M.CatalogSyncRun.id == M.CatalogSyncTask.run_id).where(
+        M.CatalogSyncTask.kind == "datasets", M.CatalogSyncTask.context_key == context_key,
+        M.CatalogSyncTask.status.in_(["complete", "empty"])).order_by(desc(M.CatalogSyncTask.updated_at))).all()
+    for updated_at, raw_scope in rows:
+        try: scope = json.loads(raw_scope or "{}")
+        except Exception: continue
+        if not scope.get("categories") and not _num(scope.get("coverage_min")) and not _num(scope.get("value_min")):
+            return updated_at
+    return None
+
+
 def ingest_datasets(instrument, region, delay, universe, rows):
     now = time.time()
+    rows = [r for r in (rows or []) if str(r.get("id") or "").strip()]
+    ids = {str(r.get("id") or "").strip() for r in rows}
     with SessionLocal() as db:
-        for r in rows or []:
+        concepts = {x.dataset_id: x for x in db.scalars(
+            select(M.DatasetConcept).where(M.DatasetConcept.dataset_id.in_(ids))).all()} if ids else {}
+        availability = {x.dataset_id: x for x in db.scalars(select(M.DatasetAvailability).where(
+            M.DatasetAvailability.dataset_id.in_(ids), M.DatasetAvailability.instrument == instrument,
+            M.DatasetAvailability.region == region, M.DatasetAvailability.delay == int(delay),
+            M.DatasetAvailability.universe == universe)).all()} if ids else {}
+        for r in rows:
             did = str(r.get("id") or "").strip()
-            if not did: continue
-            c = db.get(M.DatasetConcept, did)
+            c = concepts.get(did)
             if not c:
-                c = M.DatasetConcept(dataset_id=did); db.add(c)
+                c = M.DatasetConcept(dataset_id=did); db.add(c); concepts[did] = c
             c.name = str(r.get("name") or c.name or "")
             c.description = str(r.get("description") or c.description or "")
             c.category = str(r.get("category_id") or r.get("category_name") or c.category or "")
             c.subcategory = str(r.get("subcategory_id") or r.get("subcategory_name") or c.subcategory or "")
             c.last_seen = now
-            a = db.scalar(select(M.DatasetAvailability).where(
-                M.DatasetAvailability.dataset_id == did, M.DatasetAvailability.instrument == instrument,
-                M.DatasetAvailability.region == region, M.DatasetAvailability.delay == int(delay),
-                M.DatasetAvailability.universe == universe))
+            a = availability.get(did)
             if not a:
                 a = M.DatasetAvailability(dataset_id=did, instrument=instrument, region=region,
-                    delay=int(delay), universe=universe); db.add(a)
+                    delay=int(delay), universe=universe); db.add(a); availability[did] = a
             a.coverage = _num(r.get("coverage")); a.value_score = _num(r.get("valueScore"))
             a.alpha_count = int(_num(r.get("alphaCount"))); a.available = True; a.last_verified = now
         db.commit()
@@ -54,25 +72,29 @@ def ingest_datasets(instrument, region, delay, universe, rows):
 def ingest_fields(instrument, region, delay, universe, dataset_id, rows):
     from app.generation.service import _field_nature
     now = time.time()
+    rows = [r for r in (rows or []) if str(r.get("id") or "").strip()]
+    ids = {str(r.get("id") or "").strip() for r in rows}
     with SessionLocal() as db:
-        for r in rows or []:
+        concepts = {x.field_id: x for x in db.scalars(
+            select(M.FieldConcept).where(M.FieldConcept.field_id.in_(ids))).all()} if ids else {}
+        availability = {x.field_id: x for x in db.scalars(select(M.FieldAvailability).where(
+            M.FieldAvailability.field_id.in_(ids), M.FieldAvailability.instrument == instrument,
+            M.FieldAvailability.region == region, M.FieldAvailability.delay == int(delay),
+            M.FieldAvailability.universe == universe)).all()} if ids else {}
+        for r in rows:
             fid = str(r.get("id") or "").strip()
-            if not fid: continue
-            c = db.get(M.FieldConcept, fid)
+            c = concepts.get(fid)
             payload = {"id": fid, "description": r.get("description", ""), "type": r.get("type", "MATRIX")}
             if not c:
                 c = M.FieldConcept(field_id=fid, dataset_id=str(r.get("dataset_id") or dataset_id),
-                    prefix=fid.split("_", 1)[0].lower() if "_" in fid else "general"); db.add(c)
+                    prefix=fid.split("_", 1)[0].lower() if "_" in fid else "general"); db.add(c); concepts[fid] = c
             c.dataset_id = str(r.get("dataset_id") or dataset_id or c.dataset_id)
             c.description = str(r.get("description") or c.description or "")
             c.type = str(r.get("type") or c.type or "MATRIX").upper(); c.nature = _field_nature(payload); c.last_seen = now
-            a = db.scalar(select(M.FieldAvailability).where(
-                M.FieldAvailability.field_id == fid, M.FieldAvailability.instrument == instrument,
-                M.FieldAvailability.region == region, M.FieldAvailability.delay == int(delay),
-                M.FieldAvailability.universe == universe))
+            a = availability.get(fid)
             if not a:
                 a = M.FieldAvailability(field_id=fid, instrument=instrument, region=region,
-                    delay=int(delay), universe=universe); db.add(a)
+                    delay=int(delay), universe=universe); db.add(a); availability[fid] = a
             a.coverage = _num(r.get("coverage")); a.date_coverage = _num(r.get("dateCoverage"))
             a.alpha_count = int(_num(r.get("alphaCount")))
             a.is_virgin = bool(r.get("is_virgin")); a.available = True; a.last_verified = now
@@ -84,31 +106,45 @@ def plan(scope: dict) -> dict:
     instruments = set(scope.get("instruments") or []); regions = set(scope.get("regions") or [])
     delays = {int(x) for x in (scope.get("delays") or [])}; universes = set(scope.get("universes") or [])
     contexts = []
+    exact = {str(x) for x in scope.get("contexts") or []}
     for r in records:
         if instruments and r["instrument"] not in instruments: continue
         if regions and r["region"] not in regions: continue
         if delays and int(r["delay"]) not in delays: continue
         for u in r.get("universes", []):
             if universes and u not in universes: continue
-            contexts.append((r["instrument"], r["region"], int(r["delay"]), u))
+            candidate = (r["instrument"], r["region"], int(r["delay"]), u)
+            if exact and _ctx(*candidate) not in exact: continue
+            contexts.append(candidate)
     contexts = list(dict.fromkeys(contexts))
     refresh_mode = scope.get("refresh_mode", "all")
     stale_before = time.time() - max(0, int(scope.get("stale_days", 30))) * 86400
     with SessionLocal() as db:
-        run = M.CatalogSyncRun(scope_json=json.dumps(scope), request_budget=max(1, int(scope.get("request_budget", 100))))
+        # Zero means run until every task in the selected scope is complete. Older
+        # clients may still send a ceiling; it is deliberately ignored.
+        run = M.CatalogSyncRun(scope_json=json.dumps(scope), request_budget=0)
         db.add(run); db.flush()
         scheduled = 0
         for c in contexts:
-            last = db.scalar(select(func.max(M.DatasetAvailability.last_verified)).where(
-                M.DatasetAvailability.instrument == c[0], M.DatasetAvailability.region == c[1],
-                M.DatasetAvailability.delay == c[2], M.DatasetAvailability.universe == c[3]))
-            if refresh_mode == "missing" and last is not None: continue
-            if refresh_mode == "stale" and last is not None and last >= stale_before: continue
-            db.add(M.CatalogSyncTask(run_id=run.id, kind="datasets", context_key=_ctx(*c)))
-            scheduled += 1
+            key = _ctx(*c); last = _full_dataset_sync_at(db, key)
+            dataset_fresh = last is not None and (refresh_mode != "stale" or last >= stale_before)
+            if refresh_mode in {"missing", "stale"} and dataset_fresh:
+                if scope.get("include_fields", True):
+                    instrument, region, delay, universe = c
+                    ids = set(db.scalars(select(M.DatasetAvailability.dataset_id).where(
+                        M.DatasetAvailability.instrument == instrument, M.DatasetAvailability.region == region,
+                        M.DatasetAvailability.delay == delay, M.DatasetAvailability.universe == universe)).all())
+                    done_rows = db.execute(select(M.CatalogSyncTask.target_id, func.max(M.CatalogSyncTask.updated_at)).where(
+                        M.CatalogSyncTask.kind == "fields", M.CatalogSyncTask.context_key == key,
+                        M.CatalogSyncTask.status.in_(["complete", "empty"])).group_by(M.CatalogSyncTask.target_id)).all()
+                    done = {target for target, updated in done_rows if refresh_mode == "missing" or updated >= stale_before}
+                    for did in sorted(ids - done):
+                        db.add(M.CatalogSyncTask(run_id=run.id, kind="fields", context_key=key, target_id=did)); scheduled += 1
+                continue
+            db.add(M.CatalogSyncTask(run_id=run.id, kind="datasets", context_key=key)); scheduled += 1
         db.commit(); rid = run.id
     return {"run_id": rid, "contexts": len(contexts), "initial_requests": scheduled,
-            "field_requests": "created after datasets are discovered", "budget": max(1, int(scope.get("request_budget", 100)))}
+            "field_requests": "created after datasets are discovered", "budget": 0, "continuous": True}
 
 
 def _field_rows(df, limit=100000):
@@ -127,17 +163,18 @@ def execute(run_id: int, progress, should_cancel) -> dict:
     while not should_cancel():
         with SessionLocal() as db:
             run = db.get(M.CatalogSyncRun, run_id)
-            if run.requests_used >= run.request_budget:
-                run.status = "paused"; run.updated_at = time.time(); db.commit(); break
             task = db.scalar(select(M.CatalogSyncTask).where(M.CatalogSyncTask.run_id == run_id,
                 M.CatalogSyncTask.status.in_(["pending", "retry"])).order_by(M.CatalogSyncTask.id))
             if not task:
-                run.status = "complete"; run.updated_at = time.time(); db.commit(); break
+                failures = db.scalar(select(func.count()).select_from(M.CatalogSyncTask).where(
+                    M.CatalogSyncTask.run_id == run_id, M.CatalogSyncTask.status == "error")) or 0
+                run.status = "incomplete" if failures else "complete"; run.updated_at = time.time(); db.commit(); break
             task.status = "running"; task.attempts += 1; task.updated_at = time.time()
-            run.requests_used += 1; used = run.requests_used; budget = run.request_budget; db.commit()
+            run.requests_used += 1; used = run.requests_used; db.commit()
+            total = db.scalar(select(func.count()).select_from(M.CatalogSyncTask).where(M.CatalogSyncTask.run_id == run_id)) or used
             tid, kind, key, target = task.id, task.kind, task.context_key, task.target_id
         instrument, region, delay, universe = _parse_ctx(key)
-        progress(total=budget, done=used - 1, message=f"{kind}: {region} D{delay} {universe}{' · ' + target if target else ''}")
+        progress(total=total, done=used - 1, message=f"{kind}: {region} D{delay} {universe}{' · ' + target if target else ''}")
         try:
             if kind == "datasets":
                 rows = engine.get_datasets(region=region, universe=universe, delay=delay,
@@ -150,11 +187,10 @@ def execute(run_id: int, progress, should_cancel) -> dict:
                         for r in rows:
                             did = str(r.get("id") or "")
                             if scope.get("refresh_mode") in {"missing", "stale"}:
-                                last = db.scalar(select(func.max(M.FieldAvailability.last_verified)).join(
-                                    M.FieldConcept, M.FieldConcept.field_id == M.FieldAvailability.field_id).where(
-                                    M.FieldConcept.dataset_id == did, M.FieldAvailability.instrument == instrument,
-                                    M.FieldAvailability.region == region, M.FieldAvailability.delay == delay,
-                                    M.FieldAvailability.universe == universe))
+                                last = db.scalar(select(func.max(M.CatalogSyncTask.updated_at)).where(
+                                    M.CatalogSyncTask.kind == "fields", M.CatalogSyncTask.context_key == key,
+                                    M.CatalogSyncTask.target_id == did,
+                                    M.CatalogSyncTask.status.in_(["complete", "empty"])))
                                 stale_before = time.time() - max(0, int(scope.get("stale_days", 30))) * 86400
                                 if scope.get("refresh_mode") == "missing" and last is not None: continue
                                 if scope.get("refresh_mode") == "stale" and last is not None and last >= stale_before: continue
@@ -175,7 +211,7 @@ def execute(run_id: int, progress, should_cancel) -> dict:
             with SessionLocal() as db:
                 task = db.get(M.CatalogSyncTask, tid); task.status = "retry" if task.attempts < 3 else "error"
                 task.error = str(e).splitlines()[0][:500]; task.updated_at = time.time(); db.commit()
-        progress(total=budget, done=used)
+        progress(total=max(total, used), done=used)
     if should_cancel():
         with SessionLocal() as db:
             run = db.get(M.CatalogSyncRun, run_id); run.status = "paused"; run.updated_at = time.time()
@@ -204,11 +240,11 @@ def list_runs(limit=30):
     return [run_detail(x) for x in ids]
 
 
-def resume(run_id: int, additional_requests: int, retry_errors: bool = True):
+def resume(run_id: int, additional_requests: int = 0, retry_errors: bool = True):
     with SessionLocal() as db:
         run = db.get(M.CatalogSyncRun, run_id)
         if not run: return False
-        run.request_budget += max(1, int(additional_requests)); run.status = "planned"; run.updated_at = time.time()
+        run.request_budget = 0; run.status = "planned"; run.updated_at = time.time()
         if retry_errors:
             db.execute(__import__('sqlalchemy').update(M.CatalogSyncTask).where(
                 M.CatalogSyncTask.run_id == run_id, M.CatalogSyncTask.status == "error").values(status="retry", error=""))
@@ -235,6 +271,55 @@ def health():
     return {"dataset_concepts": ds, "dataset_availability": da, "field_concepts": fs,
             "field_availability": fa, "regions": regions, "contexts": contexts, "d0_d1_fields": d01,
             "stale_datasets_30d": stale_ds, "stale_fields_30d": stale_fs, "categories": cats}
+
+
+def context_status(instrument, region, delay, universe, dataset_ids=None) -> dict:
+    """Authoritative completeness for one exact BRAIN scope.
+
+    Availability rows are only a cache; they never prove that a complete crawl finished.
+    Explorer uses this status as its gate so partial and failed downloads cannot look complete.
+    """
+    key = _ctx(instrument, region, delay, universe)
+    wanted = {str(x) for x in (dataset_ids or []) if str(x)}
+    with SessionLocal() as db:
+        dataset_at = _full_dataset_sync_at(db, key)
+        available_ids = set(db.scalars(select(M.DatasetAvailability.dataset_id).where(
+            M.DatasetAvailability.instrument == instrument, M.DatasetAvailability.region == region,
+            M.DatasetAvailability.delay == int(delay), M.DatasetAvailability.universe == universe,
+            M.DatasetAvailability.available == True)).all())  # noqa: E712
+        field_done = set(db.scalars(select(M.CatalogSyncTask.target_id).where(
+            M.CatalogSyncTask.kind == "fields", M.CatalogSyncTask.context_key == key,
+            M.CatalogSyncTask.status.in_(["complete", "empty"]))).all())
+        latest = {}; task_rows = db.scalars(select(M.CatalogSyncTask).where(
+            M.CatalogSyncTask.context_key == key).order_by(desc(M.CatalogSyncTask.updated_at))).all()
+        for task in task_rows: latest.setdefault((task.kind, task.target_id), task)
+        errors = [{"kind": x.kind, "target": x.target_id, "error": x.error}
+                  for x in latest.values() if x.status == "error"][:20]
+    required = wanted or available_ids
+    missing_fields = sorted(required - field_done) if dataset_at is not None else sorted(required)
+    return {"key": key, "instrument": instrument, "region": region, "delay": int(delay),
+            "universe": universe, "datasets_ready": dataset_at is not None,
+            "fields_ready": dataset_at is not None and not missing_fields,
+            "dataset_count": len(available_ids), "field_dataset_count": len(field_done),
+            "missing_field_datasets": missing_fields, "errors": errors,
+            "last_complete": dataset_at or 0}
+
+
+def scope_matrix() -> dict:
+    """Every account-valid context, annotated with durable local completeness."""
+    records = engine.get_options().get("records", [])
+    contexts = []
+    for row in records:
+        for universe in row.get("universes", []):
+            contexts.append(context_status(row["instrument"], row["region"], int(row["delay"]), universe))
+    by_region = {}
+    for item in contexts:
+        group = by_region.setdefault(item["region"], {"region": item["region"], "instrument": item["instrument"],
+            "contexts": [], "ready": 0, "incomplete": 0, "failed": 0})
+        group["contexts"].append(item)
+        group["ready" if item["datasets_ready"] and item["fields_ready"] else "incomplete"] += 1
+        if item["errors"]: group["failed"] += 1
+    return {"regions": sorted(by_region.values(), key=lambda x: x["region"]), "contexts": contexts}
 
 
 def local_datasets(instrument, region, delay, universe, category="", search=""):
@@ -373,24 +458,6 @@ def reset_catalog() -> dict:
             db.execute(delete(model))
         db.commit()
     return {"deleted": counts, "health": health()}
-
-
-def transfer_contexts(dataset_ids: list[str], field_ids: list[str], instrument: str = "EQUITY") -> list[dict]:
-    """Contexts where every requested dataset and field is present according to the local catalog."""
-    datasets, fields = set(dataset_ids), set(field_ids)
-    with SessionLocal() as db:
-        ds_rows = db.scalars(select(M.DatasetAvailability).where(M.DatasetAvailability.instrument == instrument,
-            M.DatasetAvailability.dataset_id.in_(datasets))).all() if datasets else []
-        f_rows = db.scalars(select(M.FieldAvailability).where(M.FieldAvailability.instrument == instrument,
-            M.FieldAvailability.field_id.in_(fields))).all() if fields else []
-    by_ctx: dict[tuple, dict] = {}
-    for row in ds_rows:
-        key = (row.region, row.delay, row.universe); by_ctx.setdefault(key, {"datasets": set(), "fields": set()})["datasets"].add(row.dataset_id)
-    for row in f_rows:
-        key = (row.region, row.delay, row.universe); by_ctx.setdefault(key, {"datasets": set(), "fields": set()})["fields"].add(row.field_id)
-    return [{"region": k[0], "delay": k[1], "universe": k[2], "datasets": sorted(v["datasets"]),
-             "fields": sorted(v["fields"])} for k, v in sorted(by_ctx.items())
-            if v["datasets"] >= datasets and v["fields"] >= fields]
 
 
 def local_datasets_export():

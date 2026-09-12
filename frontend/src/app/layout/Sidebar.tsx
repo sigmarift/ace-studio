@@ -59,6 +59,7 @@ export function Sidebar({ nav }: { nav: NavGroup[] }) {
             ) : null}
           </div>
           <b>{sess.ok ? (sess.remaining_human || "active") : "No Session"}</b>
+          {sess.ok && sess.user_id ? <small className="mut" title="Authenticated BRAIN user">User · {sess.user_id}</small> : null}
           {!sess.ok ? <button className="btn sm" onClick={openLogin} style={{ marginTop: 8, width: "100%" }}>Re-login</button> : null}
         </div>
       ) : (

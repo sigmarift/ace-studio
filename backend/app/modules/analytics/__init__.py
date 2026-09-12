@@ -66,9 +66,9 @@ def reset_all():
 
 
 @router.get("/alpha/{alpha_id}/pnl")
-def alpha_pnl(alpha_id: str):
+def alpha_pnl(alpha_id: str, refresh: bool = False):
     """Cumulative PnL series + yearly stats for an alpha — powers the Results equity curve."""
-    return {"pnl": service.engine.alpha_pnl(alpha_id), "yearly": service.engine.alpha_yearly(alpha_id)}
+    return service.alpha_pnl(alpha_id, refresh)
 
 
 class CorrReq(BaseModel):

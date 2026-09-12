@@ -10,6 +10,8 @@ export interface SessionState {
   remaining: number;
   remaining_human: string;
   status: string;
+  user_id?: string;
+  display_name?: string;
 }
 
 interface SessionCtx {
@@ -30,6 +32,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const [loginOpen, setLoginOpen] = useState(false);
   const timer = useRef<number | null>(null);
   const expiryWarned = useRef(false);
+  const profileLoaded = useRef(false);
 
   const refresh = async () => {
     const d = await api.get<any>("/session/status");
@@ -37,8 +40,25 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     if (d?.error || typeof d?.ok !== "boolean") {
       setS({ ok: false, state: "none", remaining: 0, remaining_human: "", status: d?.error || "" });
     } else {
-      setS({ ok: !!d.ok, state: d.state || "none", remaining: d.remaining || 0,
-             remaining_human: d.remaining_human || "", status: d.status || "" });
+      // Functional update is essential: interval callbacks otherwise capture the
+      // initial empty state and repeatedly erase the asynchronously loaded profile.
+      setS(v => ({ ok: !!d.ok, state: d.state || "none", remaining: d.remaining || 0,
+             remaining_human: d.remaining_human || "", status: d.status || "",
+             user_id: d.ok ? (d.user_id || v.user_id) : undefined, display_name: d.ok ? (d.display_name || v.display_name) : undefined }));
+      if (!d.ok) profileLoaded.current = false;
+      if (d.ok && !profileLoaded.current) {
+        profileLoaded.current = true;
+        api.get<any>("/session/profile").then(p => {
+          if (!p?.error) {
+            setS(v => ({...v, user_id:p.user_id||"", display_name:p.display_name||""}));
+            const d=new Date(), quarter=`${d.getFullYear()}-Q${Math.floor(d.getMonth()/3)+1}`;
+            const key=`ace2:account-sync:${p.user_id||"self"}:${d.toISOString().slice(0,10)}`;
+            // Daily background sync is metrics-only. It never inventories alpha expressions.
+            if(!localStorage.getItem(key)){localStorage.setItem(key,"started");api.post("/account-research/sync",{quarter,include_submitted_regular:false}).then(r=>{if(r?.error)localStorage.removeItem(key)});}
+          }
+          else profileLoaded.current = false;
+        });
+      }
       if (d.renew_required && !expiryWarned.current) {
         expiryWarned.current = true;
         setLoginOpen(true);

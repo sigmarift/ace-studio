@@ -33,9 +33,19 @@ export function Settings() {
   const [pruneFit, setPruneFit] = useState(0.5);
   const [upd, setUpd] = useState<any>(null);
   const [updating, setUpdating] = useState(false);
+  const [storage, setStorage] = useState<Record<string, number>>({});
+  const [databaseBytes,setDatabaseBytes]=useState(0);
 
   useEffect(() => { api.get<any>("/update/check").then((d) => { if (!d.error || d.current) setUpd(d); }); }, []);
   useEffect(() => { api.get<any>("/settings/login/status").then((d) => setSavedBrainCredentials(!!d.credentials_saved)); }, []);
+  const loadStorage=()=>api.get<any>("/settings/storage").then(d=>{if(!d.error){setStorage(d.groups||{});setDatabaseBytes(d.database_bytes||0)}});
+  async function maintain(){const d=await api.post<any>("/settings/storage/maintain");d.error?toastErr(d.error):(await loadStorage(),toast("Local database optimized.","ok"))}
+  useEffect(()=>{loadStorage()},[]);
+  async function clearStorage(group:string){
+    if(!window.confirm(`Delete all local ${group.replace(/_/g," ")} data? Your session and API keys are kept.`))return;
+    const d=await api.del<any>(`/settings/storage/${group}`);if(d.error)return toastErr(d.error);
+    await loadStorage();toast(`Deleted ${d.deleted} ${group.replace(/_/g," ")} records.`,"ok");
+  }
   async function applyUpdate() {
     if (!window.confirm(`Update to ${upd?.latest}? The app will close and reopen automatically.`)) return;
     setUpdating(true);
@@ -44,20 +54,10 @@ export function Settings() {
     toast(d.message || "Updating… the app will restart.", "ok");
   }
 
-  async function clearResults() {
-    if (!window.confirm("Delete ALL simulation results? This cannot be undone.")) return;
-    const d = await api.post<any>("/analytics/results/clear");
-    return d.error ? toastErr(d.error) : toast(`Deleted ${d.deleted} result(s).`, "ok");
-  }
   async function pruneResults() {
     if (!window.confirm(`Delete weak results while keeping positive candidates and strong negative inversion candidates?`)) return;
     const d = await api.post<any>("/analytics/results/prune", { min_sharpe: pruneSharpe, min_fitness: pruneFit });
     return d.error ? toastErr(d.error) : toast(`Deleted ${d.deleted} weak result(s).`, "ok");
-  }
-  async function clearPrompts() {
-    if (!window.confirm("Delete ALL saved prompts? This cannot be undone.")) return;
-    const d = await api.post<any>("/generate/prompts/clear");
-    return d.error ? toastErr(d.error) : toast(`Deleted ${d.deleted} prompt(s).`, "ok");
   }
   async function resetAll() {
     if (!window.confirm("RESET EVERYTHING? This wipes results, prompts, usage, research sessions and catalogued datasets/fields. Your BRAIN session and API keys are kept. Cannot be undone.")) return;
@@ -229,12 +229,11 @@ export function Settings() {
         <div className="dx-head" style={{ marginTop: 14 }}><b>Appearance</b></div>
         <div className="mut" style={{ fontSize: 12 }}>Use the appearance selector in the header to choose night themes, warm/cool/sage light modes, Pixel Blast, Particles, Threads, or Aurora. Animated backgrounds remain visible throughout the workspace, including Evolution Lab. Your choice is saved on this device.</div>
 
-        <div className="dx-head" style={{ marginTop: 16 }}><b>Data management</b></div>
-        <div className="mut" style={{ fontSize: 12, marginBottom: 8 }}>Local database only — your BRAIN session and API keys are never touched.</div>
-        <div className="dx-filters wrap">
-          <button className="btn ghost sm" onClick={clearResults}>Delete all results</button>
-          <button className="btn ghost sm" onClick={clearPrompts}>Delete all prompts</button>
-          <button className="btn ghost sm" onClick={resetAll} style={{ color: "var(--bad)", borderColor: "var(--bad)" }}>Reset everything</button>
+        <div className="dx-head" style={{ marginTop: 16 }}><b>Local data management</b><span className="mut">{(databaseBytes/1048576).toFixed(1)} MB · every workspace store</span><a className="btn ghost sm" href="/api/settings/storage/backup">Backup database</a><button className="btn ghost sm" onClick={maintain}>Optimize</button></div>
+        <div className="mut" style={{ fontSize: 12, marginBottom: 8 }}>Counts come from SQLite. Clearing a group never removes BRAIN credentials, the current session, AI keys, or update settings.</div>
+        <div className="storage-ledger">{Object.entries(storage).map(([group,count])=><div key={group}><span><b>{group.replace(/_/g," ")}</b><small>{count} local records</small></span><button className="btn ghost sm" onClick={()=>clearStorage(group)}>Clear</button></div>)}</div>
+        <div className="dx-filters wrap" style={{marginTop:8}}>
+          <button className="btn ghost sm" onClick={resetAll} style={{ color: "var(--bad)", borderColor: "var(--bad)" }}>Reset all workspace data</button>
         </div>
         <div className="dx-filters" style={{ marginTop: 8, alignItems: "end" }}>
           <label className="fld" style={{ width: 92 }}><span>Sharpe floor</span>

@@ -21,6 +21,7 @@ NAV = [
         {"id": "command", "path": "/", "label": "System Overview", "icon": "grid", "ready": True},
     ]},
     {"group": "Research", "items": [
+        {"id": "catalog", "path": "/catalog", "label": "Data Catalog", "icon": "catalog", "ready": True},
         {"id": "data", "path": "/data", "label": "Data Explorer", "icon": "database", "ready": True},
         # Strategy Lab absorbs the old Knowledge Graph + Strategy Atlas: semantic + AI per-field
         # hypotheses/operators, composed straight into Alpha Lab.
@@ -40,8 +41,8 @@ NAV = [
     ]},
     {"group": "Analyse", "items": [
         {"id": "results", "path": "/results", "label": "Results & Analytics", "icon": "chart", "ready": True},
+        {"id": "account", "path": "/account-research", "label": "Research Footprint", "icon": "footprint", "ready": True},
         {"id": "operators", "path": "/operators", "label": "Operator Atlas", "icon": "list", "ready": True},
-        {"id": "regions", "path": "/regions", "label": "Market Transfer Lab", "icon": "globe", "ready": True},
     ]},
     # Settings lives on the header (gear icon) and Success is reached from there — neither clutters
     # the sidebar. Their routes still exist; they are just not sidebar entries.

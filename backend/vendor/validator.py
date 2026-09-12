@@ -684,7 +684,15 @@ class Validator:
                         f"{call.name} arg {k + 1} ({pname}) must be one of "
                         f"{sorted(self.valid_groups)}, got {arg.name!r}",
                     ))
-            elif not isinstance(arg, Call):
+            elif isinstance(arg, Call):
+                # Computed groups are valid only when explicitly constructed. Accepting every
+                # call here hid real mistakes; rejecting bucket()/densify() broke valid BRAIN syntax.
+                if arg.name.lower() not in {"bucket", "densify"}:
+                    issues.append(Issue(
+                        "INVALID_GROUP",
+                        f"{call.name} arg {k + 1} ({pname}) must be a group identifier or bucket()/densify() group",
+                    ))
+            else:
                 # a bare literal or arithmetic expression can never be a group
                 issues.append(Issue(
                     "INVALID_GROUP",

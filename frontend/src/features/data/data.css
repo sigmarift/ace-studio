@@ -19,6 +19,7 @@
 .inline-score{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 5px 0 10px;border:1px solid var(--line);border-radius:6px;background:color-mix(in srgb,var(--surface-2) 88%,transparent);white-space:nowrap;color:var(--mut);font-size:10.5px}
 .inline-score input{width:58px;height:24px!important;padding:2px 6px!important;border:0!important;border-left:1px solid var(--line)!important;border-radius:0!important;background:transparent!important;color:var(--fg);font-variant-numeric:tabular-nums}
 .dx-field-filterbar select { width: 152px; flex: 0 0 152px; }
+.virgin-filter{margin-left:auto;white-space:nowrap}.virgin-filter.active{border-color:var(--ok);color:var(--ok);background:var(--ok-weak)}
 
 .sub { font-size: 11px; color: var(--mut); }
 
@@ -105,3 +106,6 @@
 .field-comparison{border-top:1px solid var(--line);padding:10px 0;display:grid;gap:6px;max-height:190px;overflow:auto}
 .field-comparison>div{display:grid;grid-template-columns:minmax(170px,.7fr) 1fr 1.5fr;gap:10px;align-items:start;padding:5px 2px;border-bottom:1px solid var(--line)}
 .field-comparison small{color:var(--mut);white-space:normal}
+
+/* Keep dense Explorer toolbars inside their own half of the workspace. */
+.data-page>.dx-split,.data-page .dx-panel{min-width:0;overflow:hidden}.data-page .dx-head,.data-page .dx-filters{min-width:0;flex-wrap:wrap}.data-page .dx-head>input{min-width:150px;flex:1 1 180px}.data-page .dx-field-filterbar{display:grid;grid-template-columns:minmax(150px,1fr) repeat(3,minmax(112px,150px)) repeat(2,minmax(105px,140px));align-items:center;width:100%;overflow:hidden}.data-page .dx-field-filterbar select{width:100%;min-width:0;flex:auto}.data-page .dx-field-filterbar .inline-score{min-width:0}.data-page .dx-field-filterbar .inline-score input{min-width:0;width:52px}.data-page .dx-panel .btn{white-space:nowrap}@media(max-width:1350px){.data-page .dx-field-filterbar{grid-template-columns:minmax(150px,1fr) repeat(2,minmax(110px,1fr));}.data-page .dx-field-filterbar>*{min-width:0}}

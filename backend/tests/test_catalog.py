@@ -23,6 +23,18 @@ def test_catalog_preserves_full_descriptions_and_context(monkeypatch, tmp_path):
     assert fields[0]["category"] == "analyst"
 
 
+def test_catalog_ingestion_updates_existing_rows_without_duplicates(monkeypatch, tmp_path):
+    isolated_catalog(monkeypatch, tmp_path)
+    rows = [{"id": "ds1", "name": "Analyst", "category_id": "analyst", "coverage": .5}]
+    service.ingest_datasets("EQUITY", "USA", 1, "TOP3000", rows)
+    rows[0].update({"coverage": .95, "valueScore": 7})
+    service.ingest_datasets("EQUITY", "USA", 1, "TOP3000", rows)
+    saved = service.local_datasets("EQUITY", "USA", 1, "TOP3000")
+    assert len(saved) == 1
+    assert saved[0]["coverage"] == .95
+    assert saved[0]["valueScore"] == 7
+
+
 def test_catalog_backup_round_trip(monkeypatch, tmp_path):
     isolated_catalog(monkeypatch, tmp_path)
     payload = {"format": "ace-catalog/v1", "datasets": {"concepts": [{"dataset_id": "ds1", "name": "News", "category": "news"}], "availability": [{"dataset_id": "ds1", "instrument": "EQUITY", "region": "EUR", "delay": 1, "universe": "TOP2500", "coverage": .8}]}, "fields": {"concepts": [{"field_id": "news_score", "dataset_id": "ds1", "description": "sentiment", "type": "MATRIX"}], "availability": [{"field_id": "news_score", "instrument": "EQUITY", "region": "EUR", "delay": 1, "universe": "TOP2500"}]}}
@@ -33,14 +45,10 @@ def test_catalog_backup_round_trip(monkeypatch, tmp_path):
     assert {e["kind"] for e in graph["edges"]} == {"contains"}
 
 
-def test_transfer_context_requires_every_dataset_and_field(monkeypatch, tmp_path):
+def test_catalog_reset_removes_local_metadata(monkeypatch, tmp_path):
     isolated_catalog(monkeypatch, tmp_path)
-    for region in ("USA", "EUR"):
-        service.ingest_datasets("EQUITY", region, 1, "LARGE", [{"id": "ds1", "name": "News"}])
+    service.ingest_datasets("EQUITY", "USA", 1, "LARGE", [{"id": "ds1", "name": "News"}])
     service.ingest_fields("EQUITY", "USA", 1, "LARGE", "ds1", [{"id": "f1", "type": "MATRIX"}])
-    assert [x["region"] for x in service.transfer_contexts(["ds1"], ["f1"])] == ["USA"]
-    service.ingest_fields("EQUITY", "EUR", 1, "LARGE", "ds1", [{"id": "f1", "type": "MATRIX"}])
-    assert {x["region"] for x in service.transfer_contexts(["ds1"], ["f1"])} == {"USA", "EUR"}
     out = service.reset_catalog()
     assert out["health"]["dataset_concepts"] == 0
     assert out["health"]["field_concepts"] == 0

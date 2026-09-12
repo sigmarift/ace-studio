@@ -27,12 +27,15 @@ import { SuperAlpha } from "../features/super/SuperAlpha";
 import { OperatorAtlas } from "../features/operators/OperatorAtlas";
 import { Settings } from "../features/settings/Settings";
 import { StrategyLab } from "../features/strategy/StrategyLab";
-import { RegionAtlas } from "../features/regions/RegionAtlas";
 import { TemplateStudio } from "../features/templates/TemplateStudio";
+import { CatalogSync } from "../features/catalog/CatalogSync";
+import { ResearchFootprint } from "../features/account/ResearchFootprint";
 
 const SCREENS: Record<string, ComponentType> = {
   "/": CommandCenter,
   "/data": DataExplorer,
+  "/catalog": CatalogSync,
+  "/account-research": ResearchFootprint,
   "/generate": Generation,
   "/simulate": Simulation,
   "/evolution": EvolutionLab,
@@ -42,7 +45,6 @@ const SCREENS: Record<string, ComponentType> = {
   "/operators": OperatorAtlas,
   "/settings": Settings,
   "/strategies": StrategyLab,
-  "/regions": RegionAtlas,
   "/templates": TemplateStudio,
 };
 

@@ -1,4 +1,4 @@
-import { lazy, Suspense } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import "./ResearchBackground.css";
 const PixelBlast=lazy(()=>import("./PixelBlast"));
 const Particles=lazy(()=>import("./Particles"));
@@ -6,7 +6,40 @@ const Threads=lazy(()=>import("./Threads"));
 const Aurora=lazy(()=>import("./Aurora"));
 
 export function ResearchBackground({ mode }: { mode: string }) {
-  if (!['pixel','particles','threads','aurora','aurora-light'].includes(mode)) return null;
+  const animated = ['pixel','particles','threads','aurora','aurora-light'].includes(mode);
+  const [active, setActive] = useState(true);
+  const [reduceMotion, setReduceMotion] = useState(false);
+
+  useEffect(() => {
+    if (!animated) return;
+    const motion = window.matchMedia('(prefers-reduced-motion: reduce)');
+    let idleTimer = 0;
+    const setMotion = () => setReduceMotion(motion.matches);
+    const suspendLater = () => {
+      window.clearTimeout(idleTimer);
+      if (document.hidden) {
+        setActive(false);
+        return;
+      }
+      setActive(true);
+      idleTimer = window.setTimeout(() => setActive(false), 30_000);
+    };
+    const visibility = () => document.hidden ? setActive(false) : suspendLater();
+    const events: (keyof WindowEventMap)[] = ['pointerdown', 'pointermove', 'keydown', 'wheel', 'touchstart'];
+    setMotion();
+    suspendLater();
+    motion.addEventListener?.('change', setMotion);
+    document.addEventListener('visibilitychange', visibility);
+    events.forEach(name => window.addEventListener(name, suspendLater, { passive: true }));
+    return () => {
+      window.clearTimeout(idleTimer);
+      motion.removeEventListener?.('change', setMotion);
+      document.removeEventListener('visibilitychange', visibility);
+      events.forEach(name => window.removeEventListener(name, suspendLater));
+    };
+  }, [animated, mode]);
+
+  if (!animated || !active || reduceMotion) return null;
   return (
     <div className="research-background" aria-hidden="true"><Suspense fallback={null}>
       {mode === "pixel" ? <PixelBlast

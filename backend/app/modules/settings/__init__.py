@@ -7,6 +7,8 @@ adapter, so v2 shares the exact same secrets file and session the user already h
 from __future__ import annotations
 
 from fastapi import APIRouter, HTTPException
+from fastapi.responses import FileResponse
+from pathlib import Path
 from pydantic import BaseModel
 
 from app.brain import engine  # noqa: F401 — loads the vendored engine + keys into env
@@ -17,6 +19,61 @@ import llm_providers as L      # noqa: E402
 
 PREFIX = "/api/settings"
 router = APIRouter()
+
+
+def _storage_groups():
+    from app.db import models as M
+    return {
+        "results": [M.SimResult],
+        "catalog": [M.CatalogSnapshot, M.CatalogSyncTask, M.CatalogSyncRun, M.FieldAvailability, M.FieldConcept,
+                    M.DatasetAvailability, M.DatasetConcept, M.Field, M.Dataset],
+        "research": [M.SavedHypothesis, M.ResearchSession, M.ResearchCollection],
+        "prompts": [M.PromptRevision, M.Prompt],
+        "templates": [M.TemplateRevision, M.TemplateAsset],
+        "evolution": [M.EvolutionIndividual, M.EvolutionRun],
+        "account_footprint": [M.AccountAlphaSnapshot, M.AccountResearchSync],
+        "usage_and_audit": [M.ResearchAudit, M.Usage],
+        "operator_edits": [M.OperatorRef],
+    }
+
+
+@router.get("/storage")
+def storage_inventory():
+    from app.db.base import SessionLocal
+    from app.core.config import get_settings
+    db_path=Path(get_settings().db_path)
+    with SessionLocal() as db:
+        return {"groups": {name: sum(db.query(model).count() for model in models)
+                           for name, models in _storage_groups().items()},
+                "database_bytes":db_path.stat().st_size if db_path.exists() else 0}
+
+
+@router.get("/storage/backup")
+def storage_backup():
+    from app.core.config import get_settings
+    path=Path(get_settings().db_path)
+    if not path.exists(): raise HTTPException(404,"Local database does not exist.")
+    return FileResponse(path,filename=f"ace-studio-backup-{int(__import__('time').time())}.db")
+
+
+@router.post("/storage/maintain")
+def storage_maintain():
+    from app.db.base import engine as db_engine
+    with db_engine.begin() as conn:
+        conn.exec_driver_sql("PRAGMA optimize")
+        conn.exec_driver_sql("VACUUM")
+    return {"optimized":True}
+
+
+@router.delete("/storage/{group}")
+def storage_clear(group: str):
+    from app.db.base import SessionLocal
+    models = _storage_groups().get(group)
+    if not models: raise HTTPException(404, "Unknown local data group.")
+    with SessionLocal() as db:
+        deleted = sum(int(db.query(model).delete() or 0) for model in models)
+        db.commit()
+    return {"group": group, "deleted": deleted}
 
 
 # ── API keys ─────────────────────────────────────────────────────────────────────────

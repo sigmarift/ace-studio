@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { api } from "../../lib/api";
 import { useResearch, type Dataset } from "../../lib/store";
@@ -34,7 +34,10 @@ export function DataExplorer() {
   const { toast, toastErr } = useToast();
   const [busyDs, setBusyDs] = useState(false);
   const [busyF, setBusyF] = useState(false);
-  const [themeOnly, setThemeOnly] = usePersistentState("data:theme-only", false);
+  const datasetRequest = useRef(0);
+  const fieldRequest = useRef(0);
+  const [catalogCategories, setCatalogCategories] = useState<string[]>([]);
+  const [catalogScope,setCatalogScope]=useState<any>(null);
 
   // Guided flow: carry a pushed strategy's prompt into Generation once its data is ready.
   function continueToGeneration() {
@@ -55,6 +58,8 @@ export function DataExplorer() {
   const [fVirgin, setFVirgin] = usePersistentState("data:virgin", false);
   const [fPrefix, setFPrefix] = usePersistentState<string[]>("data:prefixes", []);
   const [dateCovMin, setDateCovMin] = usePersistentState("data:date-coverage-min", 0);
+  const [alphaMin, setAlphaMin] = usePersistentState("data:alpha-min", 0);
+  const [alphaMax, setAlphaMax] = usePersistentState("data:alpha-max", 0);
   const [sampleN, setSampleN] = usePersistentState("data:sample", 50);
   const [compare, setCompare] = useState(false);
   const [collectionName, setCollectionName] = useState("");
@@ -63,6 +68,37 @@ export function DataExplorer() {
   const regions = R.regions(R.ctx.instrument);
   const delays = R.delays(R.ctx.instrument, R.ctx.region);
   const universes = R.universes(R.ctx.instrument, R.ctx.region, R.ctx.delay);
+  const contextKey = `${R.ctx.instrument}|${R.ctx.region}|${R.ctx.delay}|${R.ctx.universe}`;
+
+  // SQLite is the durable metadata source. Mount a previously fetched context immediately when
+  // the user changes market coordinates, without spending another BRAIN request. The request id
+  // prevents a slower response for the previous region from replacing the current region's rows.
+  useEffect(() => {
+    const requestId = ++datasetRequest.current;
+    setBusyDs(true);
+    R.setFields([]);
+    const q = new URLSearchParams({
+      instrument: R.ctx.instrument, region: R.ctx.region,
+      delay: String(R.ctx.delay), universe: R.ctx.universe,
+    });
+    api.get<{datasets:Dataset[];catalog?:any;error?:string}>(`/catalog/datasets?${q}`).then((d) => {
+      if (requestId !== datasetRequest.current) return;
+      setBusyDs(false);
+      if (d.error) return;
+      setCatalogScope(d.catalog||null);
+      R.setDatasets(d.datasets || []);
+      const present=new Set((d.datasets||[]).map(x=>x.id));
+      R.setSelDatasets(R.selDatasets.filter(id=>present.has(id)));
+    });
+  // setDatasets is a stable React state setter exposed by the shared store.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [contextKey]);
+
+  useEffect(() => {
+    api.get<any>("/catalog/health").then((d) => {
+      if (!d.error) setCatalogCategories((d.categories || []).map((x:any) => String(x.category)).filter(Boolean));
+    });
+  }, []);
 
   // Change context but always keep delay/universe VALID for the chosen instrument+region, so a
   // fetch never sends a mismatched combination (e.g. JPN with TOP3000).
@@ -90,55 +126,17 @@ export function DataExplorer() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [R.options.length, R.ctx.instrument, R.ctx.region]);
 
-  async function fetchDatasets() {
-    setBusyDs(true);
-    const q = new URLSearchParams({
-      region: R.ctx.region || "USA", universe: R.ctx.universe || "TOP3000", delay: String(R.ctx.delay ?? 1),
-      instrument_type: R.ctx.instrument || "EQUITY",
-    });
-    q.set("theme", String(themeOnly)); q.set("coverage_min", String(covMin)); q.set("value_min", String(valMin));
-    if (dsCat) q.set("category", dsCat);
-    let d = await api.get<{ datasets: Dataset[]; error?: string }>(`/data/datasets?${q}`);
-    if (d.error) {
-      const cached = await api.get<{datasets:Dataset[];error?:string}>(`/catalog/datasets?instrument=${encodeURIComponent(R.ctx.instrument)}&region=${encodeURIComponent(R.ctx.region)}&delay=${R.ctx.delay}&universe=${encodeURIComponent(R.ctx.universe)}`);
-      if (!cached.error && cached.datasets?.length) { d=cached; toast("BRAIN was unavailable; loaded the saved local copy.","warn"); }
-    }
-    setBusyDs(false);
-    if (d.error) return toastErr(d.error);
-    R.setDatasets(d.datasets || []);
-    // In a guided flow, auto-tick the strategy's required datasets that are present.
-    if (R.flow.datasets.length) {
-      const present = (d.datasets || []).filter((x) => R.flow.datasets.includes(x.id)).map((x) => x.id);
-      if (present.length) R.setSelDatasets([...new Set([...R.selDatasets, ...present])]);
-    }
-    toast(`Loaded ${d.datasets?.length ?? 0} datasets.`);
-  }
-
-  async function fetchFields() {
-    if (!R.selDatasets.length) return toast("Tick at least one dataset first.", "warn");
-    setBusyF(true);
-    let d: any = await api.post<any>("/data/datafields", { dataset_ids: R.selDatasets, region: R.ctx.region, universe: R.ctx.universe, delay: R.ctx.delay, instrument_type: R.ctx.instrument });
-    if (d.error) {
-      const cached=await api.get<any>(`/catalog/fields?dataset_ids=${encodeURIComponent(R.selDatasets.join(","))}&instrument=${encodeURIComponent(R.ctx.instrument)}&region=${encodeURIComponent(R.ctx.region)}&delay=${R.ctx.delay}&universe=${encodeURIComponent(R.ctx.universe)}`);
-      if(!cached.error&&cached.fields?.length){d=cached;toast("BRAIN was unavailable; loaded saved fields.","warn")}
-    }
-    setBusyF(false);
-    if (d.error) return toastErr(d.error);
-    R.setFields(d.fields || []);
-    setFPrefix([]);
-    const nv = (d.fields || []).filter((f: any) => String(f.type).toUpperCase() === "VECTOR").length;
-    toast(`Loaded ${d.count || d.fields?.length || 0} fields (${nv}V / ${(d.count || d.fields?.length || 0) - nv}M).`);
-  }
-
-  // Selecting a known dataset reveals its saved fields immediately; Fetch fields refreshes them.
+  // Selecting datasets mounts their saved fields immediately. No BRAIN request occurs here.
   useEffect(() => {
-    if (!R.selDatasets.length) return;
+    const requestId=++fieldRequest.current;
+    if (!R.selDatasets.length) { R.setFields([]); setBusyF(false); return; }
+    setBusyF(true);
     const q = `dataset_ids=${encodeURIComponent(R.selDatasets.join(","))}&instrument=${encodeURIComponent(R.ctx.instrument)}&region=${encodeURIComponent(R.ctx.region)}&delay=${R.ctx.delay}&universe=${encodeURIComponent(R.ctx.universe)}`;
-    api.get<any>(`/catalog/fields?${q}`).then((d)=>{ if(!d.error) R.setFields(d.fields||[]); });
+    api.get<any>(`/catalog/fields?${q}`).then((d)=>{ if(requestId===fieldRequest.current){setBusyF(false);if(!d.error){R.setFields(d.fields||[]);setFPrefix([])}} });
   }, [R.selDatasets.join("|"),R.ctx.instrument,R.ctx.region,R.ctx.delay,R.ctx.universe]);
 
   // ── dataset list (text filter + category + coverage/value floors) ───────────────────
-  const dsCategories = useMemo(() => [...new Set(R.datasets.map((d) => catOf(d)).filter(Boolean))].sort(), [R.datasets]);
+  const dsCategories = useMemo(() => [...new Set([...catalogCategories, ...R.datasets.map((d) => catOf(d)).filter(Boolean)])].sort(), [R.datasets,catalogCategories]);
   const shownDatasets = R.datasets.filter((x) => {
     const q = dsFilter.toLowerCase();
     const textOk = !q || String(x.id).toLowerCase().includes(q) || String(x.name || "").toLowerCase().includes(q)
@@ -166,10 +164,13 @@ export function DataExplorer() {
     if (fType !== "ALL" && String(f.type).toUpperCase() !== fType) return false;
     if (fVirgin && !f.is_virgin) return false;
     if (dateCovMin && (Number(f.dateCoverage) || 0) < dateCovMin) return false;
+    const ac=Number(f.alphaCount)||0;
+    if (alphaMin && ac < alphaMin) return false;
+    if (alphaMax && ac > alphaMax) return false;
     const q = fQuery.toLowerCase();
     if (q && !(String(f.id).toLowerCase().includes(q) || String(f.description || "").toLowerCase().includes(q))) return false;
     return true;
-  }), [R.fields, fType, fVirgin, fQuery, dateCovMin]);
+  }), [R.fields, fType, fVirgin, fQuery, dateCovMin, alphaMin, alphaMax]);
 
   const prefixCounts = useMemo(() => {
     const m: Record<string, number> = {};
@@ -250,10 +251,7 @@ export function DataExplorer() {
             <select value={R.ctx.universe} onChange={(e) => R.setCtx({ universe: e.target.value })}>
               {universes.map((u) => <option key={u}>{u}</option>)}
             </select></label>
-          <label className="fld"><span>Dataset scope</span><select value={themeOnly?"theme":"all"} onChange={e=>setThemeOnly(e.target.value==="theme")}><option value="all">All available</option><option value="theme">Theme datasets</option></select></label>
-          <button className="btn dx-fetch-datasets" onClick={fetchDatasets} disabled={busyDs}>
-            {busyDs ? <span className="spin" /> : null} Fetch datasets
-          </button>
+          <div className="catalog-source"><b>{busyDs?<><span className="spin"/> Loading catalog…</>:catalogScope?.datasets_ready?`${R.datasets.length} synchronized datasets`:`Unavailable until this exact scope is synchronized`}</b>{catalogScope?.errors?.length?<span className="badge bad">sync failed</span>:null}<button className="text-action" onClick={()=>nav("/catalog")}>Open Data Catalog →</button></div>
         </div>
       </div>
 
@@ -281,11 +279,9 @@ export function DataExplorer() {
             <span className="mut">{R.selDatasets.length} selected</span>
             <input placeholder="filter id / name / category" value={dsFilter}
               onChange={(e) => setDsFilter(e.target.value)} style={{ maxWidth: 180, marginLeft: "auto" }} />
-            <button className="btn ghost sm" onClick={fetchFields} disabled={busyF}>
-              {busyF ? <span className="spin" /> : null} Fetch fields →
-            </button>
+            <span className="mut">{busyF?<><span className="spin"/> Mounting saved fields…</>:"Local catalog"}</span>
           </div>
-          {R.datasets.length ? <>
+          <>
             <div className="dx-filters wrap">
               <select value={dsCat} onChange={(e) => setDsCat(e.target.value)} style={{ maxWidth: 150 }} title="Filter by category">
                 <option value="">all categories ({dsCategories.length})</option>
@@ -302,9 +298,9 @@ export function DataExplorer() {
               <button className="btn ghost sm" onClick={() => R.setSelDatasets([])}>Clear</button>
               <button className="btn ghost sm" onClick={randomDs}>Random</button>
               <NumberInput min={1} fallback={20} value={dsN} onChange={setDsN} style={{ width: 64 }} />
-            </div></> : null}
+            </div></>
           <div className="panel-scroll">
-            {!R.datasets.length ? <div className="empty">Pick a context and fetch datasets.</div> :
+            {!R.datasets.length ? <div className="empty">This context has not been synchronized. Open Data Catalog to fetch it from BRAIN once.</div> :
               <table><thead><tr><th></th><th>dataset</th><th>value</th><th>alphas</th></tr></thead>
                 <tbody>{shownDatasets.map((d) => (
                   <tr key={d.id}>
@@ -334,9 +330,11 @@ export function DataExplorer() {
             <select aria-label="Date coverage" title="Prefer fields populated across most of BRAIN's available history" value={dateCovMin} onChange={e=>setDateCovMin(+e.target.value)}>
               <option value="0">Any date coverage</option><option value="0.6">≥ 60% history</option><option value="0.8">≥ 80% history</option><option value="0.9">≥ 90% history</option>
             </select>
-            <span className={"pill" + (fVirgin ? " on" : "")} onClick={() => setFVirgin((v) => !v)}>virgin</span>
+            <label className="inline-score" title="Minimum number of existing alphas using the field"><span>Alpha min</span><NumberInput min={0} fallback={0} value={alphaMin} onChange={v=>setAlphaMin(Math.max(0,Math.round(v)))}/></label>
+            <label className="inline-score" title="Maximum existing alpha usage; zero means no ceiling"><span>Alpha max</span><NumberInput min={0} fallback={0} value={alphaMax} onChange={v=>setAlphaMax(Math.max(0,Math.round(v)))}/></label>
           </div>
           <div className="dx-filters">
+            <button className={"btn ghost sm virgin-filter" + (fVirgin ? " active" : "")} onClick={() => setFVirgin((v) => !v)} title="Show only fields with no existing alpha usage">◇ Virgin only</button>
             <button className="btn ghost sm" onClick={selectShown}>Select shown</button>
             <button className="btn ghost sm" onClick={() => R.setSelFields([])}>Clear</button>
             <button className="btn ghost sm" onClick={sample}>Sample</button>
@@ -346,7 +344,7 @@ export function DataExplorer() {
             <NumberInput min={1} fallback={50} value={sampleN} onChange={setSampleN} style={{ width: 64 }} />
           </div>
           <div className="panel-scroll">
-            {!R.fields.length ? <div className="empty">Select datasets, then fetch fields.</div> :
+            {!R.fields.length ? <div className="empty">Select synchronized datasets to mount their saved fields. If none appear, sync fields for this context in Data Catalog.</div> :
               !shownFields.length ? <div className="empty">No fields match the filter.</div> :
                 <table><thead><tr><th></th><th>field</th><th>type / unit</th><th>history / quality</th><th>alphas</th></tr></thead>
                   <tbody>{shownFields.map((f) => {
