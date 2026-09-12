@@ -251,7 +251,7 @@ export function DataExplorer() {
             <select value={R.ctx.universe} onChange={(e) => R.setCtx({ universe: e.target.value })}>
               {universes.map((u) => <option key={u}>{u}</option>)}
             </select></label>
-          <div className="catalog-source"><b>{busyDs?<><span className="spin"/> Loading catalog…</>:catalogScope?.datasets_ready?`${R.datasets.length} synchronized datasets`:`Unavailable until this exact scope is synchronized`}</b>{catalogScope?.errors?.length?<span className="badge bad">sync failed</span>:null}<button className="text-action" onClick={()=>nav("/catalog")}>Open Data Catalog →</button></div>
+          <div className={`catalog-source ${catalogScope?.datasets_ready?"ready":"missing"}`}><b>{busyDs?<><span className="spin"/> Loading catalog…</>:catalogScope?.datasets_ready?`${R.datasets.length} synchronized datasets`:"Catalog required for this market"}</b>{catalogScope?.errors?.length?<span className="badge bad">sync failed</span>:null}<button className="catalog-open-btn" onClick={()=>nav("/catalog")}>{catalogScope?.datasets_ready?"Manage catalog":"Synchronize market"}<span>→</span></button></div>
         </div>
       </div>
 

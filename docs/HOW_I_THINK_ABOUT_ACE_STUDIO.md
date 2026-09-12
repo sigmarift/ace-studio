@@ -32,7 +32,7 @@ SuperAlpha remains separate because combining existing alphas has a different vo
 
 The system is local, but distribution is automated. Source users can receive a clean package whose launcher checks my configured update URL while preserving local research state and local distribution tokens. Executable users receive a PyInstaller folder that includes the backend, frontend, and runtime dependencies. Signed release manifests let the updater verify origin and integrity before replacing an installation. The update token and support token are distribution credentials and remain readable to recipients; personal BRAIN sessions, AI keys, signing keys, databases, and caches must never be packaged.
 
-When no BRAIN session exists, the workspace is locked behind the login screen. That prevents a user from building research against stale or generic assumptions when their real regions, fields, and operators are unavailable. The current executable also applies its configured geographic access check independently of BRAIN research-region selection.
+When no BRAIN session exists, the workspace is locked behind the login screen. That prevents a user from building research against stale or generic assumptions when their real regions, fields, and operators are unavailable. The executable can be used from any location; BRAIN account permissions determine the research regions available to each user.
 
 The value I want ACE Studio to create for WorldQuant is a more disciplined research cycle:
 

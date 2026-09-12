@@ -11,7 +11,7 @@ const pc=(v:any)=>v==null?"—":`${(Number(v)*100).toFixed(1)}%`;
 const bps=(v:any)=>v==null?"—":`${(Number(v)*10000).toFixed(1)} bp`;
 const baseline=(p:any)=>!p||p==="P0Y0M0D"||p==="P0Y";
 type Row={alpha_id:string;expr:string;region:string;delay:number;universe:string;neutralization?:string;sharpe:number;fitness:number;turnover:number;returns:number;margin:number;drawdown:number;self_corr:number;prod_corr:number;powerpool_corr:number;tests_failed:number;passed:boolean;reasons:string[];test_period:string;inversion_candidate:boolean;suggested_expression:string;transfer_study_id?:number;evidence?:any;metrics?:Record<string,any>};
-const useful=(r:Row)=>!!r.alpha_id&&(r.passed||r.inversion_candidate||(r.sharpe||0)>=1||(r.fitness||0)>=.7);
+const useful=(r:Row)=>!!r.alpha_id&&(r.passed||r.inversion_candidate||((r.sharpe||0)>=1&&Math.abs(r.fitness||0)>=.8));
 const focus=(r:Row,k:"self"|"production")=>r.evidence?.[k]?.focus ?? (k==="self"?r.self_corr:r.prod_corr);
 const evidenceDone=(r:Row)=>!!r.evidence&&Object.keys(r.evidence).length>0;
 
@@ -62,9 +62,11 @@ function Welcome({holds}:{holds:any[]}){return <div className="ra-empty"><b>Sele
 
 function Dossier({r,pnl,yearly,hold,busy,check,negate,templateNegation,follow,evolve}:{r:Row;pnl:any;yearly:any[];hold:any;busy:string;check:()=>void;negate:()=>void;templateNegation:()=>void;follow:()=>void;evolve:()=>void}){
  const ev=r.evidence||{}, tests=ev.submission_tests||[], d=pnl?.diagnostics||{};
+ const verdict=readiness(r,pnl,yearly,tests);
  const stats=[['Sharpe',n(r.sharpe)],['Fitness',n(r.fitness)],['Returns',pc(r.returns)],['Turnover',pc(r.turnover)],['Margin',bps(r.margin)],['Drawdown',pc(r.drawdown)]];
  return <><div className="ra-detail-head"><div><b>{r.alpha_id}</b><span>{baseline(r.test_period)?"Baseline / full in-sample evaluation":`Test-period run · ${r.test_period}`}</span></div><button className="btn sm" disabled={busy==="evidence"} onClick={check}>{busy==="evidence"?<span className="spin"/>:null}{evidenceDone(r)?"Refresh evidence":"Check evidence"}</button></div>
   <div className="metric-strip">{stats.map(([a,b])=><span key={a}><small>{a}</small><b>{b}</b></span>)}</div>
+  <div className={`submission-verdict ${verdict.tone}`}><div><small>SUBMISSION READINESS</small><b>{verdict.title}</b></div><span>{verdict.detail}</span></div>
   {r.metrics&&Object.keys(r.metrics).length>6?<div className="all-metrics">{Object.entries(r.metrics).filter(([k])=>!['sharpe','fitness','returns','turnover','margin','drawdown'].includes(k)).map(([k,v])=><span key={k}><small>{k.replace(/_/g,' ')}</small><b>{typeof v==='number'?n(v):String(v??'—')}</b></span>)}</div>:null}
   <div className="scope-note">{baseline(r.test_period)?"No test period was used. Judge this run from its reported in-sample metrics; do not describe it as holdout evidence.":hold?`Matched baseline Sharpe ${n(hold.baseline_sharpe)} → holdout ${n(hold.test_sharpe)} · ${hold.sharpe_retention==null?"no retention ratio":pc(hold.sharpe_retention)} · ${hold.assessment}`:"This is a test-period run, but no matching baseline exists yet. Simulate the same expression and configuration without a test period to measure retention."}</div>
   <h4>Signed correlation evidence</h4><div className="corr-grid"><Corr title="Self" x={ev.self} fallback={r.self_corr}/><Corr title="Production" x={ev.production} fallback={r.prod_corr}/><Corr title="Power pool" x={{focus:r.powerpool_corr}} fallback={r.powerpool_corr}/></div>
@@ -76,4 +78,16 @@ function Dossier({r,pnl,yearly,hold,busy,check,negate,templateNegation,follow,ev
  </>
 }
 function Corr({title,x,fallback}:{title:string;x:any;fallback:any}){const f=x?.focus??fallback;return <div><b>{title}</b><span>min {n(x?.min)}</span><span>max {n(x?.max)}</span><strong className={f!=null&&Math.abs(f)>=.7?"bad":"good"}>focus {n(f)}</strong></div>}
+function readiness(r:Row,pnl:any,yearly:any[],tests:any[]){
+ const points=(pnl?.points||[]).map((x:any)=>Number(x.pnl)).filter(Number.isFinite),flat=points.length<2||Math.max(...points)-Math.min(...points)<=1e-9;
+ const yearlyPnl=yearly.map((y:any)=>{const k=Object.keys(y).find(x=>x.toLowerCase()==="pnl");return k==null?null:Number(y[k])}).filter((x:any)=>x!=null&&Number.isFinite(x));
+ const zeroYears=yearlyPnl.filter((x:any)=>Math.abs(x)<=1e-9).length,brainFail=tests.some((t:any)=>String(t.result).toUpperCase()==="FAIL");
+ const prod=focus(r,"production"),corrReady=prod!=null&&Number.isFinite(Number(prod)),corrSafe=corrReady&&Math.abs(Number(prod))<.7;
+ if(r.inversion_candidate)return{tone:"potential",title:"Potentially useful negative direction",detail:`|Sharpe| ${n(Math.abs(r.sharpe))} and |Fitness| ${n(Math.abs(r.fitness))} meet the 1.00 / 0.80 research floor. Negation may help, but it must be simulated as a separate alpha before submission.`};
+ if(!pnl?.points?.length)return{tone:"incomplete",title:"Readiness incomplete",detail:"Load the PnL and yearly record to verify that the curve moves and every reported in-sample year contains nonzero PnL."};
+ if(flat||zeroYears)return{tone:"blocked",title:"Not submittable from current evidence",detail:flat?"The returned PnL is flat or has no measurable range.":`${zeroYears} reported year${zeroYears===1?" has":"s have"} zero PnL.`};
+ if(!evidenceDone(r)||!corrReady)return{tone:"incomplete",title:"Needs BRAIN evidence checks",detail:"Metrics and PnL are usable, but production correlation and submission checks must be fetched before calling it submittable."};
+ if(!r.passed||brainFail||!corrSafe)return{tone:"blocked",title:"Not submittable from current evidence",detail:brainFail?"At least one BRAIN submission check failed.":!corrSafe?`Absolute production correlation ${n(Math.abs(Number(prod)))} is at or above 0.70.`:"One or more metric gates failed."};
+ return{tone:"ready",title:"Submittable on the evidence currently available",detail:"Metric gates pass, yearly PnL is nonzero, the PnL is not flat, production correlation is below 0.70 and no fetched BRAIN check failed. BRAIN remains the final authority at submission."};
+}
 function Spark({points}:{points:any[]}){const ys=points.map(p=>p.pnl),lo=Math.min(...ys),hi=Math.max(...ys),rg=hi-lo||1,path=points.map((p,i)=>`${i/Math.max(1,points.length-1)*500},${70-(p.pnl-lo)/rg*66}`).join(' ');return <svg className="ra-chart" viewBox="0 0 500 70" preserveAspectRatio="none"><polyline points={path} fill="none" stroke="var(--acc)" strokeWidth="1.5" vectorEffect="non-scaling-stroke"/></svg>}

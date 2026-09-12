@@ -121,6 +121,18 @@ def operator_atlas_catalog() -> list[dict]:
     return out
 
 
+def _operator_shape(op: dict) -> tuple:
+    positional = [p for p in op.get("params", []) if p.get("kind") == "positional" and p.get("required", True)]
+    required_keywords = sorted(p.get("name", "").lower() for p in op.get("params", [])
+                               if p.get("kind") == "keyword" and p.get("required"))
+    return len(positional), tuple(required_keywords)
+
+
+def _vector_reducers(atlas: list[dict]) -> list[str]:
+    """Vector operators that safely reduce one VECTOR input to a scalar series."""
+    return [op["name"] for op in atlas if op.get("family") == "vector" and _operator_shape(op) == (1, ())]
+
+
 def _atlas_variants(expressions: list[str], atlas: list[dict], windows: list[int], limit: int) -> list[dict]:
     """Build broad Atlas-driven wrappers using signature shape; validation remains authoritative."""
     out: list[dict] = []; seen: set[str] = set()
@@ -231,7 +243,8 @@ def preview(protocol: dict) -> dict:
     elif preset["robustness"] == "full" and configs > 1:
         promoted = max(preset["elite_size"], math.ceil(candidate_count / 2))
     promoted = min(candidate_count, promoted)
-    max_configurations = candidate_count + promoted * (configs - 1)
+    robustness_configs = min(max(0, configs - 1), int(protocol.get("robustness_config_limit", configs - 1)))
+    max_configurations = candidate_count + promoted * robustness_configs
     field_map = {f.get("id"): f for f in fields if f.get("id")}
     seed_profiles = []
     for expression in valid:
@@ -279,6 +292,8 @@ def preview(protocol: dict) -> dict:
     rejected = list((protocol.get("direction") or {}).get("rejection_ledger") or [])
     rejection_counts: dict[str, int] = {}
     for row in rejected: rejection_counts[row.get("reason", "validation")] = rejection_counts.get(row.get("reason", "validation"), 0) + 1
+    for ordinal, row in enumerate(generated):
+        row["settings"] = _genetic_settings(row, protocol, {}, ordinal)
     return {"preset": preset_name, "expanded": preset, "valid_seeds": valid, "invalid_seeds": invalid,
             "seed_profiles": seed_profiles[:8], "relationship_counts": relationship_counts,
             "generated_candidates": generated, "generated_count": len(generated),
@@ -289,7 +304,7 @@ def preview(protocol: dict) -> dict:
             "field_count": len(fields), "candidate_count": candidate_count,
             "pilot_configurations": candidate_count, "promoted_candidates": promoted,
             "max_configurations": max_configurations,
-            "configurations_per_promoted_candidate": configs,
+            "configurations_per_promoted_candidate": 1 + robustness_configs,
             "scope": protocol.get("scope", "selected"),
             "diversity": ["field exposure", "operator family", "horizon", "structure"]}
 
@@ -374,13 +389,16 @@ def _mutate(expr: str, fields: list, rng: random.Random, mate: str = "", directi
     elif kind == "operator":
         atlas = direction.get("operator_atlas") or []
         family_by_name = {x["name"]: x["family"] for x in atlas}
+        atlas_by_name = {x["name"]: x for x in atlas}
         used = [o for o in gen._operators_in(expr) if o in OP_ALTERNATIVES or o in family_by_name]
         if used:
             old = rng.choice(used)
             allowed_ops = set(direction.get("operators", []))
             pool = list(OP_ALTERNATIVES.get(old, []))
             if old in family_by_name:
-                pool += [x["name"] for x in atlas if x["family"] == family_by_name[old] and x["name"] != old]
+                old_shape = _operator_shape(atlas_by_name[old])
+                pool += [x["name"] for x in atlas if x["family"] == family_by_name[old]
+                         and x["name"] != old and _operator_shape(x) == old_shape]
             pool = list(dict.fromkeys(x for x in pool if not allowed_ops or x in allowed_ops))
             if not pool: return expr, "operator unchanged"
             new = rng.choice(pool)
@@ -545,7 +563,7 @@ def _build_unique_population(parents: list[str], fields: list[dict], size: int, 
                              direction: dict, rng: random.Random) -> list[dict]:
     """Fill a generation with validated, unseen and structurally distinct expressions."""
     allowed = set(direction.get("allowed_mutations", MUTATION_METHODS))
-    vector_ops = [x["name"] for x in direction.get("operator_atlas", []) if x.get("family") == "vector"]
+    vector_ops = _vector_reducers(direction.get("operator_atlas", []))
     if "field" in allowed:
         coverage_size = min(size, max(len(parents), min(len(fields), max(2, math.ceil(size / 3)))))
         raw = _coverage_population(parents, fields, coverage_size, offset, vector_ops)
@@ -772,6 +790,35 @@ def _save_generation(run_id: int, generation: int, pop: list[dict], survivors: s
         db.commit()
 
 
+def _genetic_settings(candidate: dict, protocol: dict, lineage: dict, ordinal: int) -> dict:
+    """Choose a reproducible settings gene for an expression descendant.
+
+    The first generation deliberately covers the available settings space. Later
+    descendants inherit their parent's settings and mutate one gene, so selection
+    can carry a useful configuration forward without exposing a settings maze in UI.
+    """
+    direction = protocol.get("direction") or {}
+    universes = list(protocol.get("universes") or [protocol.get("universe", "TOP3000")])
+    neutralizations = list(protocol.get("neutralizations") or ["INDUSTRY"])
+    decays = list(direction.get("decay_values") or [protocol.get("decay", 4)])
+    truncations = list(direction.get("truncation_values") or [protocol.get("truncation", .08)])
+    parent = lineage.get(candidate.get("parent") or "", {}).get("settings")
+    if parent:
+        settings = dict(parent)
+        gene = ordinal % 4
+        pools = [universes, neutralizations, decays, truncations]
+        names = ["universe", "neutralization", "decay", "truncation"]
+        pool = pools[gene]
+        current = settings.get(names[gene])
+        choices = [x for x in pool if x != current]
+        if choices: settings[names[gene]] = choices[(ordinal // 4) % len(choices)]
+        return settings
+    return {"universe": universes[ordinal % len(universes)],
+            "neutralization": neutralizations[(ordinal * 2 + ordinal // 3) % len(neutralizations)],
+            "decay": decays[(ordinal * 3 + ordinal // 5) % len(decays)],
+            "truncation": truncations[(ordinal * 5 + ordinal // 7) % len(truncations)]}
+
+
 def run_evolution(*, run_id: int, protocol: dict, progress, should_cancel) -> dict:
     """Run a deterministic search with pilot evaluation and preset-based promotion."""
     random_seed = int(protocol.get("random_seed", run_id))
@@ -821,12 +868,14 @@ def run_evolution(*, run_id: int, protocol: dict, progress, should_cancel) -> di
     if saved.get("rng_state"):
         rng.setstate(_tuple_tree(saved["rng_state"]))
 
-    def simulate(expressions: list[str], universe: str, neutralization: str) -> list[dict]:
+    def simulate(expressions: list[str], universe: str, neutralization: str,
+                 decay: int | None = None, truncation: float | None = None) -> list[dict]:
         nonlocal used_budget
         if not expressions: return []
         result = sim.run_simulation(expressions=expressions, region=protocol["region"],
             delay=protocol["delay"], instrument=protocol["instrument"], universes=[universe],
-            neutralizations=[neutralization], decay=protocol["decay"], truncation=protocol["truncation"],
+            neutralizations=[neutralization], decay=protocol["decay"] if decay is None else decay,
+            truncation=protocol["truncation"] if truncation is None else truncation,
             test_period="P0Y", pasteurization="ON", unit_handling="VERIFY", nan_handling="OFF",
             max_trade="OFF", visualization=False, concurrency=protocol["concurrency"], limit_of_multi=10,
             max_turnover=.70, min_sharpe=sim.gate_thresholds(protocol["delay"])["sharpe"],
@@ -851,6 +900,8 @@ def run_evolution(*, run_id: int, protocol: dict, progress, should_cancel) -> di
                     evaluated, max_ops, categories, protocol.get("direction") or {}, rng)
             candidates = [c for c in candidates if c["expression"] not in evaluated][:wanted]
             if not candidates: break
+            for index, candidate in enumerate(candidates):
+                candidate["settings"] = _genetic_settings(candidate, protocol, lineage, len(evaluated) + index)
             rejected_total = len((protocol.get("direction") or {}).get("rejection_ledger") or [])
             progress(total=budget, done=used_budget,
                 message=f"Generation {generation + 1}/{planned_generations}: simulating {len(candidates)} accepted candidates",
@@ -858,12 +909,20 @@ def run_evolution(*, run_id: int, protocol: dict, progress, should_cancel) -> di
                 target_candidates=candidate_target, generated_candidates=len(evaluated) + len(candidates),
                 accepted_candidates=len(candidates), rejected_candidates=rejected_total,
                 simulated_candidates=len(evaluated))
-            rows = simulate([c["expression"] for c in candidates], pilot_universe, pilot_neutralization)
+            rows = []
+            setting_groups: dict[tuple, list[str]] = {}
+            for candidate in candidates:
+                settings = candidate["settings"]
+                key = (settings["universe"], settings["neutralization"], int(settings["decay"]), float(settings["truncation"]))
+                setting_groups.setdefault(key, []).append(candidate["expression"])
+            for (universe, neutralization, decay, truncation), expressions in setting_groups.items():
+                rows.extend(simulate(expressions, universe, neutralization, decay, truncation))
             for candidate in candidates:
                 expr = candidate["expression"]
                 evaluated.add(expr); evidence.setdefault(expr, []).extend([r for r in rows if r.get("expr") == expr])
                 lineage[expr] = candidate
                 archive[expr] = _aggregate(evidence[expr], expr, candidate["parent"], candidate["mutation"])
+                archive[expr]["settings"] = candidate["settings"]
             combined = list(archive.values())
             for item in combined: item["novelty"] = _novelty(item["expression"], combined)
             final = _pareto(combined); parents = [x["expression"] for x in final[:elite_n]]
@@ -885,6 +944,7 @@ def run_evolution(*, run_id: int, protocol: dict, progress, should_cancel) -> di
         preset = PRESETS.get(protocol.get("preset", "balanced"), PRESETS["balanced"])
         remaining_configs = [(u, n) for u in universes for n in neutralizations
                              if (u, n) != (pilot_universe, pilot_neutralization)]
+        remaining_configs = remaining_configs[:int(protocol.get("robustness_config_limit", len(remaining_configs)))]
         promote_n = 0
         if remaining_configs and preset["robustness"] == "promote":
             promote_n = max(elite_n, math.ceil(len(evaluated) / 3))
@@ -898,11 +958,19 @@ def run_evolution(*, run_id: int, protocol: dict, progress, should_cancel) -> di
             if should_cancel(): break
             progress(total=budget, done=used_budget,
                 message=f"Robustness {index + 1}/{len(remaining_configs)}: {universe} · {neutralization}")
-            rows = simulate(promoted, universe, neutralization)
+            rows = []
+            promoted_groups: dict[tuple, list[str]] = {}
+            for expr in promoted:
+                inherited = lineage.get(expr, {}).get("settings") or {}
+                key = (int(inherited.get("decay", protocol["decay"])), float(inherited.get("truncation", protocol["truncation"])))
+                promoted_groups.setdefault(key, []).append(expr)
+            for (decay, truncation), expressions in promoted_groups.items():
+                rows.extend(simulate(expressions, universe, neutralization, decay, truncation))
             for expr in promoted:
                 evidence.setdefault(expr, []).extend([r for r in rows if r.get("expr") == expr])
                 meta = lineage[expr]
                 archive[expr] = _aggregate(evidence[expr], expr, meta["parent"], meta["mutation"])
+                archive[expr]["settings"] = meta.get("settings", {})
             _checkpoint(run_id, {"phase": "robustness", "next_generation": planned_generations,
                 "robustness_index": index + 1, "evaluated": sorted(evaluated), "parents": parents,
                 "used_budget": used_budget, "history": history, "archive": archive,

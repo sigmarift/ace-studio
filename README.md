@@ -20,7 +20,7 @@ FastAPI backend on 127.0.0.1:8766
         └── signed executable updater and optional support collector
 ```
 
-The application runs locally, but it is not offline software. It contacts BRAIN for account options, metadata, alpha details, PnL, checks, and simulations. Research workflows send selected context to the AI provider configured by the user. The executable updater contacts GitHub, the frozen executable's geographic gate contacts IP-location services, and an issue report contacts the support collector only when the user sends it.
+The application runs locally, but it is not offline software. It contacts BRAIN for account options, metadata, alpha details, PnL, checks, and simulations. Research workflows send selected context to the AI provider configured by the user. The executable updater contacts GitHub, and an issue report contacts the support collector only when the user sends it.
 
 ## Technology
 
@@ -325,15 +325,9 @@ Backend settings use `ACE_` environment variables and may be put in an ignored `
 ACE_HOST=127.0.0.1
 ACE_PORT=8766
 ACE_FRONTEND_DEV_ORIGIN=http://localhost:5173
-ACE_GEO_ALLOW=KE
-ACE_GEO_TIMEOUT=5
-ACE_GEO_FAIL_OPEN=0
-ACE_GEO_DISABLE=0
 ```
 
 The source launcher explicitly passes port 8766, so update the launcher too if changing the development port.
-
-The frozen executable applies its geographic gate before loading the app. Kenya (`KE`) is the default. Failed verification is fail-closed unless `ACE_GEO_FAIL_OPEN=1`; `ACE_GEO_DISABLE=1` disables the gate for development. This distribution control is separate from BRAIN research-region selection and is not strong licensing security.
 
 There is currently no donation or entitlement feature in active code.
 
@@ -530,7 +524,6 @@ Confirm the established signing seed was used, the hardcoded public key matches,
 - Most background jobs do not resume after backend shutdown; persisted catalog plans do.
 - Knowledge matching is lightweight text similarity, not a full embedding database.
 - Schema upgrading is not yet a complete migration system.
-- The geographic gate is a bypassable client-side deterrent.
 - Private distribution tokens are readable by recipients.
 - PyInstaller/bytecode packaging does not make local code secret.
 - Internal gate success does not guarantee BRAIN submission.

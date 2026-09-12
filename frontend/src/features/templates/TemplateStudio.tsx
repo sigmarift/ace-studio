@@ -59,10 +59,7 @@ export function TemplateStudio() {
   const [busyS, setBusyS] = useState(false);     // Suggest from data
   const [suggestN, setSuggestN] = usePersistentState("tpl:suggestn", 8);   // how many templates to suggest
   const [variants,setVariants]=usePersistentState<string[]>("tpl:variants",["original"]);
-  const [assetName,setAssetName]=usePersistentState("tpl:asset-name","");
-  const [nugget,setNugget]=usePersistentState("tpl:nugget","");
   const [profile,setProfile]=usePersistentState("tpl:profile","medium");
-  const [assets,setAssets]=useState<any[]>([]);
   // Datasets to retry with, set when a near-miss result is reused as a template.
   const [retryDs, setRetryDs] = useState<string[]>(() => { try { return JSON.parse(localStorage.getItem("ace2:tpl:retry") || "[]"); } catch { return []; } });
   const taRef = useRef<HTMLTextAreaElement>(null);
@@ -71,8 +68,7 @@ export function TemplateStudio() {
   const [ac, setAc] = useState<{ open: boolean; matches: Op[]; idx: number; start: number; end: number }>(
     { open: false, matches: [], idx: 0, start: 0, end: 0 });
 
-  const loadAssets=()=>api.get<any>("/generate/templates/saved").then(d=>!d.error&&setAssets(d.templates||[]));
-  useEffect(() => { api.get<{ operators: Op[] }>("/generate/operators").then((d) => setOps(d.operators || [])); loadAssets(); }, []);
+  useEffect(() => { api.get<{ operators: Op[] }>("/generate/operators").then((d) => setOps(d.operators || [])); }, []);
   const VEC = ["vec_avg", "vec_max", "vec_min", "vec_norm", "vec_sum", "vec_count", "vec_stddev", "vec_range"];
 
   const selFields = R.fields.filter((f) => R.selFields.includes(f.id));
@@ -182,9 +178,6 @@ export function TemplateStudio() {
   }
 
   function applyVariants(input:string[]){const horizons=profile==="short"?[5,10,20]:profile==="low-turnover"?[120,180,252]:[40,60,90];const out:string[]=[];for(const e of input){if(variants.includes("original"))out.push(e);if(variants.includes("invert"))out.push(`-(${e})`);if(variants.includes("rank"))out.push(`rank(${e})`);if(variants.includes("zscore"))out.push(`zscore(${e})`);if(variants.includes("scale"))out.push(`scale(${e})`);if(variants.includes("level"))out.push(`ts_mean(${e}, ${horizons[1]})`);if(variants.includes("change"))out.push(`ts_delta(${e}, ${horizons[0]})`);if(variants.includes("acceleration"))out.push(`ts_delta(ts_delta(${e}, ${horizons[0]}), ${horizons[0]})`);if(variants.includes("dispersion"))out.push(`ts_std_dev(${e}, ${horizons[1]})`);if(variants.includes("persistence"))out.push(`ts_rank(${e}, ${horizons[2]})`);if(variants.includes("reversal"))out.push(`-(ts_delta(${e}, ${horizons[0]}))`);if(variants.includes("industry"))out.push(`group_rank(${e}, industry)`)}return [...new Set(out.length?out:input)]}
-  async function saveAsset(){const d=await api.post<any>("/generate/templates/saved",{name:assetName||`Template ${assets.length+1}`,template_text:tmpl,nugget,context:{region:R.ctx.region,delay:R.ctx.delay,instrument:R.ctx.instrument,universe:R.ctx.universe,datasets:R.selDatasets,fields:selFields,transfer_study_id:R.transferStudy?.id||0,transfer_contexts:R.transferStudy?.contexts||[],vec_ops:vecOps,variants,multi,profile,constraints:{max_operators:maxOps,max_fields:multi?2:1,field_types:[...new Set(selFields.map(f=>f.type))],categories:[...new Set(Object.values(fieldCats))]}}});if(d.error)return toastErr(d.error);await loadAssets();toast(`Saved ${d.name} revision ${d.revision} with its data nugget.`,"ok")}
-  async function deleteAsset(id:number){const d=await api.del<any>(`/generate/templates/saved/${id}`);if(d.error)return toastErr(d.error);await loadAssets()}
-  function useAsset(a:any){setTmpl(a.template_text);setNugget(a.nugget||"");setAssetName(a.name);if(a.context?.vec_ops)setVecOps(a.context.vec_ops);if(a.context?.variants)setVariants(a.context.variants);if(a.context?.multi!=null)setMulti(a.context.multi);toast(`Loaded ${a.name}.`,"ok")}
 
   async function suggest() {
     if (!selFields.length) return toast("Select datafields first.", "warn");
@@ -309,7 +302,6 @@ export function TemplateStudio() {
           </div>
 
           <div className="panel" style={{padding:10,marginTop:10,background:"var(--surface-2)"}}><div className="dx-head"><b>Typed transformation sweep</b><select value={profile} onChange={e=>setProfile(e.target.value)}><option value="short">Short horizon</option><option value="medium">Medium horizon</option><option value="low-turnover">Low turnover</option></select></div><div className="mut" style={{fontSize:11}}>Every expansion retains placeholder types and is checked for arity, required keywords, redundancy, field count and complexity.</div><div className="dx-filters wrap" style={{marginTop:6}}>{[["original","Original"],["invert","Invert sign"],["rank","Rank"],["zscore","Z-score"],["scale","Scale"],["level","Level"],["change","Change"],["acceleration","Acceleration"],["dispersion","Dispersion"],["persistence","Persistence"],["reversal","Reversal"],["industry","Industry rank"]].map(([id,label])=><span key={id} className={"pill"+(variants.includes(id)?" on":"")} onClick={()=>setVariants(x=>x.includes(id)?x.filter(v=>v!==id):[...x,id])}>{label}</span>)}</div></div>
-          <div className="panel" style={{padding:10,marginTop:10}}><div className="dx-head"><b>Saved templates and data nuggets</b><button className="btn sm" onClick={saveAsset}>Save current</button></div><div className="form-grid cols-2"><label className="fld"><span>Name</span><input value={assetName} onChange={e=>setAssetName(e.target.value)} placeholder="Revision persistence template"/></label><label className="fld"><span>Data nugget</span><input value={nugget} onChange={e=>setNugget(e.target.value)} placeholder="When this structure makes economic sense…"/></label></div>{assets.slice(0,8).map(a=><div className="dx-head" key={a.id} style={{paddingTop:6,borderTop:"1px solid var(--line)",marginTop:6}}><button className="btn ghost sm" onClick={()=>useAsset(a)}>{a.name}</button><span className="mut" style={{fontSize:11,flex:1}}>{a.nugget}</span><button className="btn ghost sm" onClick={()=>deleteAsset(a.id)}>×</button></div>)}</div>
         </div>
       </div>
 

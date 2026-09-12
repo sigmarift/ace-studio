@@ -125,3 +125,29 @@ def test_directional_returns_keep_their_sign():
     result = service._aggregate(rows, "rank(field_a)", "", "seed")
     assert result["returns"] == -0.08
     assert result["margin"] == -0.01
+
+
+def test_vector_reducers_exclude_multi_input_and_required_keyword_ops():
+    atlas = [
+        {"name": "vec_avg", "family": "vector", "params": [
+            {"name": "x", "kind": "positional", "required": True}]},
+        {"name": "vec_choose", "family": "vector", "params": [
+            {"name": "x", "kind": "positional", "required": True},
+            {"name": "n", "kind": "positional", "required": True}]},
+        {"name": "vec_custom", "family": "vector", "params": [
+            {"name": "x", "kind": "positional", "required": True},
+            {"name": "mode", "kind": "keyword", "required": True}]},
+    ]
+    assert service._vector_reducers(atlas) == ["vec_avg"]
+
+
+def test_settings_genes_are_reproducible_and_cover_each_dimension():
+    protocol = {"universe": "TOP3000", "universes": ["TOP3000", "TOP1000"],
+        "neutralizations": ["INDUSTRY", "SECTOR"], "decay": 4, "truncation": .08,
+        "direction": {"decay_values": [0, 4, 8], "truncation_values": [.03, .08]}}
+    rows = [service._genetic_settings({"parent": ""}, protocol, {}, i) for i in range(12)]
+    assert rows == [service._genetic_settings({"parent": ""}, protocol, {}, i) for i in range(12)]
+    assert {x["universe"] for x in rows} == {"TOP3000", "TOP1000"}
+    assert {x["neutralization"] for x in rows} == {"INDUSTRY", "SECTOR"}
+    assert {x["decay"] for x in rows} == {0, 4, 8}
+    assert {x["truncation"] for x in rows} == {.03, .08}

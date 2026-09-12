@@ -40,59 +40,47 @@ class StudyReq(BaseModel):
 
 
 def _protocol(req: StudyReq) -> dict:
-    if req.scope not in {"keep", "preserve", "selected", "same_dataset", "same_category"}: raise HTTPException(400, "Unknown field scope.")
-    if req.preset not in service.PRESETS: raise HTTPException(400, "Unknown search preset.")
     if not req.expressions: raise HTTPException(400, "Add at least one seed expression.")
     if not req.fields: raise HTTPException(400, "Select fields in Data Explorer first.")
-    if req.field_mode not in {"single", "multiple"}: raise HTTPException(400, "Unknown field mode.")
-    unknown = set(req.mutation_methods) - set(service.MUTATION_METHODS)
-    if unknown: raise HTTPException(400, f"Unknown mutation methods: {', '.join(sorted(unknown))}")
-    if not req.mutation_methods: raise HTTPException(400, "Choose at least one evolution method.")
-    lookbacks = sorted({int(x) for x in req.lookbacks if 1 <= int(x) <= 1000})
-    if "horizon" in req.mutation_methods and not lookbacks:
-        raise HTTPException(400, "Choose at least one lookback for horizon evolution.")
-    p = req.model_dump(); expanded = dict(service.PRESETS[req.preset])
+    # Evolution is intentionally self-configuring. Legacy UI fields remain accepted
+    # for saved bundles, but the engine chooses the search depth, mutation grammar,
+    # field cardinality and settings space from the actual research context.
+    preset = "quick" if req.candidate_count <= 20 else "balanced" if req.candidate_count <= 100 else "robust"
+    lookbacks = list(service.WINDOWS)
+    p = req.model_dump(); p["preset"] = preset; expanded = dict(service.PRESETS[preset])
     unis = req.universes or [req.universe]
-    if req.preset == "quick": unis, neuts = unis[:1], req.neutralizations[:1]
-    else: neuts = req.neutralizations
+    neuts = req.neutralizations or ["INDUSTRY"]
     if not unis or not neuts: raise HTTPException(400, "Select at least one universe and neutralization.")
     configs = len(unis) * len(neuts)
-    promoted = 0 if req.preset == "quick" else (
-        max(expanded["elite_size"], (req.candidate_count + (2 if req.preset == "balanced" else 1)) //
-            (3 if req.preset == "balanced" else 2)) if configs > 1 else 0)
-    max_evaluations = req.candidate_count + min(req.candidate_count, promoted) * (configs - 1)
-    mutations = list(dict.fromkeys(req.mutation_methods))
-    if req.scope in {"keep", "preserve"}:
-        mutations = [x for x in mutations if x != "field"]
+    robustness_limit = 0 if preset == "quick" else 2 if preset == "balanced" else 4
+    promoted = 0 if preset == "quick" else (
+        max(expanded["elite_size"], (req.candidate_count + (2 if preset == "balanced" else 1)) //
+            (3 if preset == "balanced" else 2)) if configs > 1 else 0)
+    max_evaluations = req.candidate_count + min(req.candidate_count, promoted) * min(max(0, configs - 1), robustness_limit)
+    mutations = list(service.MUTATION_METHODS)
     resolved_fields = list(req.fields)
-    if req.field_mode == "multiple" and req.scope in {"same_dataset", "same_category"}:
-        from app.catalog.service import compatible_fields, local_fields
-        by_id = {f.get("id"): f for f in resolved_fields}
-        if req.scope == "same_dataset":
-            additions = [field for base in req.fields for field in compatible_fields(base.get("id"),
-                req.instrument, req.region, req.delay, unis[0], "same_dataset", req.candidate_count)]
-        else:
-            selected_categories = {str(f.get("category") or req.categories.get(str(f.get("id")), ""))
-                                   for f in req.fields} - {""}
-            additions = [f for f in local_fields([], req.instrument, req.region, req.delay, unis[0])
-                         if f.get("category") in selected_categories]
-        for field in additions[:req.candidate_count * 2]:
-                by_id.setdefault(field["id"], field)
-        resolved_fields = list(by_id.values())
+    field_ids = {str(f.get("id")) for f in resolved_fields if f.get("id")}
+    seed_widths = [len(set(service.gen._fields_in(expr, field_ids))) for expr in req.expressions]
+    max_fields = 2 if any(width >= 2 for width in seed_widths) else 1
     p.update(expanded)
     p["fields"] = resolved_fields
-    p["field_mode"] = req.field_mode
+    p["scope"] = "selected"
+    p["field_mode"] = "multiple" if max_fields == 2 else "single"
     p["primary_field_id"] = ""
     p["categories"] = {**req.categories,
         **{f["id"]: f.get("category", "") for f in resolved_fields if f.get("id")}}
     atlas = service.operator_atlas_catalog()
     p.update({"universes": unis, "neutralizations": neuts,
         "max_evaluations": max_evaluations,
+        "robustness_config_limit": robustness_limit,
         "catalog_policy": "selected",
         "max_catalog_fields": req.candidate_count, "economic_review": False,
         "concurrency": 3, "baselines": [], "direction": {"allowed_mutations": mutations,
             "operator_atlas": atlas, "windows": lookbacks or service.WINDOWS,
-            "max_fields_per_expression": 1 if req.field_mode == "single" else 2},
+            "max_fields_per_expression": max_fields,
+            "evolve_settings": True,
+            "decay_values": sorted(set([0, 1, 2, 4, 8, 12, 20, req.decay])),
+            "truncation_values": sorted(set([.01, .03, .05, .08, .10, req.truncation]))},
         "random_seed": req.random_seed if req.random_seed is not None else secrets.randbelow(2**31),
         "specification": {"application_version": __version__, "created_at": time.time(),
             "mutation_grammar": service.MUTATION_GRAMMAR_VERSION,

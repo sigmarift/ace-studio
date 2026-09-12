@@ -281,8 +281,11 @@ def run_simulation(*, expressions, region, delay, universes, neutralizations, de
 
         turn = _norm_turnover(turnover)
         reasons = []
+        # A strong negative result is research evidence even though it cannot pass the
+        # positive-direction gate.  Fitness is not consistently signed by every BRAIN
+        # response, so assess its magnitude and require the Sharpe itself to be negative.
         inversion_candidate = bool(sharpe is not None and fitness is not None
-                                   and sharpe <= -thr_sharpe and fitness <= -thr_fit)
+                                   and sharpe < 0 and abs(sharpe) >= 1.0 and abs(fitness) >= 0.8)
         if sharpe is None or sharpe < thr_sharpe:
             reasons.append(f"Sharpe {sharpe:.2f}<{thr_sharpe}" if sharpe is not None else "no Sharpe")
         if fitness is None or fitness < thr_fit:
