@@ -443,7 +443,7 @@ def run_simulation(*, selections, combos, region, delay, instrument, universes, 
             sharpe, fitness, turnover = _num(d.get("sharpe")), _num(d.get("fitness")), _num(d.get("turnover"))
         tests = r.get("is_tests")
         tests_failed = int((tests["result"] == "FAIL").sum()) if (hasattr(tests, "empty") and not tests.empty and "result" in tests.columns) else 0
-        sub = r.get("check_submission") if check_submission else None
+        sub = tests if check_submission else None
         self_c = _corr_from_submission(sub, "self") if check_submission else None
         prod_c = _corr_from_submission(sub, "prod") if check_submission else None
         pool_c = (_corr_from_submission(sub, "pool") or _corr_from_submission(sub, "power")) if check_submission else None

@@ -273,7 +273,9 @@ def run_simulation(*, expressions, region, delay, universes, neutralizations, de
         tests = r.get("is_tests")
         tests_failed = int((tests["result"] == "FAIL").sum()) if (hasattr(tests, "empty") and not tests.empty and "result" in tests.columns) else 0
 
-        sub = r.get("check_submission") if check_submission else None
+        # ace_lib returns GET /alphas/{id}/check in is_tests.  There is no
+        # separate `check_submission` member on this result object.
+        sub = tests if check_submission else None
         self_c = _corr_from_submission(sub, "self") if check_submission else None
         prod_c = _corr_from_submission(sub, "prod") if check_submission else None
         pool_c = _corr_from_submission(sub, "pool") or _corr_from_submission(sub, "power") if check_submission else None
@@ -320,6 +322,10 @@ def run_simulation(*, expressions, region, delay, universes, neutralizations, de
             except Exception:
                 pass
 
+        check_records = tests.to_dict(orient="records") if (hasattr(tests, "empty") and not tests.empty) else []
+        evidence = ({"submission_tests": check_records,
+                     "self": {"focus": self_c}, "production": {"focus": prod_c},
+                     "powerpool": {"focus": pool_c}} if check_submission else {})
         with SessionLocal() as db:
             db.add(M.SimResult(alpha_id=aid or "", expression=expr, region=region, delay=delay,
                                universe=settings.get("universe", ""), neutralization=settings.get("neutralization", ""),
@@ -330,6 +336,7 @@ def run_simulation(*, expressions, region, delay, universes, neutralizations, de
                                gate_reasons=json.dumps(reasons), n_ops=n_ops, tagged=tag_used,
                                test_period=test_period, inversion_candidate=inversion_candidate,
                                transfer_study_id=int(transfer_study_id or 0),
+                               evidence_json=json.dumps(evidence, default=str),
                                metrics_json=json.dumps({k: (_num(v) if hasattr(v, "item") else v)
                                                         for k, v in d.items()}, default=str)))
             db.commit()
