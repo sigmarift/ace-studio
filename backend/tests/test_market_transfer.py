@@ -44,3 +44,29 @@ def test_study_and_context_checkpoints_persist(monkeypatch, tmp_path):
     assert result["status"]=="datasets_ready"
     assert [x["id"] for x in result["datasets"]]==["shared"]
     assert len(result["checkpoints"]["datasets"])==2
+
+
+def test_transfer_mounts_complete_catalog_without_brain_requests(monkeypatch):
+    from app.modules import regions
+    local = {
+        "USA": [{"id": "shared"}, {"id": "usa_only"}],
+        "EUR": [{"id": "shared"}, {"id": "eur_only"}],
+    }
+    monkeypatch.setattr(regions.catalog, "context_status", lambda *a, **k: {
+        "datasets_ready": True, "fields_ready": True})
+    monkeypatch.setattr(regions.catalog, "local_datasets",
+                        lambda instrument, region, delay, universe: local[region])
+    monkeypatch.setattr(regions.catalog, "local_fields", lambda ids, instrument, region, delay, universe: [
+        {"id": "common_field", "dataset_id": "shared", "type": "MATRIX"},
+        {"id": f"{region.lower()}_only", "dataset_id": "shared", "type": "MATRIX"},
+    ])
+    monkeypatch.setattr(regions.engine, "valid_combo", lambda instrument, region, delay, universe: (region, delay, universe))
+    monkeypatch.setattr(regions.engine, "get_datasets", lambda **kwargs: (_ for _ in ()).throw(AssertionError("BRAIN dataset request")))
+    monkeypatch.setattr(regions.engine, "fetch_fields", lambda *a, **k: (_ for _ in ()).throw(AssertionError("BRAIN field request")))
+    req = CommonReq(instrument="EQUITY", stage="fields", dataset_ids=["shared"], contexts=[
+        TransferContext(region="USA", delay=1, universe="TOP3000"),
+        TransferContext(region="EUR", delay=1, universe="TOP2500"),
+    ])
+    result = _common_research(req, lambda **kwargs: None, lambda: False)
+    assert [x["id"] for x in result["datasets"]] == ["shared"]
+    assert [x["id"] for x in result["fields"]] == ["common_field"]

@@ -155,6 +155,11 @@ def ui_session_status() -> dict:
     """
     global _ui_session_refreshing
     now = time.time()
+    # The non-secret timing cache must never manufacture a session after session.pkl was removed.
+    if not (_SESSION.exists() and _SESSION.stat().st_size > 0):
+        _ui_session_cache.clear()
+        return {"ok": False, "state": "none", "remaining": 0,
+                "remaining_human": "", "status": "Session: none (login required)"}
     stale_answer = None
     if _ui_session_cache:
         answer = dict(_ui_session_cache)
@@ -165,9 +170,6 @@ def ui_session_status() -> dict:
         if age < 30:
             return answer
         stale_answer = answer
-    if not (_SESSION.exists() and _SESSION.stat().st_size > 0):
-        return {"ok": False, "state": "none", "remaining": 0,
-                "remaining_human": "", "status": "Session: none (login required)"}
     optimistic = {"ok": True, "state": "unknown", "remaining": 0,
                   "remaining_human": "checking…", "status": "Session: checking in background"}
     if not _ui_session_refreshing:
@@ -183,6 +185,17 @@ def ui_session_status() -> dict:
                 _ui_session_refreshing = False
         threading.Thread(target=refresh_status, daemon=True).start()
     return stale_answer or optimistic
+
+
+def accept_authenticated_session(remaining: int) -> None:
+    """Replace the engine-level UI cache immediately after a successful login."""
+    remaining = max(0, int(remaining or 0))
+    fresh = {"ok": True, "state": "valid", "remaining": remaining,
+             "remaining_human": sm.format_time(remaining),
+             "status": f"Session: valid, {sm.format_time(remaining)} remaining",
+             "_cached_at": time.time()}
+    _ui_session_cache.clear(); _ui_session_cache.update(fresh)
+    _save_ui_session_cache(fresh)
 
 
 def session_restart() -> dict:

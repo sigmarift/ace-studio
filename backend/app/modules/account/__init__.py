@@ -2,6 +2,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 from app.account import service
 from app.core.jobs import jobs
+from app.brain import engine
 
 PREFIX="/api/account-research"; router=APIRouter()
 
@@ -15,6 +16,9 @@ class SyncReq(BaseModel):
 def sync(req:SyncReq):
     try: service._quarter_bounds(req.quarter)
     except ValueError as e: raise HTTPException(400,str(e))
+    state = engine.ui_session_status()
+    if not state.get("ok") or state.get("state") != "valid":
+        raise HTTPException(409, "Account metrics sync waits until the BRAIN session is confirmed valid.")
     def task(progress,should_cancel): return service.sync_quarter(req.quarter,req.include_submitted_regular,progress,should_cancel)
     return {"job_id":jobs.submit("account-research-sync",task)}
 

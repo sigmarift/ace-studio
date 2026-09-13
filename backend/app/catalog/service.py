@@ -20,6 +20,35 @@ def _parse_ctx(key):
     return instrument, region, int(delay), universe
 
 
+def cached_account_options() -> list[dict]:
+    """Last successfully observed BRAIN option matrix, usable during transient API failures."""
+    with SessionLocal() as db:
+        row = db.get(M.AccountOptionCache, "active")
+        try:
+            return json.loads(row.payload_json or "[]") if row else []
+        except Exception:
+            return []
+
+
+def account_options(refresh: bool = False) -> list[dict]:
+    """Prefer a fresh/cached engine result and fall back to the durable database snapshot."""
+    try:
+        rows = engine.get_options(refresh=refresh).get("records", [])
+        if rows:
+            with SessionLocal() as db:
+                row = db.get(M.AccountOptionCache, "active")
+                payload = json.dumps(rows)
+                if row:
+                    row.payload_json = payload; row.updated_at = time.time()
+                else:
+                    db.add(M.AccountOptionCache(key="active", payload_json=payload, updated_at=time.time()))
+                db.commit()
+            return rows
+    except Exception:
+        pass
+    return cached_account_options()
+
+
 def _num(v, default=0.0):
     try: return float(v if v is not None else default)
     except (TypeError, ValueError): return default
@@ -102,7 +131,7 @@ def ingest_fields(instrument, region, delay, universe, dataset_id, rows):
 
 
 def plan(scope: dict) -> dict:
-    records = engine.get_options().get("records", [])
+    records = account_options()
     instruments = set(scope.get("instruments") or []); regions = set(scope.get("regions") or [])
     delays = {int(x) for x in (scope.get("delays") or [])}; universes = set(scope.get("universes") or [])
     contexts = []
@@ -307,7 +336,7 @@ def context_status(instrument, region, delay, universe, dataset_ids=None) -> dic
 
 def scope_matrix() -> dict:
     """Every account-valid context, annotated with durable local completeness."""
-    records = engine.get_options().get("records", [])
+    records = account_options()
     contexts = []
     for row in records:
         for universe in row.get("universes", []):

@@ -54,7 +54,9 @@ export function SessionProvider({ children }: { children: ReactNode }) {
              remaining_human: d.remaining_human || "", status: d.status || "",
              user_id: d.ok ? (d.user_id || v.user_id) : undefined, display_name: d.ok ? (d.display_name || v.display_name) : undefined }));
       if (!d.ok) profileLoaded.current = false;
-      if (d.ok && !profileLoaded.current) {
+      // UNKNOWN means a session file exists but BRAIN has not confirmed it. Do not launch account
+      // traffic from that optimistic state; wait for the quick status poll to report VALID.
+      if (d.ok && d.state === "valid" && !profileLoaded.current) {
         profileLoaded.current = true;
         api.get<any>("/session/profile").then(p => {
           if (!p?.error) {

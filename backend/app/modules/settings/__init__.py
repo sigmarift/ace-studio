@@ -177,9 +177,15 @@ def login_begin(req: LoginReq):
                              "fail with authentication errors. Wait for it to finish (or stop it), then log "
                              "in. Use “Log in anyway” only if you accept losing the running task.",
                     "job_running": len(running)}
-    return sm.begin_login(req.email, req.password)
+    result = sm.begin_login(req.email, req.password)
+    if result.get("state") == "done":
+        engine.accept_authenticated_session(result.get("remaining", 0))
+    return result
 
 
 @router.post("/login/complete")
 def login_complete():
-    return sm.complete_login()
+    result = sm.complete_login()
+    if result.get("state") == "done":
+        engine.accept_authenticated_session(result.get("remaining", 0))
+    return result

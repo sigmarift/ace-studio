@@ -67,7 +67,15 @@ def _guard(fn, *a, **k):
 
 @router.get("/options")
 def options(refresh: bool = False):
-    return _guard(engine.get_options, refresh)
+    # Options change infrequently and are needed to mount the whole workspace. A transient BRAIN
+    # response must not turn startup into a 500 when the last successful matrix is already local.
+    rows = catalog.account_options(refresh=refresh)
+    if rows:
+        return {"records": rows, "source": "local-fallback" if refresh else "cache"}
+    # First-run/offline state: keep workspace startup healthy and let the login/catalog screens
+    # explain what is missing. Retrying the same failing network call here only produced a 500.
+    return {"records": [], "source": "unavailable",
+            "warning": "Account options are not cached yet. Confirm the BRAIN session and refresh."}
 
 
 @router.get("/datasets")

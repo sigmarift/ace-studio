@@ -62,6 +62,31 @@ def _set_active(db, study_id):
     for row in db.scalars(select(M.TransferStudy).where(M.TransferStudy.active.is_(True))).all():
         row.active = row.id == study_id
 
+def _context_datasets(instrument, region, delay, universe):
+    """Mount a complete local catalog scope; fetch only when that exact scope is missing."""
+    status = catalog.context_status(instrument, region, delay, universe)
+    if status["datasets_ready"]:
+        return catalog.local_datasets(instrument, region, delay, universe), "local"
+    rows = engine.get_datasets(region=region, universe=universe, delay=delay, instrument_type=instrument)
+    catalog.ingest_datasets(instrument, region, delay, universe, rows)
+    return rows, "brain"
+
+def _context_fields(instrument, region, delay, universe, dataset_ids):
+    """Mount fields only when every requested dataset has a completed local field sync."""
+    status = catalog.context_status(instrument, region, delay, universe, dataset_ids)
+    if status["fields_ready"]:
+        return catalog.local_fields(dataset_ids, instrument, region, delay, universe), "local"
+    df,_ = engine.fetch_fields(dataset_ids, region=region, universe=universe, delay=delay,
+                               instrument_type=instrument, data_type="ALL", search="")
+    cols=[c for c in ("id","description","type","alphaCount","dateCoverage","coverage","is_virgin","dataset_id","startDate","endDate","lastUpdated","frequency") if df is not None and c in df.columns]
+    values=engine._json_safe(df[cols].to_dict(orient="records")) if df is not None and not df.empty else []
+    by_ds={}
+    for value in values:
+        did=str(value.get("dataset_id") or (dataset_ids[0] if len(dataset_ids)==1 else "")); value["dataset_id"]=did
+        value["prefix"]=str(value.get("id","")).split("_",1)[0].lower(); by_ds.setdefault(did,[]).append(value)
+    for did,items in by_ds.items(): catalog.ingest_fields(instrument,region,delay,universe,did,items)
+    return values, "brain"
+
 def _save_study(req: StudySave):
     now=time.time()
     with SessionLocal() as db:
@@ -108,24 +133,16 @@ def _run_study(study_id:int, stage:str, progress, should_cancel):
             progress(total=len(contexts),done=i+1,message=f"restored {region} D{delay} from checkpoint")
         else:
             progress(total=len(contexts),done=i,message=f"{stage} · {region} D{delay} · {universe}")
-            datasets=engine.get_datasets(region=region,universe=universe,delay=delay,instrument_type=instrument)
-            catalog.ingest_datasets(instrument,region,delay,universe,datasets)
+            datasets, source = _context_datasets(instrument,region,delay,universe)
             if stage=="datasets": values=datasets
             else:
                 chosen=[x for x in selected if any(str(d.get("id"))==x for d in datasets)]
                 if not chosen: raise RuntimeError(f"Selected datasets are unavailable in {region} D{delay}.")
-                df,_=engine.fetch_fields(chosen,region=region,universe=universe,delay=delay,instrument_type=instrument,data_type="ALL",search="")
-                cols=[c for c in ("id","description","type","alphaCount","dateCoverage","coverage","is_virgin","dataset_id","startDate","endDate","lastUpdated","frequency") if df is not None and c in df.columns]
-                values=engine._json_safe(df[cols].to_dict(orient="records")) if df is not None and not df.empty else []
-                by_ds={}
-                for value in values:
-                    did=str(value.get("dataset_id") or (chosen[0] if len(chosen)==1 else "")); value["dataset_id"]=did
-                    value["prefix"]=str(value.get("id","")).split("_",1)[0].lower(); by_ds.setdefault(did,[]).append(value)
-                for did,items in by_ds.items(): catalog.ingest_fields(instrument,region,delay,universe,did,items)
+                values, source = _context_fields(instrument,region,delay,universe,chosen)
             bucket[key]=values
             with SessionLocal() as db:
                 live=db.get(M.TransferStudy,study_id); live.checkpoints_json=json.dumps(checkpoints); live.updated_at=time.time(); db.commit()
-            progress(total=len(contexts),done=i+1)
+            progress(total=len(contexts),done=i+1,message=f"mounted {region} D{delay} from {source}")
         maps.append({str(x.get("id")):x for x in values if x.get("id")})
     if len(maps)!=len(contexts): return {"cancelled":True,"contexts":resolved}
     common=set.intersection(*(set(x) for x in maps)) if maps else set()
@@ -150,13 +167,11 @@ def _common_research(req:CommonReq,progress,should_cancel):
         if should_cancel(): break
         region,delay,universe=engine.valid_combo(req.instrument,raw.region,raw.delay,raw.universe or "TOP3000")
         contexts.append({"region":region,"delay":delay,"universe":universe})
-        rows=engine.get_datasets(region=region,universe=universe,delay=delay,instrument_type=req.instrument)
-        catalog.ingest_datasets(req.instrument,region,delay,universe,rows)
+        rows,_source=_context_datasets(req.instrument,region,delay,universe)
         dataset_maps.append({str(x.get("id")):x for x in rows if x.get("id")})
         if req.stage=="fields":
             chosen=[x for x in req.dataset_ids if x in dataset_maps[-1]]
-            df,_=engine.fetch_fields(chosen,region=region,universe=universe,delay=delay,instrument_type=req.instrument,data_type="ALL",search="")
-            values=engine._json_safe(df.to_dict(orient="records")) if df is not None and not df.empty else []
+            values,_source=_context_fields(req.instrument,region,delay,universe,chosen)
             field_maps.append({str(x.get("id")):x for x in values if x.get("id")})
         progress(total=len(req.contexts),done=i+1)
     common_ds=set.intersection(*(set(x) for x in dataset_maps)) if dataset_maps else set()
@@ -303,17 +318,7 @@ NOTES = {
 def info():
     # Account options are persisted so every known market is available immediately on a later
     # visit, even while the BRAIN session is being renewed. A successful refresh replaces cache.
-    try:
-        opts = engine.get_options().get("records", [])
-        with SessionLocal() as db:
-            cached = db.get(M.AccountOptionCache, "active")
-            if cached: cached.payload_json=json.dumps(opts); cached.updated_at=time.time()
-            else: db.add(M.AccountOptionCache(key="active",payload_json=json.dumps(opts),updated_at=time.time()))
-            db.commit()
-    except Exception:
-        with SessionLocal() as db:
-            cached=db.get(M.AccountOptionCache,"active")
-            opts=_loads(cached.payload_json,[]) if cached else []
+    opts = catalog.account_options()
     # region -> {delays, universes, neutralizations}
     reg: dict = {}
     for r in opts:
