@@ -19,7 +19,7 @@ export function LoginGate() {
   );
 }
 
-function LoginModal({ blocking, renewing, onClose, onDone }: { blocking: boolean; renewing:boolean; onClose: () => void; onDone: () => Promise<void> }) {
+function LoginModal({ blocking, renewing, onClose, onDone }: { blocking: boolean; renewing:boolean; onClose: () => void; onDone: (remaining?:number) => Promise<void> }) {
   const { toast, toastErr } = useToast();
   const [email, setEmail] = useState("");
   const [pass, setPass] = useState("");
@@ -36,7 +36,7 @@ function LoginModal({ blocking, renewing, onClose, onDone }: { blocking: boolean
     setBusy(false);
     if(r.job_running&&!force){if(window.confirm(`${r.error}\n\nThe session guard has requested cancellation. Continue with re-login?`))return begin(true)}
     if (r.error) { setMsg(""); return toastErr(r.error); }
-    if (r.state === "done") { setMsg("Logged in — session saved."); toast("Logged in."); await onDone(); return void onClose(); }
+    if (r.state === "done") { setMsg("Logged in — session saved."); toast("Logged in."); await onDone(Number(r.remaining)||undefined); return void onClose(); }
     if (r.state === "biometrics" && r.url) {
       setUrl(r.url);
       setMsg("Biometrics required. Open the link below, complete it in your browser, then click Finish login.");
@@ -51,7 +51,7 @@ function LoginModal({ blocking, renewing, onClose, onDone }: { blocking: boolean
     const r = await api.post<any>("/settings/login/complete");
     setBusy(false);
     if (r.error) { setMsg(""); return toastErr(r.error); }
-    if (r.state === "done") { toast("Logged in."); await onDone(); return void onClose(); }
+    if (r.state === "done") { toast("Logged in."); await onDone(Number(r.remaining)||undefined); return void onClose(); }
     setMsg(r.message || "Biometrics not finished yet — complete it in the browser, then click Finish again.");
   }
 

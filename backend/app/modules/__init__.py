@@ -23,6 +23,7 @@ ENABLED = [
     "settings",
     "strategy",
     "operators",
+    "regions",
     "update",
     "support",
 ]

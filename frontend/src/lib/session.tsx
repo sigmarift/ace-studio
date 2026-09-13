@@ -20,7 +20,7 @@ interface SessionCtx {
   loginOpen: boolean;
   openLogin: () => void;
   closeLogin: () => void;
-  refresh: () => Promise<void>;
+  refresh: (immediateRemaining?: number) => Promise<void>;
 }
 
 const EMPTY: SessionState = { ok: false, state: "loading", remaining: 0, remaining_human: "", status: "" };
@@ -34,7 +34,15 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const expiryWarned = useRef(false);
   const profileLoaded = useRef(false);
 
-  const refresh = async () => {
+  const refresh = async (immediateRemaining?: number) => {
+    // Login responses already contain BRAIN's authoritative lifetime. Paint it immediately while
+    // the status request fills in the remaining metadata, instead of leaving the expired timer up.
+    if (typeof immediateRemaining === "number" && immediateRemaining > 0) {
+      setS(v => ({ ...v, ok: true, state: "valid", remaining: immediateRemaining,
+        remaining_human: "", status: "Session refreshed" }));
+      setLoading(false);
+      expiryWarned.current = false;
+    }
     const d = await api.get<any>("/session/status");
     // A 404/degraded backend returns { error } — treat that as "not logged in" rather than crashing.
     if (d?.error || typeof d?.ok !== "boolean") {

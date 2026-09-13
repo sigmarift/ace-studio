@@ -75,6 +75,19 @@ _login_lock = threading.Lock()          # single-flight: only one login at a tim
 _state = {"session": None}
 
 
+def _adopt_session(s, remaining: int) -> None:
+    """Install a freshly authenticated session and replace every cached expiry value.
+
+    Login already receives the authoritative lifetime from BRAIN.  Recording it here makes the
+    next UI status request local and prevents the previous session's five-minute probe cache from
+    leaking into the new countdown.
+    """
+    now = time.time()
+    remaining = max(0, int(remaining or 0))
+    _state.update(session=s, last_state=VALID, last_probe_ts=now,
+                  expiry_epoch=now + remaining, last_remaining=remaining)
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # Formatting
 # ─────────────────────────────────────────────────────────────────────────────
@@ -359,9 +372,10 @@ def begin_login(email: str = None, password: str = None) -> dict:
 
         if r.status_code == 201 or r.status_code // 100 == 2:
             _save_pkl(s)
-            _state["session"] = s
+            remaining = ace.check_session_timeout(s)
+            _adopt_session(s, remaining)
             plog.info("session", "Logged in directly — session saved.")
-            return {"state": "done", "remaining": ace.check_session_timeout(s)}
+            return {"state": "done", "remaining": remaining}
 
         if r.status_code == 401:
             if r.headers.get("WWW-Authenticate") == "persona":
@@ -399,11 +413,12 @@ def complete_login() -> dict:
             return {"state": "error", "message": f"Confirmation request failed: {e}"}
         if r.status_code == 201:
             _save_pkl(s)
-            _state["session"] = s
+            remaining = ace.check_session_timeout(s)
+            _adopt_session(s, remaining)
             _pending["session"] = None
             _pending["location"] = None
             plog.info("session", "Biometrics confirmed — session saved.")
-            return {"state": "done", "remaining": ace.check_session_timeout(s)}
+            return {"state": "done", "remaining": remaining}
         plog.warn("session", "Biometrics not finished yet — complete it in the browser, then click Finish again.")
         return {"state": "pending",
                 "message": "Biometrics not complete yet. Finish in the browser, then retry."}

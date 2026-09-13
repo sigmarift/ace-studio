@@ -30,12 +30,14 @@ import { StrategyLab } from "../features/strategy/StrategyLab";
 import { TemplateStudio } from "../features/templates/TemplateStudio";
 import { CatalogSync } from "../features/catalog/CatalogSync";
 import { ResearchFootprint } from "../features/account/ResearchFootprint";
+import { RegionAtlas } from "../features/regions/RegionAtlas";
 
 const SCREENS: Record<string, ComponentType> = {
   "/": CommandCenter,
   "/data": DataExplorer,
   "/catalog": CatalogSync,
   "/account-research": ResearchFootprint,
+  "/regions": RegionAtlas,
   "/generate": Generation,
   "/simulate": Simulation,
   "/evolution": EvolutionLab,
