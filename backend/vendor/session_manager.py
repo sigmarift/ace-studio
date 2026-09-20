@@ -322,7 +322,10 @@ def ui_session() -> dict:
         _state["session"] = s
         exp = _state.get("expiry_epoch")
         rem = max(0, int(exp - time.time())) if exp else _state.get("last_remaining", 0)
-        return {"ok": True, "state": "unknown", "remaining": rem}
+        # UNKNOWN is reusable by established backend workers during a transient network failure,
+        # but it is not authentication evidence for mounting a new UI workspace. Only a live
+        # VALID probe may cross the frontend authentication boundary.
+        return {"ok": False, "state": "unknown", "remaining": rem}
     return {"ok": False, "state": "expired", "remaining": 0}
 
 

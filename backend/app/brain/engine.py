@@ -95,10 +95,16 @@ def _signed_out_status() -> dict:
 
 
 def _load_ui_session_cache() -> dict:
-    """Load non-secret, last-verified timing data so restarts never begin at zero."""
+    """Load only non-authorizing session state from an earlier process.
+
+    A cached user id or a previously valid countdown is useful display metadata, but neither can
+    prove that the current BRAIN token is still accepted. A new backend process must perform one
+    live validation before returning ``ok: true`` to the workspace.
+    """
     try:
         saved = json.loads(_UI_SESSION_FILE.read_text(encoding="utf-8"))
-        if isinstance(saved, dict) and saved.get("state") in {"valid", "unknown", "expired"}:
+        if isinstance(saved, dict) and saved.get("state") in {"unknown", "expired"}:
+            saved["ok"] = False
             return saved
     except Exception:
         pass
