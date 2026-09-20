@@ -1,6 +1,12 @@
 {
-  "version": 1,
-  "keys": {},
+  "keys": {
+    "ace-1ef5fa3ade8ae539": {
+      "not_before_sequence": 1,
+      "public_key": "6694bb15dbfff385db3365cb0ad69a383d81c6d25793c08edce48759d2f42378",
+      "status": "active"
+    }
+  },
+  "note": "Fail-closed after signing-key rotation. Run `python package.py keygen --pin` on the maintainer machine, review and commit only the PUBLIC key record. Never commit the private seed.",
   "revoked": [],
-  "note": "Fail-closed after signing-key rotation. Run `python package.py keygen --pin` on the maintainer machine, review and commit only the PUBLIC key record. Never commit the private seed."
+  "version": 1
 }
