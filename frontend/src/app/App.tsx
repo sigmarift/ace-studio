@@ -132,7 +132,8 @@ function WorkspaceShell() {
           </main>
           <footer className="shell-foot">
             <span>ACE Studio</span><span className="sep">·</span>
-            <span>Local Alpha Research Studio</span>
+            <span>Created by <b>Fred Mwaniki</b></span><span className="sep">·</span>
+            <span>Local Alpha Research Lab</span>
             <span className="right">Happy Research ✦ · Let's Shine Together!</span>
           </footer>
         </div>

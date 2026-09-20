@@ -544,7 +544,7 @@ Data Catalog includes an account-wide category crawler with three modes. **Every
 
 ## Finalization
 
-The Research-OS blueprint is code-complete. **v2.3.3** keeps the full v2.3.x research surface and makes Sign out & lock a true persisted-session teardown: neutralization `NONE` is excluded from Preview and Live Evolution, while every remaining region-valid neutralization receives equal-priority balanced exposure. Release-certification gates and their status are tracked in `docs/ACE_STUDIO_FINALIZATION_CHECKLIST.md`; current release notes are in [`docs/RELEASE_2.3.3.md`](docs/RELEASE_2.3.3.md). Historical release notes remain under `docs/` for migration/debugging context.
+The Research Lab blueprint is code-complete. **v2.3.4** keeps the full v2.3.x research surface, adds creator attribution and Creator Corner, and retains the hardened session and signed-update behavior from v2.3.3. Release-certification gates and their status are tracked in `docs/ACE_STUDIO_FINALIZATION_CHECKLIST.md`; current release notes are in [`docs/RELEASE_2.3.4.md`](docs/RELEASE_2.3.4.md). Historical release notes remain under `docs/` for migration/debugging context.
 
 
 

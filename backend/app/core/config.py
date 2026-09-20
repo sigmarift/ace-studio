@@ -47,7 +47,7 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="ACE_", env_file=".env", extra="ignore")
 
     app_name: str = "ACE Studio"
-    version: str = "2.3.3"
+    version: str = "2.3.4"
 
     host: str = "127.0.0.1"
     # v2 runs on 8766 so it never collides with the legacy studio/ app on 8765.

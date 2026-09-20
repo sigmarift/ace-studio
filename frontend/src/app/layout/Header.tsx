@@ -6,6 +6,7 @@ import { useSession } from "../../lib/session";
 import { THEMES, useTheme } from "../../lib/useTheme";
 import { HeaderJobs } from "../HeaderJobs";
 import { SupportModal } from "../../features/support/SupportModal";
+import { CreatorBubble } from "../CreatorBubble";
 import type { NavGroup } from "../types";
 
 export function Header({ nav }: { nav: NavGroup[] }) {
@@ -27,6 +28,7 @@ export function Header({ nav }: { nav: NavGroup[] }) {
     {upd.available?<button className="ctx-chip" onClick={()=>navigate("/settings")} style={{cursor:"pointer",borderColor:"var(--acc)",color:"var(--acc)"}}>⬆ Update {upd.latest}</button>:null}
     <HeaderJobs/>
     <label className="eye-theme" title="Choose a calm research background"><span>◉</span><select value={theme} onChange={e=>setTheme(e.target.value)}>{THEMES.map(t=><option key={t.id} value={t.id}>{t.label}</option>)}</select></label>
+    <CreatorBubble/>
     <button className="icon-btn" onClick={()=>setSupportOpen(true)} title="Report an issue" aria-label="Report an issue">?</button>
     <SupportModal open={supportOpen} onClose={()=>setSupportOpen(false)}/>
     <div className="profile-menu">

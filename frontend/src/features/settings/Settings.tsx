@@ -10,7 +10,7 @@ const LLM_PROVIDERS: Record<string, string> = {
   groq: "Groq", huggingface: "Hugging Face", openrouter: "OpenRouter", mistral: "Mistral",
   together: "Together AI", xai: "xAI (Grok)",
 };
-type Section = "workspace" | "ai" | "data";
+type Section = "workspace" | "ai" | "data" | "about";
 
 export function Settings() {
   const { toast, toastErr } = useToast();
@@ -65,6 +65,7 @@ export function Settings() {
       <button className={section==="workspace"?"on":""} onClick={()=>setSection("workspace")}><b>Workspace</b><small>appearance · tags · updates</small></button>
       <button className={section==="ai"?"on":""} onClick={()=>setSection("ai")}><b>AI & Models</b><small>provider · model · keys</small></button>
       <button className={section==="data"?"on":""} onClick={()=>setSection("data")}><b>Data & Maintenance</b><small>backup · storage · cleanup</small></button>
+      <button className={section==="about"?"on":""} onClick={()=>setSection("about")}><b>About</b><small>creator · product · release</small></button>
     </nav>
 
     <div className="settings-stage">
@@ -83,6 +84,11 @@ export function Settings() {
         <section className="settings-card settings-card-wide storage-card"><header><span className="settings-icon">▣</span><div><small>LOCAL DATA</small><h2>Storage & backup</h2><p>ACE's research ledger is local. Back it up before major experiments or upgrades.</p></div><span className="settings-pill">{(databaseBytes/1048576).toFixed(1)} MB</span></header><div className="storage-layout"><div className="storage-primary"><b>{storageRows.reduce((a,[,n])=>a+n,0).toLocaleString()}</b><span>local records across {storageRows.length} groups</span><div className="settings-actions"><a className="btn" href="/api/settings/storage/backup">Back up database</a><button className="btn ghost" onClick={maintain}>Optimize database</button></div></div><div className="storage-card-list">{storageRows.map(([group,count])=><div key={group}><span><b>{group.replace(/_/g," ")}</b><small>{count.toLocaleString()} records</small></span><button className="text-action" onClick={()=>clearStorage(group)}>Clear</button></div>)}</div></div></section>
         <section className="settings-card"><header><span className="settings-icon">⌫</span><div><small>RESULT CLEANUP</small><h2>Prune weak rows</h2><p>Delete low-metric result rows without changing the underlying candidate definitions.</p></div></header><div className="settings-form-grid"><label className="fld"><span>Sharpe floor</span><NumberInput min={0} fallback={0.5} step="0.1" value={pruneSharpe} onChange={setPruneSharpe}/></label><label className="fld"><span>Fitness floor</span><NumberInput min={0} fallback={0.5} step="0.1" value={pruneFit} onChange={setPruneFit}/></label></div><footer><button className="btn ghost" onClick={pruneResults}>Prune result rows</button></footer></section>
         <section className="settings-card danger-card"><header><span className="settings-icon">!</span><div><small>RESET</small><h2>Reset research workspace</h2><p>Deletes local catalog, results, prompts and research history. API keys are not affected.</p></div></header><div className="danger-copy">This is destructive and cannot be undone. Create a database backup first if you may need the current research state.</div><footer><button className="btn ghost danger" onClick={resetAll}>Reset research data</button></footer></section>
+      </>:null}
+
+      {section==="about"?<>
+        <section className="settings-card settings-card-wide creator-card"><header><span className="settings-icon">ACE</span><div><small>CREATOR</small><h2>Created by Fred Mwaniki</h2><p>ACE Studio was designed as a connected local research workspace for WorldQuant BRAIN consultants—from data discovery and economic reasoning to simulation evidence and portfolio decisions.</p></div><span className="settings-pill">Independent project</span></header><div className="creator-profile"><div><span>PRODUCT</span><b>ACE Studio</b><small>Alpha Research Lab</small></div><div><span>CREATOR</span><b>Fred Mwaniki</b><small>WorldQuant BRAIN consultant</small></div><div><span>PRINCIPLE</span><b>Research with continuity</b><small>Data → Hypothesis → Evidence → Portfolio</small></div></div><footer><span className="settings-note">Built to help consultants conduct careful, reproducible and locally controlled alpha research.</span></footer></section>
+        <section className="settings-card settings-card-wide"><header><span className="settings-icon">i</span><div><small>PRODUCT INFORMATION</small><h2>Local-first research software</h2><p>Your research workspace and stored work remain local. ACE connects deliberately to BRAIN, configured AI providers and the signed update service.</p></div>{upd?.current?<span className="settings-pill">Version {upd.current}</span>:null}</header><div className="about-facts"><span><b>Workspace</b>Local research database</span><span><b>Authentication</b>Your BRAIN session</span><span><b>AI</b>Your configured provider keys</span><span><b>Updates</b>Signed ACE Studio releases</span></div></section>
       </>:null}
     </div>
   </div>;

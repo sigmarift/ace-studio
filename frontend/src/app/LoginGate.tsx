@@ -27,7 +27,7 @@ export function AuthLanding({ checking = false }: { checking?: boolean }) {
       <div className="auth-ambient auth-ambient-b" />
       <section className="auth-copy">
         <div className="auth-brand"><Wordmark markSize={38} fontSize={22} /></div>
-        <span className="auth-kicker">ALPHA RESEARCH OPERATING SYSTEM</span>
+        <span className="auth-kicker">ALPHA RESEARCH LAB</span>
         <h1>From research idea<br/>to measured alpha evidence.</h1>
         <p>Explore BRAIN data, compose hypotheses, generate and simulate FastExpr alphas, evolve research families, and build diversified portfolios in one local workspace.</p>
         <div className="auth-capabilities">
@@ -37,12 +37,13 @@ export function AuthLanding({ checking = false }: { checking?: boolean }) {
           <span><i>04</i> Analyse & diversify</span>
         </div>
         <div className="auth-trust"><span>●</span> Your research workspace remains locked until a BRAIN session is active.</div>
+        <div className="auth-creator"><span>CREATED BY</span><b>Fred Mwaniki</b><small>WorldQuant BRAIN consultant · Independent research software creator</small></div>
       </section>
 
       <section className="auth-visual" aria-label="ACE Studio product preview">
         <img src="/ace-studio-landing-visual.png" alt="ACE Studio research workspace preview" />
         <div className="auth-visual-glass">
-          <span>Research OS</span><b>Data → Hypothesis → Evidence → Portfolio</b>
+          <span>Research Lab</span><b>Data → Hypothesis → Evidence → Portfolio</b>
           <small>Local-first workspace · BRAIN-authenticated research</small>
         </div>
       </section>
@@ -50,7 +51,7 @@ export function AuthLanding({ checking = false }: { checking?: boolean }) {
       <aside className="auth-card">
         <header><span>{checking ? "VERIFYING SESSION" : "SECURE WORKSPACE"}</span><h2>{checking ? "Checking your BRAIN session…" : "Sign in to continue"}</h2><p>{checking ? "ACE Studio is verifying the persisted session before loading any research data." : "Authenticate with WorldQuant BRAIN. If biometrics are required, ACE opens the verification page in your browser."}</p></header>
         {checking ? <div className="auth-checking"><span className="spin"/><b>Verifying</b>{slow ? <><small>BRAIN is responding slowly. Your saved login has not been discarded.</small><button className="btn ghost" onClick={() => { setSlow(false); void refresh(); }}>Retry verification</button></> : null}</div> : <BrainLoginForm onDone={refresh}/>}
-        <footer><span>ACE Studio v2.3.3</span><span>Session-gated · Local research state</span></footer>
+        <footer><span>ACE Studio v2.3.4 · Fred Mwaniki</span><span>Session-gated · Local research state</span></footer>
       </aside>
     </main>
   );
