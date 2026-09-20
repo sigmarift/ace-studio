@@ -20,6 +20,7 @@ FORBIDDEN_ROOT_DIRS={"data",".git",".venv","node_modules","__pycache__",".pytest
 FORBIDDEN_NAMES={"session.pkl","ace.log","ace_studio.log","update_token.txt","support_token.txt",
                  ".env",".ace_studio_keys.zip","ace_ed25519.key"}
 FORBIDDEN_SUFFIXES={".db",".sqlite",".sqlite3",".wal",".shm",".pem",".key",".log"}
+PUBLIC_CERTIFICATE_ASSETS={"_internal/certifi/cacert.pem"}
 
 
 def _sha256(path:Path)->str:
@@ -65,11 +66,13 @@ def trust_status()->dict:
 
 
 def _forbidden(rel:str)->str|None:
+    normalized=rel.replace("\\","/").lower()
     p=Path(rel);parts=p.parts
     if parts and parts[0] in FORBIDDEN_ROOT_DIRS:return f"forbidden runtime directory: {parts[0]}"
     name=p.name.lower()
     if name in {x.lower() for x in FORBIDDEN_NAMES}:return f"forbidden runtime/private file: {p.name}"
-    if any(name.endswith(x) for x in FORBIDDEN_SUFFIXES):return f"forbidden runtime/private suffix: {p.suffix}"
+    if any(name.endswith(x) for x in FORBIDDEN_SUFFIXES) and normalized not in PUBLIC_CERTIFICATE_ASSETS:
+        return f"forbidden runtime/private suffix: {p.suffix}"
     if "private" in name and "key" in name:return "private-key-like filename"
     if re.search(r"(^|[_-])(token|secret|password)([_-]|\.|$)",name):return "credential-like filename"
     return None

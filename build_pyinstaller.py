@@ -84,6 +84,10 @@ def run_pyinstaller() -> Path:
         "--collect-all=openai",
         "--collect-all=google",
         "--collect-submodules=pydantic",
+        # SDK distributions ship extensive internal test suites. They are not runtime features,
+        # substantially slow analysis, and can pull pytest into the end-user package.
+        "--exclude-module=google.genai.tests",
+        "--exclude-module=pytest",
     ]
     for m in VENDOR_MODULES:
         if (VENDOR / f"{m}.py").exists():
