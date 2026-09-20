@@ -43,7 +43,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       setLoading(false);
       expiryWarned.current = false;
     }
-    const d = await api.get<any>("/session/status");
+    const d = await api.getTimed<any>("/session/status", 12000);
     // A 404/degraded backend returns { error } — treat that as "not logged in" rather than crashing.
     if (d?.error || typeof d?.ok !== "boolean") {
       setS({ ok: false, state: "none", remaining: 0, remaining_human: "", status: d?.error || "" });

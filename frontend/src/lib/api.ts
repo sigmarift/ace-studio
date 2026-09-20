@@ -4,18 +4,24 @@
 
 export type ApiResult<T> = T & { error?: string };
 
-async function request<T = any>(path: string, init?: RequestInit): Promise<ApiResult<T>> {
+async function request<T = any>(path: string, init?: RequestInit, timeoutMs = 0): Promise<ApiResult<T>> {
   let res: Response;
   const requestId=crypto.randomUUID();
+  const controller = timeoutMs > 0 && !init?.signal ? new AbortController() : null;
+  const timeout = controller ? window.setTimeout(() => controller.abort(), timeoutMs) : null;
   window.dispatchEvent(new CustomEvent("ace-api-start",{detail:requestId}));
   try {
     res = await fetch(`/api${path}`, {
       headers: { "Content-Type": "application/json" },
       ...init,
+      signal: init?.signal ?? controller?.signal,
     });
-  } catch {
-    return { error: "network error — is the ACE Studio server running?" } as ApiResult<T>;
+  } catch (error) {
+    return { error: error instanceof DOMException && error.name === "AbortError"
+      ? "BRAIN session verification is taking longer than expected. Retry without restarting ACE Studio."
+      : "network error — is the ACE Studio server running?" } as ApiResult<T>;
   } finally {
+    if (timeout !== null) window.clearTimeout(timeout);
     window.dispatchEvent(new CustomEvent("ace-api-end",{detail:requestId}));
   }
   const text = await res.text();
@@ -46,9 +52,11 @@ async function upload<T = any>(path: string, form: FormData): Promise<ApiResult<
 
 export const api = {
   get: <T = any>(path: string) => request<T>(path),
+  getTimed: <T = any>(path: string, timeoutMs: number) => request<T>(path, undefined, timeoutMs),
   post: <T = any>(path: string, body?: unknown) =>
     request<T>(path, { method: "POST", body: JSON.stringify(body ?? {}) }),
+  postTimed: <T = any>(path: string, body: unknown, timeoutMs: number) =>
+    request<T>(path, { method: "POST", body: JSON.stringify(body ?? {}) }, timeoutMs),
   del: <T = any>(path: string) => request<T>(path, { method: "DELETE" }),
   upload,
 };
-

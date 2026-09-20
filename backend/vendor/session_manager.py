@@ -55,6 +55,8 @@ MIN_REMAINING_SECONDS = int(os.environ.get("ACE_MIN_REMAINING_SECONDS", "600"))
 PROBE_RETRIES = int(os.environ.get("ACE_PROBE_RETRIES", "3"))
 PROBE_BACKOFF = float(os.environ.get("ACE_PROBE_BACKOFF", "3.0"))
 PROBE_TIMEOUT = float(os.environ.get("ACE_PROBE_TIMEOUT", "30.0"))
+UI_PROBE_TIMEOUT = float(os.environ.get("ACE_UI_PROBE_TIMEOUT", "8.0"))
+LOGIN_REQUEST_TIMEOUT = float(os.environ.get("ACE_LOGIN_REQUEST_TIMEOUT", "30.0"))
 # How long a VALID probe result is trusted before we ask BRAIN again. Between probes the UI's
 # status polling computes the remaining time LOCALLY from the stored expiry (like reusing a
 # session in a notebook), so /session/status polls no longer hit BRAIN on every tick.
@@ -106,7 +108,7 @@ def format_time(seconds) -> str:
 # Probe — the one place that distinguishes "expired" from "unreachable"
 # ─────────────────────────────────────────────────────────────────────────────
 
-def _probe(s) -> tuple[str, int]:
+def _probe(s, *, retries: int | None = None, timeout: float | None = None) -> tuple[str, int]:
     """
     Return (state, seconds_remaining).
 
@@ -116,12 +118,15 @@ def _probe(s) -> tuple[str, int]:
     never forces a re-login.
     """
     url = ace.brain_api_url + "/authentication"
-    for attempt in range(PROBE_RETRIES):
+    attempts = PROBE_RETRIES if retries is None else max(1, int(retries))
+    request_timeout = PROBE_TIMEOUT if timeout is None else max(1.0, float(timeout))
+    for attempt in range(attempts):
         try:
-            r = s.get(url, timeout=PROBE_TIMEOUT)
+            r = s.get(url, timeout=request_timeout)
         except Exception as e:  # noqa: BLE001 - any transport error is "unknown"
             logger.debug("Session probe attempt %d transport error: %s", attempt + 1, e)
-            time.sleep(PROBE_BACKOFF * (attempt + 1))
+            if attempt + 1 < attempts:
+                time.sleep(PROBE_BACKOFF * (attempt + 1))
             continue
 
         if r.status_code == 401:
@@ -133,12 +138,14 @@ def _probe(s) -> tuple[str, int]:
                 return (VALID, expiry)
             except Exception as e:  # noqa: BLE001
                 logger.debug("Session probe 2xx but unparseable body: %s", e)
-                time.sleep(PROBE_BACKOFF * (attempt + 1))
+                if attempt + 1 < attempts:
+                    time.sleep(PROBE_BACKOFF * (attempt + 1))
                 continue
 
         # 5xx / unexpected status — treat as transient
         logger.debug("Session probe attempt %d got status %s", attempt + 1, r.status_code)
-        time.sleep(PROBE_BACKOFF * (attempt + 1))
+        if attempt + 1 < attempts:
+            time.sleep(PROBE_BACKOFF * (attempt + 1))
 
     return (UNKNOWN, 0)
 
@@ -155,7 +162,9 @@ def _cached_probe(s) -> tuple[str, int]:
         remaining = int(exp - now)
         if remaining > 90 and (now - last) < PROBE_TTL:
             return (VALID, remaining)            # served locally — no BRAIN request
-    state, remaining = _probe(s)
+    # UI status must stay responsive. One bounded request distinguishes an explicit 401 from a
+    # transient network problem; UNKNOWN keeps the saved session and can be retried later.
+    state, remaining = _probe(s, retries=1, timeout=UI_PROBE_TIMEOUT)
     _state["last_probe_ts"] = now
     _state["last_state"] = state
     if state == VALID:
@@ -371,7 +380,7 @@ def begin_login(email: str = None, password: str = None) -> dict:
         try:
             s = ace.SingleSession()
             s.auth = ace.get_credentials()
-            r = s.post(ace.brain_api_url + "/authentication")
+            r = s.post(ace.brain_api_url + "/authentication", timeout=LOGIN_REQUEST_TIMEOUT)
         except Exception as e:  # noqa: BLE001
             plog.error("session", f"Authentication request failed: {e}. Check your internet and try again.")
             return {"state": "error",
@@ -381,7 +390,9 @@ def begin_login(email: str = None, password: str = None) -> dict:
 
         if r.status_code == 201 or r.status_code // 100 == 2:
             _save_pkl(s)
-            remaining = ace.check_session_timeout(s)
+            state, remaining = _probe(s, retries=1, timeout=UI_PROBE_TIMEOUT)
+            if state != VALID:
+                remaining = 3600
             _adopt_session(s, remaining)
             plog.info("session", "Logged in directly — session saved.")
             return {"state": "done", "remaining": remaining}
@@ -416,13 +427,18 @@ def complete_login() -> dict:
             plog.warn("session", "Finish login clicked but no login is in progress — click Begin login first.")
             return {"state": "error", "message": "No login in progress. Click Begin login first."}
         try:
-            r = s.post(location)
+            r = s.post(location, timeout=LOGIN_REQUEST_TIMEOUT)
         except Exception as e:  # noqa: BLE001
             plog.error("session", f"Biometrics confirmation failed: {e}")
             return {"state": "error", "message": f"Confirmation request failed: {e}"}
         if r.status_code == 201:
             _save_pkl(s)
-            remaining = ace.check_session_timeout(s)
+            # The 201 itself proves that biometrics succeeded. Use one short authenticated probe
+            # for the exact expiry; if that endpoint is temporarily slow, adopt a conservative
+            # lifetime and let normal status polling refine it without trapping the login UI.
+            state, remaining = _probe(s, retries=1, timeout=UI_PROBE_TIMEOUT)
+            if state != VALID:
+                remaining = 3600
             _adopt_session(s, remaining)
             _pending["session"] = None
             _pending["location"] = None

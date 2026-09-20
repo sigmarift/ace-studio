@@ -15,6 +15,12 @@ type LoginFormProps = {
 /** Full-screen auth surface. The research app is not mounted behind this page. */
 export function AuthLanding({ checking = false }: { checking?: boolean }) {
   const { refresh } = useSession();
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    if (!checking) { setSlow(false); return; }
+    const timer = window.setTimeout(() => setSlow(true), 12000);
+    return () => window.clearTimeout(timer);
+  }, [checking]);
   return (
     <main className="auth-landing">
       <div className="auth-ambient auth-ambient-a" />
@@ -43,7 +49,7 @@ export function AuthLanding({ checking = false }: { checking?: boolean }) {
 
       <aside className="auth-card">
         <header><span>{checking ? "VERIFYING SESSION" : "SECURE WORKSPACE"}</span><h2>{checking ? "Checking your BRAIN session…" : "Sign in to continue"}</h2><p>{checking ? "ACE Studio is verifying the persisted session before loading any research data." : "Authenticate with WorldQuant BRAIN. If biometrics are required, ACE opens the verification page in your browser."}</p></header>
-        {checking ? <div className="auth-checking"><span className="spin"/><b>Verifying</b></div> : <BrainLoginForm onDone={refresh}/>} 
+        {checking ? <div className="auth-checking"><span className="spin"/><b>Verifying</b>{slow ? <><small>BRAIN is responding slowly. Your saved login has not been discarded.</small><button className="btn ghost" onClick={() => { setSlow(false); void refresh(); }}>Retry verification</button></> : null}</div> : <BrainLoginForm onDone={refresh}/>}
         <footer><span>ACE Studio v2.3.3</span><span>Session-gated · Local research state</span></footer>
       </aside>
     </main>
@@ -101,7 +107,7 @@ function BrainLoginForm({ onDone, compact = false, renewing = false }: LoginForm
 
   async function finish() {
     setBusy(true); setMsg("Confirming biometrics…");
-    const r = await api.post<any>("/settings/login/complete");
+    const r = await api.postTimed<any>("/settings/login/complete", {}, 35000);
     setBusy(false);
     if (r.error) { setMsg(""); return toastErr(r.error); }
     if (r.state === "done") { toast("Logged in.", "ok"); await onDone(Number(r.remaining) || undefined); return; }
