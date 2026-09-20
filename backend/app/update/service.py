@@ -40,8 +40,13 @@ def app_dir() -> Path | None:
 
 
 def _auth_token() -> str:
-    """Optional operator-supplied token for private release feeds; never read from packaged files."""
-    return os.environ.get("ACE_UPDATE_BEARER_TOKEN", "").strip()
+    """Token for private release feeds.
+
+    Environment configuration takes precedence, while existing ACE distributions retain their
+    local ``update_token.txt`` fallback. The swapper preserves that deployment file across updates.
+    """
+    return (os.environ.get("ACE_UPDATE_BEARER_TOKEN", "").strip()
+            or _cfg_text("update_token.txt", ""))
 
 
 def _state_path() -> Path | None:

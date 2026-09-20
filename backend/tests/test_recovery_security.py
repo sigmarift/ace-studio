@@ -122,3 +122,15 @@ def test_safe_extract_rejects_zip_path_traversal(tmp_path):
         try:service._safe_extract(z,tmp_path/'out')
         except RuntimeError as exc:assert 'path traversal' in str(exc)
         else:raise AssertionError('path traversal should be rejected')
+
+
+def test_private_release_token_uses_environment_then_preserved_install_file(monkeypatch, tmp_path):
+    from app.update import service
+
+    monkeypatch.delenv("ACE_UPDATE_BEARER_TOKEN", raising=False)
+    monkeypatch.setattr(service, "app_dir", lambda: tmp_path)
+    (tmp_path / "update_token.txt").write_text("local-release-token")
+    assert service._auth_token() == "local-release-token"
+
+    monkeypatch.setenv("ACE_UPDATE_BEARER_TOKEN", "environment-token")
+    assert service._auth_token() == "environment-token"
