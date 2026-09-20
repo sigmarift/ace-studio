@@ -31,6 +31,12 @@ class GenReq(BaseModel):
     economic_review: bool = True          # LLM 'does this make economic sense?' gate before results
     economic_min: int = 3                 # keep expressions scored >= this (1-5)
     allowed_operators: list[str] = []     # if set, generation may use ONLY these operators
+    experiment_id: str = ""
+    prompt_revision_id: int = 0
+    ensemble: bool = True
+    diversity_policy: str = "balanced"
+    novelty_pressure: float = 0.35
+    memory_policy: str = "adaptive"       # observe | adaptive | avoid_failed
 
 
 @router.post("/run")
@@ -39,13 +45,18 @@ def run(req: GenReq):
         raise HTTPException(400, "Select datafields first — generation is grounded in your data.")
 
     def task(progress, should_cancel):
-        return service.run_generation(
-            mode=req.mode, prompt=req.prompt, region=req.region, delay=req.delay,
+        fn = service.run_generation_ensemble if req.ensemble else service.run_generation
+        kwargs=dict(mode=req.mode, prompt=req.prompt, region=req.region, delay=req.delay,
             instrument=req.instrument, universe=req.universe, dataset_names=req.dataset_names,
             fields=req.fields, categories=req.categories, max_operators=req.max_operators,
             n=req.n, repair_rounds=req.repair_rounds, region_note=req.region_note,
             raw_prompt=req.raw_prompt, economic_review=req.economic_review,
             economic_min=req.economic_min, allowed_operators=req.allowed_operators, progress=progress)
+        if req.ensemble:
+            kwargs.update(experiment_id=req.experiment_id,prompt_revision_id=req.prompt_revision_id,
+                          diversity_policy=req.diversity_policy,novelty_pressure=req.novelty_pressure,
+                          memory_policy=req.memory_policy)
+        return fn(**kwargs)
 
     return {"job_id": jobs.submit("generate", task)}
 
@@ -82,7 +93,7 @@ def templatize(req: TemplatizeReq):
     return service.templatize(req.expression)
 
 
-class ValidateReq(BaseModel):
+class GenerateValidateReq(BaseModel):
     expressions: list[str]
     fields: list[dict] = []
     max_operators: int = 4
@@ -90,7 +101,7 @@ class ValidateReq(BaseModel):
 
 
 @router.post("/validate")
-def validate(req: ValidateReq):
+def validate(req: GenerateValidateReq):
     return service.validate_expressions(req.expressions, req.fields, req.max_operators, req.multi_field)
 
 
@@ -102,14 +113,18 @@ class TemplateExpandReq(BaseModel):
     vec_ops: list[str] = ["vec_avg", "vec_max", "vec_min", "vec_norm"]
     max_operators: int = 4
     multi_field: bool = False
-    max_combos: int = 0          # 0 = all possible combinations (bounded by a safety ceiling)
+    max_combos: int = 0          # field-binding combinations; 0 = all (bounded by a safety ceiling)
+    combination_strategy: str = "diverse_random"
+    random_seed: int = 731
+    max_fields: int = 0
 
 
 @router.post("/templates/expand")
 def templates_expand(req: TemplateExpandReq):
     return service.expand_templates(req.templates, req.field_ids, req.fields, req.vec_ops,
                                     req.max_operators, req.multi_field, req.max_combos,
-                                    field2_ids=req.field2_ids)
+                                    field2_ids=req.field2_ids, combination_strategy=req.combination_strategy,
+                                    random_seed=req.random_seed, max_fields=req.max_fields)
 
 
 class TemplateSuggestReq(BaseModel):
@@ -187,6 +202,29 @@ def saved_templates(limit: int = 100): return {"templates": service.list_templat
 def saved_template_revisions(asset_id:int): return {"revisions":service.template_revisions(asset_id)}
 
 
+@router.get("/templates/saved/{asset_id}/intelligence")
+def saved_template_intelligence(asset_id:int):
+    try: return service.template_intelligence(asset_id)
+    except ValueError as e: raise HTTPException(404,str(e))
+
+
+class TemplateOptimizeReq(BaseModel):
+    fields: list[dict] = []
+    region: str = ""
+    delay: int | None = None
+    universe: str = ""
+    n: int = 12
+    seed: int = 0
+
+
+@router.post("/templates/saved/{asset_id}/optimize-bindings")
+def optimize_saved_template_bindings(asset_id:int, req:TemplateOptimizeReq):
+    try:
+        return service.optimize_template_bindings(asset_id,req.fields,region=req.region,delay=req.delay,
+                                                  universe=req.universe,n=req.n,seed=req.seed)
+    except ValueError as e: raise HTTPException(404,str(e))
+
+
 @router.post("/templates/saved")
 def save_template(req: TemplateAssetReq):
     try: return service.save_template_asset(req.model_dump())
@@ -215,6 +253,12 @@ def delete_prompt(pid: int):
 class PromptRevisionReq(BaseModel):
     body: str
     protocol: dict = {}
+
+
+@router.get("/prompts/{pid}/intelligence")
+def prompt_intelligence(pid:int):
+    try: return service.prompt_intelligence(pid)
+    except ValueError as e: raise HTTPException(404,str(e))
 
 
 @router.get("/prompts/{pid}/revisions")
@@ -259,13 +303,13 @@ def export_all():
     return rs.export_all()
 
 
-class ImportReq(BaseModel):
+class GenerateImportReq(BaseModel):
     format: str = ""
     prompts: list[dict] = []
     research_sessions: list[dict] = []
 
 
 @router.post("/import")
-def import_all(req: ImportReq):
+def import_all(req: GenerateImportReq):
     from app.research import service as rs
     return rs.import_all(req.model_dump())

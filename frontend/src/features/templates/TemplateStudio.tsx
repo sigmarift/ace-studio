@@ -26,6 +26,14 @@ function subseq(needle: string, hay: string): boolean {
 const SINGLE_EX = "group_zscore(ts_rank({field}, 60), subindustry)";
 const MULTI_EX = "group_zscore(ts_regression({field}, {field2}, 120), subindustry)";
 
+const RECIPE_LIBRARY = [
+  {id:"momentum",name:"Momentum rank",mode:"single",tag:"trend",description:"Recent change ranked through time, then neutralized by peer group.",expr:"group_zscore(ts_rank(ts_delta({field}, 5), 60), subindustry)"},
+  {id:"level",name:"Relative level",mode:"single",tag:"cross-sectional",description:"Standardized field level relative to subindustry peers.",expr:"group_zscore(ts_rank({field}, 60), subindustry)"},
+  {id:"reversal",name:"Short reversal",mode:"single",tag:"mean reversion",description:"Invert a short-horizon change rank to test reversal behavior.",expr:"-group_zscore(ts_rank(ts_delta({field}, 5), 20), subindustry)"},
+  {id:"pair-spread",name:"Field spread",mode:"multi",tag:"two-field",description:"Compare two distinct fields before ranking the relationship.",expr:"group_zscore(ts_rank(subtract({field}, {field2}), 60), subindustry)"},
+  {id:"pair-regression",name:"Pair regression",mode:"multi",tag:"relationship",description:"Use one field to explain another over a medium horizon.",expr:"group_zscore(ts_regression({field}, {field2}, 120), subindustry)"},
+];
+
 // Structural check (not a full parser): unbalanced brackets, empty call, dangling comma,
 // missing {field} slot.
 function checkExpr(e: string): string[] {
@@ -52,7 +60,13 @@ export function TemplateStudio() {
   const [customFields, setCustomFields] = usePersistentState("tpl:customfields", "");
   const [maxCombos, setMaxCombos] = usePersistentState("tpl:maxcombos", 0);   // 0 = all combinations
   const [maxFields, setMaxFields] = usePersistentState("tpl:maxfields", 0);   // 0 = use every selected field
+  const [comboStrategy, setComboStrategy] = usePersistentState("tpl:comboStrategy", "diverse_random");
+  const [comboSeed, setComboSeed] = usePersistentState("tpl:comboSeed", 731);
   const [out, setOut] = usePersistentState<any | null>("tpl:out", null);
+  const [savedTemplates,setSavedTemplates]=useState<any[]>([]);
+  const [selectedAsset,setSelectedAsset]=useState<any|null>(null);
+  const [templateIntel,setTemplateIntel]=useState<any|null>(null);
+  const [bindingPlan,setBindingPlan]=useState<any|null>(null);
 
   const [ops, setOps] = useState<Op[]>([]);
   const [busy, setBusy] = useState(false);       // Preview & validate
@@ -69,6 +83,8 @@ export function TemplateStudio() {
     { open: false, matches: [], idx: 0, start: 0, end: 0 });
 
   useEffect(() => { api.get<{ operators: Op[] }>("/generate/operators").then((d) => setOps(d.operators || [])); }, []);
+  const loadSavedTemplates=()=>api.get<any>("/generate/templates/saved").then(d=>setSavedTemplates(d.templates||[]));
+  useEffect(()=>{loadSavedTemplates()},[]);
   const VEC = ["vec_avg", "vec_max", "vec_min", "vec_norm", "vec_sum", "vec_count", "vec_stddev", "vec_range"];
 
   const selFields = R.fields.filter((f) => R.selFields.includes(f.id));
@@ -77,18 +93,24 @@ export function TemplateStudio() {
   selFields.forEach((f) => { const c = f.dataset_id && dsById[f.dataset_id]?.category_id; if (c) fieldCats[f.id] = c; });
   const nVec = selFields.filter((f) => String(f.type).toUpperCase() === "VECTOR").length;
 
-  // {field2} pool: the same selected fields, a specific selected dataset's fields, or the user's own field ids.
+  // {field2} may draw from the selected field pool OR from every locally available field in one/all
+  // selected datasets. Previously a dataset source was filtered through selFields, which could
+  // collapse field2 to one field even when the dataset itself had many available fields.
   const selectedDatasets = R.datasets.filter((d) => R.selDatasets.includes(d.id));
+  const selectedDatasetIds = new Set(selectedDatasets.map((d) => d.id));
+  const selectedDatasetFields = R.fields.filter((f) => !!f.dataset_id && selectedDatasetIds.has(f.dataset_id));
   const customList = customFields.split(/[\s,]+/).map((s) => s.trim()).filter(Boolean);
-  const field2Ids =
-    field2Src === "custom" ? customList :
-    field2Src === "same" ? selFields.map((f) => f.id) :
-    selFields.filter((f) => f.dataset_id === field2Src).map((f) => f.id);
-  // All fields the validator must know (selected + any custom, typed MATRIX by default).
-  const allFieldsPayload = [
-    ...selFields.map((f) => ({ id: f.id, type: f.type })),
-    ...customList.map((id) => ({ id, type: "MATRIX" })),
-  ];
+  const field2SourceFields =
+    field2Src === "same" ? selFields :
+    field2Src === "selected-datasets" ? selectedDatasetFields :
+    field2Src === "custom" ? [] :
+    R.fields.filter((f) => f.dataset_id === field2Src);
+  const field2Ids = field2Src === "custom" ? customList : field2SourceFields.map((f) => f.id);
+  // The validator and diversification engine need type + dataset metadata only for fields that can
+  // actually reach either slot. Deduplicate because selected fields can also appear in field2.
+  const knownFields = [...selFields, ...field2SourceFields];
+  const allFieldsPayload = Array.from(new Map(knownFields.map((f) => [f.id, { id: f.id, type: f.type, dataset_id: f.dataset_id }])).values());
+  customList.forEach((id) => { if (!allFieldsPayload.some((f) => f.id === id)) allFieldsPayload.push({ id, type: "MATRIX", dataset_id: undefined }); });
 
   const syntax = useMemo(() => {
     const ls = lines(tmpl); let bad = 0; const detail: string[] = [];
@@ -146,6 +168,14 @@ export function TemplateStudio() {
 
   // Switching the mode swaps in the matching example (only if the text is still an untouched
   // example, so a user's own work is never overwritten).
+  function applyRecipe(recipe: (typeof RECIPE_LIBRARY)[number]) {
+    setMulti(recipe.mode === "multi");
+    setTmpl(recipe.expr);
+    setOut(null);
+    setSelectedAsset(null);
+    if (recipe.mode === "multi" && field2Src === "custom" && !customFields.trim()) setField2Src("same");
+  }
+
   function toggleMulti() {
     setMulti((was) => {
       const now = !was;
@@ -158,18 +188,17 @@ export function TemplateStudio() {
   async function expand() {
     if (!selFields.length) return toast("Select datafields in the Data Explorer first.", "warn");
     if (syntax.bad) return toast(`Fix the template first — ${syntax.detail[0]}.`, "warn");
-    // "Fields to use" (0 = all) trims the {field} pool at the source, so the user controls how big
-    // the sweep gets. When {field2} is the same selected fields, it follows the same trim.
-    const lim = (arr: string[]) => (maxFields > 0 ? arr.slice(0, maxFields) : arr);
-    const fieldIds = lim(selFields.map((f) => f.id));
-    const f2 = field2Src === "same" ? lim(field2Ids) : field2Ids;
+    // Send the COMPLETE selected pool. The backend applies maxFields after strategy-aware
+    // randomization/rotation, so "use 10" no longer always means "the first 10".
+    const fieldIds = selFields.map((f) => f.id);
     setBusy(true);
     const d = await api.post<any>("/generate/templates/expand", {
       templates: applyVariants(lines(tmpl)), field_ids: fieldIds,
-      field2_ids: multi ? f2 : [],
+      field2_ids: multi ? field2Ids : [],
       fields: allFieldsPayload, vec_ops: vecOps,
       max_operators: maxOps, multi_field: multi,
-      max_combos: maxCombos,   // 0 = all possible combinations
+      max_combos: maxCombos,   // counts FIELD bindings; vec_* fan-out does not consume this cap
+      max_fields: maxFields, combination_strategy: comboStrategy, random_seed: comboSeed,
     });
     setBusy(false);
     if (d.error) return toastErr(d.error);
@@ -178,6 +207,23 @@ export function TemplateStudio() {
   }
 
   function applyVariants(input:string[]){const horizons=profile==="short"?[5,10,20]:profile==="low-turnover"?[120,180,252]:[40,60,90];const out:string[]=[];for(const e of input){if(variants.includes("original"))out.push(e);if(variants.includes("invert"))out.push(`-(${e})`);if(variants.includes("rank"))out.push(`rank(${e})`);if(variants.includes("zscore"))out.push(`zscore(${e})`);if(variants.includes("scale"))out.push(`scale(${e})`);if(variants.includes("level"))out.push(`ts_mean(${e}, ${horizons[1]})`);if(variants.includes("change"))out.push(`ts_delta(${e}, ${horizons[0]})`);if(variants.includes("acceleration"))out.push(`ts_delta(ts_delta(${e}, ${horizons[0]}), ${horizons[0]})`);if(variants.includes("dispersion"))out.push(`ts_std_dev(${e}, ${horizons[1]})`);if(variants.includes("persistence"))out.push(`ts_rank(${e}, ${horizons[2]})`);if(variants.includes("reversal"))out.push(`-(ts_delta(${e}, ${horizons[0]}))`);if(variants.includes("industry"))out.push(`group_rank(${e}, industry)`)}return [...new Set(out.length?out:input)]}
+
+  async function saveCurrentTemplate(){
+    const first=lines(tmpl)[0]; if(!first)return toast("Write a template first.","warn");
+    const name=prompt("Template name",selectedAsset?.name||`Template ${new Date().toLocaleDateString()}`);if(!name)return;
+    const d=await api.post<any>("/generate/templates/saved",{name,template_text:first,nugget:"",context:{region:R.ctx.region,delay:R.ctx.delay,universe:R.ctx.universe,multi_field:multi}});
+    if(d.error)return toastErr(d.error);toast(`Saved ${name} · revision ${d.revision}.`,"ok");await loadSavedTemplates();
+  }
+  async function openSavedTemplate(asset:any){
+    setSelectedAsset(asset);setTmpl(asset.template_text);setBindingPlan(null);
+    const i=await api.get<any>(`/generate/templates/saved/${asset.id}/intelligence`);setTemplateIntel(i.error?null:i);
+  }
+  async function optimizeBindings(){
+    if(!selectedAsset)return toast("Select a saved template first.","warn");
+    if(!selFields.length)return toast("Select datafields in Data Explorer first.","warn");
+    const d=await api.post<any>(`/generate/templates/saved/${selectedAsset.id}/optimize-bindings`,{fields:selFields.map(f=>({id:f.id,type:f.type,description:f.description,dataset_id:f.dataset_id})),region:R.ctx.region,delay:R.ctx.delay,universe:R.ctx.universe,n:12,seed:731});
+    if(d.error)return toastErr(d.error);setBindingPlan(d);
+  }
 
   async function suggest() {
     if (!selFields.length) return toast("Select datafields first.", "warn");
@@ -201,12 +247,14 @@ export function TemplateStudio() {
   const valid = (out?.results || []).filter((r: any) => r.ok).map((r: any) => r.expr);
 
   return (
-    <div className="dx-split templates-page route-workspace" style={{ flex: 1, minHeight: 0 }}>
-      {/* ── editor ── */}
-      <div className="panel tpl-panel">
+    <div className="templates-workbench route-workspace">
+      <header className="templates-title"><div><span className="eyebrow">CONTROLLED FASTEXPR COMPOSITION</span><h1>Template Studio</h1><p>Start from a research recipe or write your own structure, bind selected fields intelligently, then validate every expansion before simulation.</p></div><div className="template-status"><span><b>{selFields.length}</b> selected fields</span><span><b>{syntax.total}</b> template line{syntax.total===1?"":"s"}</span><span><b>{valid.length}</b> valid expansions</span></div></header>
+      <section className="tpl-recipe-strip"><div className="tpl-step"><i>1</i><span><b>Choose a starting structure</b><small>Recipes are editable starting points, not fixed alpha recommendations.</small></span></div><div className="tpl-recipes">{RECIPE_LIBRARY.map(r=><button key={r.id} onClick={()=>applyRecipe(r)} className={(tmpl.trim()===r.expr?"active ":"")+(r.mode==="multi"?"multi":"single")}><span>{r.tag}</span><b>{r.name}</b><small>{r.description}</small></button>)}</div><button className="btn ghost sm" onClick={()=>{setTmpl(multi?MULTI_EX:SINGLE_EX);setOut(null)}}>Reset example</button></section>
+      <div className="tpl-workspace">
+      {/* ── editor / binding design ── */}
+      <div className="panel tpl-panel tpl-builder">
         <div className="dx-head">
-          <b>Template</b>
-          <span className="tpl-tag">{"{field}"} single · {"{field2}"} multi · type an operator, Tab / ↑↓ + Enter</span>
+          <div className="tpl-head-copy"><span className="eyebrow">STEP 2 · DEFINE STRUCTURE</span><b>Template editor</b><small>{"{field}"} = primary slot · {"{field2}"} = second slot · type an operator and use Tab / ↑↓ + Enter</small></div>
         </div>
         <div className="tpl-body">
           {retryDs.length ? (
@@ -238,12 +286,10 @@ export function TemplateStudio() {
             ) : null}
           </div>
 
-          <div style={{ fontSize: 12, marginTop: 6, color: syntax.bad ? "var(--bad)" : "var(--ok)" }}>
-            {syntax.bad ? `⚠ ${syntax.bad} of ${syntax.total} need a fix — ${syntax.detail.join("; ")}` : `✓ ${syntax.total} template(s) look OK`}
-          </div>
+          <div className={"tpl-structure-check "+(syntax.bad?"bad":"ok")}><div><span>STRUCTURE CHECK</span><b>{syntax.bad ? `${syntax.bad} template line${syntax.bad===1?"":"s"} need attention` : `${syntax.total} template line${syntax.total===1?"":"s"} structurally ready`}</b><small>{syntax.bad ? syntax.detail.join("; ") : `${multi?"Two-field":"Single-field"} binding · ${nVec} selected VECTOR field${nVec===1?"":"s"} · ${maxOps} operator limit`}</small></div><div className="tpl-slot-summary"><span><b>{selFields.length}</b><small>{"{field}"} candidates</small></span>{multi?<span><b>{field2Ids.length}</b><small>{"{field2}"} candidates</small></span>:null}<span><b>{maxCombos||"all"}</b><small>binding cap</small></span></div></div>
 
-          <div style={{ display: "grid", gridTemplateColumns: "1fr auto", gap: 10, alignItems: "end", marginTop: 12,
-            padding: "10px 12px", border: "1px solid var(--line)", borderRadius: "var(--radius-sm)", background: "var(--surface-2)" }}>
+          <div className="tpl-binding-design">
+            <div className="tpl-binding-head"><span className="eyebrow">STEP 3 · BIND DATA</span><b>Field binding strategy</b><small>Control which selected fields reach each slot and how ACE diversifies pairings.</small></div>
             <div>
               <div className="mut" style={{ fontSize: 11, textTransform: "uppercase", letterSpacing: ".5px", marginBottom: 4 }}>Mode</div>
               <div className="dx-filters">
@@ -264,20 +310,35 @@ export function TemplateStudio() {
               <label className="fld"><span>{"{field2}"} source</span>
                 <select value={field2Src} onChange={(e) => setField2Src(e.target.value)}>
                   <option value="same">Same selected fields</option>
-                  {selectedDatasets.map((d) => <option key={d.id} value={d.id}>Dataset · {d.name || d.id}</option>)}
+                  <option value="selected-datasets">All available fields · selected datasets</option>
+                  {selectedDatasets.map((d) => <option key={d.id} value={d.id}>All available · {d.name || d.id}</option>)}
                   <option value="custom">My own field ids…</option>
                 </select></label>
               {field2Src === "custom" ?
                 <label className="fld" style={{ marginTop: 6 }}><span>Your field ids (comma / space separated)</span>
                   <input value={customFields} onChange={(e) => setCustomFields(e.target.value)} placeholder="anl4_xxx, fnd6_yyy" /></label> : null}
-              <label className="fld" style={{ marginTop: 6, width: 160 }}
-                title="Cap the number of {field}×{field2} combinations produced. 0 = every possible combination.">
-                <span>Max combinations</span>
-                <NumberInput min={0} fallback={0} value={maxCombos} onChange={setMaxCombos} placeholder="all" /></label>
-              <div className="mut" style={{ fontSize: 11, marginTop: 4 }}>
-                {"{field}"} uses {maxFields > 0 ? `the first ${maxFields} of ` : ""}your selected fields ·
-                {" "}{"{field2}"} draws from {(field2Src === "same" && maxFields > 0 ? Math.min(maxFields, field2Ids.length) : field2Ids.length)} field(s) ·
-                {" "}{maxCombos > 0 ? `capped at ${maxCombos} combos` : "all possible combinations"}.
+              <div className="tpl-combination-controls">
+                <label className="fld"><span>Combination method</span>
+                  <select value={comboStrategy} onChange={(e) => setComboStrategy(e.target.value)}>
+                    <option value="diverse_random">Diversified random · no repeats per wave</option>
+                    <option value="balanced_rotation">Balanced rotation · deterministic coverage</option>
+                    <option value="cross_dataset">Cross-dataset first · diversified</option>
+                    <option value="exhaustive_random">Exhaustive random · shuffle every pair</option>
+                    <option value="cartesian">Cartesian · legacy ordered pairs</option>
+                  </select></label>
+                <label className="fld" title="Reproducible seed used by randomized combination methods."><span>Random seed</span>
+                  <NumberInput min={0} fallback={731} value={comboSeed} onChange={setComboSeed} /></label>
+                <label className="fld" title="Cap FIELD bindings per template/transform variant, not vec_* reducer expressions. 0 = every possible unique binding.">
+                  <span>Max combinations</span>
+                  <NumberInput min={0} fallback={0} value={maxCombos} onChange={setMaxCombos} placeholder="all" /></label>
+              </div>
+              <div className="mut" style={{ fontSize: 11, marginTop: 5 }}>
+                {"{field}"} has {selFields.length} selected candidate(s){maxFields > 0 ? `; ${maxFields} sampled/used` : ""} ·
+                {" "}{"{field2}"} has {field2Ids.length} source candidate(s) · {" "}
+                {comboStrategy === "diverse_random" || comboStrategy === "balanced_rotation" || comboStrategy === "cross_dataset"
+                  ? "each pairing wave avoids reusing either slot until a pool is exhausted"
+                  : comboStrategy === "exhaustive_random" ? "all unique pairs are shuffled" : "legacy ordered Cartesian traversal"} · {" "}
+                {maxCombos > 0 ? `cap ${maxCombos} field bindings per template` : "all field bindings"}.
               </div>
             </div> : null}
           </div>
@@ -301,15 +362,16 @@ export function TemplateStudio() {
             </span>
           </div>
 
-          <div className="panel" style={{padding:10,marginTop:10,background:"var(--surface-2)"}}><div className="dx-head"><b>Typed transformation sweep</b><select value={profile} onChange={e=>setProfile(e.target.value)}><option value="short">Short horizon</option><option value="medium">Medium horizon</option><option value="low-turnover">Low turnover</option></select></div><div className="mut" style={{fontSize:11}}>Every expansion retains placeholder types and is checked for arity, required keywords, redundancy, field count and complexity.</div><div className="dx-filters wrap" style={{marginTop:6}}>{[["original","Original"],["invert","Invert sign"],["rank","Rank"],["zscore","Z-score"],["scale","Scale"],["level","Level"],["change","Change"],["acceleration","Acceleration"],["dispersion","Dispersion"],["persistence","Persistence"],["reversal","Reversal"],["industry","Industry rank"]].map(([id,label])=><span key={id} className={"pill"+(variants.includes(id)?" on":"")} onClick={()=>setVariants(x=>x.includes(id)?x.filter(v=>v!==id):[...x,id])}>{label}</span>)}</div></div>
+          <div className="tpl-subsection"><div className="dx-head"><div className="tpl-head-copy"><span className="eyebrow">STEP 4 · EXPAND RESEARCH VARIANTS</span><b>Typed transformation sweep</b><small>Apply only transformations that preserve type/arity validity.</small></div><select value={profile} onChange={e=>setProfile(e.target.value)}><option value="short">Short horizon</option><option value="medium">Medium horizon</option><option value="low-turnover">Low turnover</option></select></div><div className="mut" style={{fontSize:11}}>Every expansion retains placeholder types and is checked for arity, required keywords, redundancy, field count and complexity.</div><div className="dx-filters wrap" style={{marginTop:6}}>{[["original","Original"],["invert","Invert sign"],["rank","Rank"],["zscore","Z-score"],["scale","Scale"],["level","Level"],["change","Change"],["acceleration","Acceleration"],["dispersion","Dispersion"],["persistence","Persistence"],["reversal","Reversal"],["industry","Industry rank"]].map(([id,label])=><span key={id} className={"pill"+(variants.includes(id)?" on":"")} onClick={()=>setVariants(x=>x.includes(id)?x.filter(v=>v!==id):[...x,id])}>{label}</span>)}</div></div>
+          <div className="tpl-subsection"><div className="dx-head"><div className="tpl-head-copy"><span className="eyebrow">REUSE & EVIDENCE</span><b>Saved template intelligence</b><small>Compare revisions, measured outcomes and optimized field bindings.</small></div><button className="btn ghost sm" style={{marginLeft:"auto"}} onClick={saveCurrentTemplate}>Save current</button></div><div className="dx-filters wrap">{savedTemplates.slice(0,20).map((a:any)=><button key={a.id} className={"pill"+(selectedAsset?.id===a.id?" on":"")} onClick={()=>openSavedTemplate(a)}>{a.name} · v{a.revision}</button>)}</div>{templateIntel?<><div className="mut" style={{fontSize:11,marginTop:6}}>Typed slots: {(templateIntel.current_ir?.slots||[]).map((x:any)=>`${x.name} [${(x.required_types||[]).join("/")}]`).join(" · ")||"none"}</div><div className="dx-filters" style={{marginTop:6}}><button className="btn ghost sm" onClick={optimizeBindings}>Optimize field bindings</button><span className="mut">{templateIntel.revisions?.map((r:any)=>`v${r.revision}: ${r.passed}/${r.trialed} passed`).join(" · ")}</span></div></>:null}{bindingPlan?.bindings?.length?<div style={{maxHeight:150,overflow:"auto",marginTop:8}}>{bindingPlan.bindings.map((b:any,i:number)=><div key={i} style={{display:"grid",gridTemplateColumns:"50px 1fr auto",gap:6,padding:"4px 0",borderTop:"1px solid var(--line)"}}><b>{b.score.toFixed(3)}</b><code style={{fontSize:10}}>{b.expression}</code><button className="btn ghost sm" onClick={()=>{setTmpl(selectedAsset?.template_text||tmpl);R.setPending([b.expression]);nav("/simulate")}}>Simulate</button></div>)}</div>:null}</div>
         </div>
       </div>
 
       {/* ── expansions (header sticks; only the table scrolls) ── */}
       <div className="panel tpl-panel">
         <div className="dx-head">
-          <b>Expansions</b>
-          {out ? <span className="mut">{out.report.valid} valid · {out.report.rejected} rejected</span> : null}
+          <div className="tpl-head-copy"><span className="eyebrow">STEP 5 · REVIEW OUTPUT</span><b>Validated expansions</b><small>Only valid expressions can move into Simulation or Evolution.</small></div>
+          {out ? <span className="mut">{out.report.valid} valid · {out.report.rejected} rejected · {out.report.binding_combinations ?? 0} field bindings · {String(out.report.combination_strategy || "").replace(/_/g, " ")}</span> : null}
           {valid.length ? <button className="btn sm" style={{ marginLeft: "auto" }}
             onClick={() => { R.setPending(valid); nav("/simulate"); }}>Send {valid.length} To Simulate →</button> : null}
           {valid.length ? <button className="btn ghost sm" onClick={() => { R.setEvolutionPending(valid); nav("/evolution"); }}>Explore variants</button> : null}
@@ -322,6 +384,7 @@ export function TemplateStudio() {
                   <td><code style={{ fontSize: 11 }}>{r.expr}</code></td>
                   <td className="mut" style={{ fontSize: 11 }}>{(r.issues || []).join(", ")}</td></tr>))}</tbody></table>}
         </div>
+      </div>
       </div>
     </div>
   );

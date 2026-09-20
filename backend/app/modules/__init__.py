@@ -7,6 +7,7 @@ simulation, super, analytics, …).
 
 ENABLED = [
     "health",
+    "experiments",
     "meta",
     "session",
     "data",
@@ -17,7 +18,9 @@ ENABLED = [
     "simulate",
     "evolve",
     "analytics",
+    "portfolio",
     "account",
+    "my_alphas",
     "insights",
     "super",
     "settings",

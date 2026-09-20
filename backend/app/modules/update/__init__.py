@@ -22,3 +22,13 @@ def check():
 @router.post("/apply")
 def apply():
     return service.apply(progress=lambda **_: None)
+
+
+@router.get("/rollback")
+def rollback_status():
+    return service.rollback_status()
+
+
+@router.post("/rollback")
+def rollback(name: str=""):
+    return service.rollback(name)

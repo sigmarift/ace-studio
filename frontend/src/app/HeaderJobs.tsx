@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { api } from "../lib/api";
+import { cancelJob, useRecentJobs } from "../lib/jobs";
 import { useToast } from "../lib/toast";
 import "./headerjobs.css";
 
@@ -11,7 +11,7 @@ const LABEL: Record<string, string> = {
   rewrite: "Master prompt", "push-prompt": "Save prompt", "knowledge-judge": "AI verify",
   "knowledge-xregion": "Cross-region", "cross-region-sweep": "Cross-region sweep", "batch-queue": "Batch queue",
   "walk-forward": "Walk-forward", "prod-corr": "Prod-corr", correlation: "Correlation",
-  "account-research-sync": "Account Research Sync", "catalog-sync": "Data Catalog Sync",
+  "account-research-sync": "Account Metrics Sync", "my-alphas-sync": "My Alphas Sync", "catalog-sync": "Data Catalog Sync",
   evolve: "Evolution Study", evolution: "Evolution Study",
 };
 const WORDS: Record<string,string> = { ai:"AI", api:"API", llm:"LLM", pnl:"PnL", prod:"Production", corr:"Correlation", d0:"D0", d1:"D1" };
@@ -24,7 +24,7 @@ const label = (k: string) => LABEL[k] || String(k || "background-job")
 // flight; click to see per-job progress. Toasts when a job finishes. Hidden when nothing runs.
 export function HeaderJobs() {
   const { toast, toastErr } = useToast();
-  const [jobs, setJobs] = useState<Job[]>([]);
+  const { jobs } = useRecentJobs(40);
   const [open, setOpen] = useState(false);
   const prev = useRef<Record<string, string>>({});
   const seeded = useRef(false);
@@ -32,33 +32,19 @@ export function HeaderJobs() {
   const userClosed = useRef(false);   // once the user closes it, stay closed until jobs go idle
 
   useEffect(() => {
-    let alive = true;
-    const tick = async () => {
-      const d = await api.get<{ jobs: Job[] }>("/meta/jobs");
-      if (!alive || d.error) return;
-      const list = d.jobs || [];
-      const directIds=[(()=>{try{return JSON.parse(localStorage.getItem("ace2:sim:job")||'""')}catch{return ""}})()].filter(Boolean) as string[];
-      const recovered=await Promise.all(directIds.filter(id=>!list.some(j=>j.id===id)).map(id=>api.get<Job>(`/simulate/jobs/${id}`)));
-      for(const job of recovered)if(job?.id&&!job.error)list.push(job);
-      if (seeded.current) {
-        for (const j of list) {
-          const was = prev.current[j.id];
-          if (was === "running" && j.status !== "running") {
-            if (j.status === "done") toast(`✓ ${label(j.kind)} finished.`, "ok");
-            else if (j.status === "error") toastErr(`${label(j.kind)} failed.`);
-          }
+    const list=jobs as Job[];
+    if (seeded.current) {
+      for (const j of list) {
+        const was = prev.current[j.id];
+        if (was === "running" && j.status !== "running") {
+          if (j.status === "done") toast(`✓ ${label(j.kind)} finished.`, "ok");
+          else if (j.status === "error") toastErr(`${label(j.kind)} failed.`);
         }
       }
-      prev.current = Object.fromEntries(list.map((j) => [j.id, j.status]));
-      seeded.current = true;
-      setJobs(list);
-    };
-    const wake=()=>tick();
-    window.addEventListener("ace-job-started",wake);
-    tick();
-    const t = window.setInterval(tick, 2000);
-    return () => { alive = false; window.clearInterval(t); window.removeEventListener("ace-job-started",wake); };
-  }, []);
+    }
+    prev.current = Object.fromEntries(list.map((j) => [j.id, j.status]));
+    seeded.current = true;
+  }, [jobs]);
 
   const runningCount = jobs.filter((j) => j.status === "running").length;
 
@@ -75,7 +61,7 @@ export function HeaderJobs() {
   const close = () => { userClosed.current = true; setOpen(false); };
 
   const running = jobs.filter((j) => j.status === "running");
-  const cancel=async(id:string)=>{const d=await api.post<any>(`/meta/jobs/${id}/cancel`);if(d.error)toastErr(d.error);else if(d.cancelled)toast("Stopping job…","warn");};
+  const cancel=async(id:string)=>{const d=await cancelJob(id);if(d.error)toastErr(d.error);else if(d.cancelled)toast("Stopping job…","warn");};
   if (!running.length) return null;
 
   return (
@@ -93,7 +79,7 @@ export function HeaderJobs() {
             <div key={j.id} className="hjobs-item">
               <div className="hjobs-itemhead"><div className="hjobs-kind">{label(j.kind)}</div><button className="hjobs-stop" onClick={()=>cancel(j.id)}>Stop</button></div>
               <div className="hjobs-msg">{j.message || "working…"}{j.total ? ` · ${j.done}/${j.total}` : ""}</div>
-              {j.total ? <div className="hjobs-bar"><div style={{ width: `${Math.round(100 * j.done / Math.max(1, j.total))}%` }} /></div> : null}
+              {j.total ? <div className="hjobs-bar"><div style={{ width: `${Math.round(100 * (j.done ?? 0) / Math.max(1, j.total))}%` }} /></div> : null}
             </div>
           ))}
         </div>

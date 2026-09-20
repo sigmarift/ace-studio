@@ -28,7 +28,7 @@ PROVIDERS = {
     "together": "TOGETHER_API_KEY",
     "xai": "XAI_API_KEY",
 }
-EXTRA = {}
+EXTRA = {"fred": "FRED_API_KEY"}
 CLEAR = "__clear__"
 
 # provider name (as used by llm_providers) -> its model env var

@@ -11,7 +11,7 @@ from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel
 
 from app.core.jobs import jobs
-from app.research import service
+from app.research import service, studio
 
 PREFIX = "/api/research"
 router = APIRouter()
@@ -90,13 +90,22 @@ async def paper(file: UploadFile = File(...), pages: str = Form("")):
     """Extract every PDF page by default; a range is an explicit user restriction."""
     data = await file.read()
     try:
-        text = service.extract_pdf_text(data, pages)
+        doc = service.ingest_pdf_document(file.filename or "paper.pdf", data, pages)
     except Exception as e:  # noqa: BLE001
         raise HTTPException(400, f"Could not read that PDF ({e}).")
-    if not text:
+    if not doc.get("text"):
         raise HTTPException(400, "No selectable text found in that PDF (is it a scan?).")
-    return {"name": file.filename, "chars": len(text), "text": text,
-            "complete": not bool(pages.strip())}
+    return {**doc, "complete": not bool(pages.strip())}
+
+
+@router.get("/documents")
+def documents(limit: int = 100):
+    return {"documents": service.list_documents(limit)}
+
+
+@router.get("/documents/{document_id}/search")
+def document_search(document_id: int, q: str, limit: int = 10):
+    return {"matches": service.search_document(document_id, q, limit)}
 
 
 @router.get("/sessions")
@@ -122,6 +131,113 @@ def save_hypothesis(req: HypothesisReq):
 @router.delete("/hypotheses/{hid}")
 def delete_hypothesis(hid: int):
     if not service.delete_hypothesis(hid): raise HTTPException(404, "No such saved hypothesis")
+    return {"ok": True}
+
+
+class HypothesisSuggestReq(BaseModel):
+    fields: list[dict] = []
+    context: dict = {}
+    limit: int = 8
+
+
+@router.post("/hypothesis-studio/suggest")
+def hypothesis_suggest(req: HypothesisSuggestReq):
+    if not req.fields:
+        raise HTTPException(400, "Select at least one field to ground hypothesis suggestions.")
+    return {"hypotheses": studio.suggest_hypotheses(req.fields, req.context, req.limit),
+            "evidence_status": "speculative_metadata_only"}
+
+
+class HypothesisRevisionReq(BaseModel):
+    hypothesis: dict
+    context: dict = {}
+    note: str = ""
+    status: str = "draft"
+
+
+@router.get("/hypotheses/{hid}/studio")
+def hypothesis_studio(hid: int):
+    try:
+        return studio.studio_snapshot(hid)
+    except ValueError as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+
+@router.get("/hypotheses/{hid}/revisions")
+def hypothesis_revisions(hid: int):
+    return {"revisions": studio.list_revisions(hid)}
+
+
+@router.post("/hypotheses/{hid}/revisions")
+def hypothesis_revision(hid: int, req: HypothesisRevisionReq):
+    try:
+        return studio.create_revision(hid, req.hypothesis, req.context, note=req.note, status=req.status)
+    except ValueError as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+
+@router.post("/hypothesis-revisions/{revision_id}/refresh-evidence")
+def refresh_hypothesis_evidence(revision_id: int):
+    try:
+        return studio.refresh_revision_evidence(revision_id)
+    except ValueError as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+
+@router.get("/hypothesis-revisions/{revision_id}/decision-support")
+def hypothesis_decision_support(revision_id: int):
+    try:
+        return studio.revision_decision_support(revision_id)
+    except ValueError as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+
+class HypothesisDecisionReq(BaseModel):
+    decision: str
+    note: str = ""
+
+
+@router.post("/hypothesis-revisions/{revision_id}/decision")
+def hypothesis_decision(revision_id: int, req: HypothesisDecisionReq):
+    try:
+        return studio.create_evidence_guided_revision(revision_id, decision=req.decision, note=req.note)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+class NotebookReq(BaseModel):
+    kind: str = "note"
+    title: str = ""
+    body: str
+    hypothesis_id: int = 0
+    hypothesis_revision_id: int = 0
+    experiment_id: str = ""
+    candidate_fingerprint: str = ""
+    evolution_run_id: int = 0
+    tags: list[str] = []
+    attachments: list[dict] = []
+    links: list[dict] = []
+    context: dict = {}
+
+
+@router.get("/notebook")
+def notebook(limit: int = 100, hypothesis_id: int = 0, experiment_id: str = "", candidate_fingerprint: str = ""):
+    return {"entries": studio.list_notebook(limit=limit, hypothesis_id=hypothesis_id, experiment_id=experiment_id,
+                                              candidate_fingerprint=candidate_fingerprint)}
+
+
+@router.post("/notebook")
+def save_notebook(req: NotebookReq):
+    try:
+        return studio.create_notebook_entry(req.model_dump())
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@router.delete("/notebook/{entry_id}")
+def delete_notebook(entry_id: int):
+    if not studio.delete_notebook_entry(entry_id):
+        raise HTTPException(404, "No such notebook entry")
     return {"ok": True}
 
 

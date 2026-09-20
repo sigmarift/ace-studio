@@ -325,3 +325,94 @@ def similar_datasets(dataset_id: str, region: str, delay: int, top: int = 12) ->
             seen.add(r.dataset_id)
             out.append({"dataset_id": r.dataset_id, "name": r.name, "category": r.category})
         return out[:top]
+
+
+def research_graph(limit: int = 1000) -> dict:
+    """Unified local evidence graph across catalog, candidates, operators, trials and evidence.
+
+    Edge metadata always states its evidence type so semantic similarity, containment and empirical
+    co-occurrence cannot be mistaken for the same kind of relationship.
+    """
+    import json, re
+    limit=max(50,min(int(limit),5000))
+    from app.catalog import service as catalog
+    base=catalog.graph(min(limit,1200))
+    nodes=list(base.get("nodes",[])); edges=list(base.get("edges",[])); node_ids={n["id"] for n in nodes}
+    with SessionLocal() as db:
+        candidates=db.scalars(select(M.Candidate).order_by(M.Candidate.last_seen.desc()).limit(250)).all()
+        trials=db.scalars(select(M.Trial).order_by(M.Trial.updated_at.desc()).limit(500)).all()
+        ev=db.scalars(select(M.Evidence).order_by(M.Evidence.updated_at.desc()).limit(500)).all()
+        fields={x.field_id:x for x in db.scalars(select(M.FieldConcept)).all()}
+    trial_by_candidate={}
+    for t in trials:trial_by_candidate.setdefault(t.candidate_fingerprint,[]).append(t)
+    for c in candidates:
+        cid=f"candidate:{c.fingerprint}"
+        if cid not in node_ids:
+            nodes.append({"id":cid,"kind":"candidate","label":c.expression[:100],"expression":c.expression});node_ids.add(cid)
+        ops=re.findall(r"\b([A-Za-z_]\w*)\s*\(",c.expression or "")
+        toks=set(re.findall(r"\b[A-Za-z_]\w*\b",c.expression or ""))
+        for fid in sorted(toks & set(fields)):
+            fn=f"field:{fid}"
+            if fn not in node_ids:
+                f=fields[fid];nodes.append({"id":fn,"kind":"field","label":fid,"description":f.description,"type":f.type,"nature":f.nature});node_ids.add(fn)
+            edges.append({"source":fn,"target":cid,"kind":"used_by","evidence_type":"expression_reference","confidence":1.0})
+        for op in sorted(set(ops)):
+            oid=f"operator:{op}"
+            if oid not in node_ids:nodes.append({"id":oid,"kind":"operator","label":op});node_ids.add(oid)
+            edges.append({"source":oid,"target":cid,"kind":"used_by","evidence_type":"expression_reference","confidence":1.0})
+        for t in trial_by_candidate.get(c.fingerprint,[]):
+            tid=f"trial:{t.fingerprint}"
+            if tid not in node_ids:
+                try: result=json.loads(t.result_json or "{}")
+                except Exception: result={}
+                nodes.append({"id":tid,"kind":"trial","label":t.alpha_id or t.fingerprint[:12],"status":t.status,
+                              "result":{k:result.get(k) for k in ("sharpe","fitness","turnover","passed_gate")}});node_ids.add(tid)
+            edges.append({"source":cid,"target":tid,"kind":"evaluated_as","evidence_type":"simulation","confidence":1.0})
+    for e in ev:
+        eid=f"evidence:{e.id}"
+        if eid not in node_ids:
+            try:value=json.loads(e.value_json or "{}")
+            except Exception:value={}
+            nodes.append({"id":eid,"kind":"evidence","label":e.kind,"status":e.status,"value":value});node_ids.add(eid)
+        sid=f"candidate:{e.subject_fingerprint}"
+        if sid in node_ids:edges.append({"source":sid,"target":eid,"kind":"supported_by","evidence_type":e.kind,"confidence":1.0 if e.status=="available" else 0.0})
+    # Semantic field edges are bounded and intentionally lower-confidence than exact graph edges.
+    field_nodes=[n for n in nodes if n.get("kind")=="field"][:120]
+    for i,a in enumerate(field_nodes):
+        ta=_tokens(a.get("label",""),a.get("description",""))
+        for b in field_nodes[i+1:]:
+            score=_cosine(ta,_tokens(b.get("label",""),b.get("description","")))
+            if score>=0.62:
+                edges.append({"source":a["id"],"target":b["id"],"kind":"semantic_similarity",
+                              "evidence_type":"local_text_similarity","confidence":round(score,3)})
+    return {"nodes":nodes[:limit],"edges":edges[:limit*4],"truncated":len(nodes)>limit or len(edges)>limit*4,
+            "edge_semantics":{"contains":"catalog fact","used_by":"expression reference","evaluated_as":"simulation fact",
+                              "supported_by":"recorded evidence","semantic_similarity":"non-causal local text similarity"}}
+
+
+def transfer_priors(limit: int = 200) -> dict:
+    """Hierarchical shrinkage summaries for observed region/delay transfer retention."""
+    import json
+    with SessionLocal() as db:
+        rows=db.scalars(select(M.SimResult).where(M.SimResult.transfer_study_id>0).order_by(M.SimResult.created_at.desc()).limit(50000)).all()
+    groups={}
+    for r in rows:
+        # expression is the family identity here; normalized candidate ids may not exist for old studies
+        fam=hash(r.expression or "")
+        g=groups.setdefault(fam,{"expression":r.expression,"contexts":[]})
+        g["contexts"].append({"region":r.region,"delay":r.delay,"universe":r.universe,"fitness":r.fitness,"sharpe":r.sharpe,"passed":bool(r.passed_gate)})
+    global_obs=[float(x.fitness) for x in rows if x.fitness is not None]
+    global_mean=sum(global_obs)/len(global_obs) if global_obs else 0.0
+    prior_strength=3.0
+    out=[]
+    for g in groups.values():
+        vals=[float(x["fitness"]) for x in g["contexts"] if x.get("fitness") is not None]
+        if len(vals)<2:continue
+        raw=sum(vals)/len(vals); shrunk=(sum(vals)+prior_strength*global_mean)/(len(vals)+prior_strength)
+        var=sum((x-raw)**2 for x in vals)/max(1,len(vals)-1)
+        out.append({"expression":g["expression"],"contexts":len(g["contexts"]),"raw_mean_fitness":raw,
+                    "shrunk_mean_fitness":shrunk,"dispersion":math.sqrt(var),
+                    "pass_rate":sum(int(x["passed"]) for x in g["contexts"])/len(g["contexts"]),
+                    "observations":g["contexts"]})
+    out.sort(key=lambda x:(-x["shrunk_mean_fitness"],x["dispersion"]))
+    return {"notice":"hierarchical descriptive prior; not a forecast guarantee","global_mean_fitness":global_mean,"families":out[:limit]}

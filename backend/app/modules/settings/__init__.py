@@ -7,8 +7,12 @@ adapter, so v2 shares the exact same secrets file and session the user already h
 from __future__ import annotations
 
 from fastapi import APIRouter, HTTPException
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
+from starlette.background import BackgroundTask
 from pathlib import Path
+import json
+import time
+import platform
 from pydantic import BaseModel
 
 from app.brain import engine  # noqa: F401 — loads the vendored engine + keys into env
@@ -24,14 +28,17 @@ router = APIRouter()
 def _storage_groups():
     from app.db import models as M
     return {
-        "results": [M.SimResult],
+        "results": [M.SimResult, M.TransferCandidate, M.TransferStudy],
         "catalog": [M.CatalogSnapshot, M.CatalogSyncTask, M.CatalogSyncRun, M.FieldAvailability, M.FieldConcept,
                     M.DatasetAvailability, M.DatasetConcept, M.Field, M.Dataset],
-        "research": [M.SavedHypothesis, M.ResearchSession, M.ResearchCollection],
+        "research": [M.NotebookEntry, M.HypothesisRevision, M.SavedHypothesis, M.ResearchSession, M.ResearchCollection, M.ResearchDocument, M.ResearchChunk],
         "prompts": [M.PromptRevision, M.Prompt],
         "templates": [M.TemplateRevision, M.TemplateAsset],
         "evolution": [M.EvolutionIndividual, M.EvolutionRun],
         "account_footprint": [M.AccountAlphaSnapshot, M.AccountResearchSync],
+        "experiment_kernel": [M.Experiment, M.CandidateLineage, M.Configuration, M.Trial, M.Metric, M.Evidence,
+                              M.OptimizerRun, M.ProposalEvent, M.CandidateFeature, M.ModelRun, M.AuditEvent,
+                              M.JobRun, M.JobEvent, M.EvaluationLease, M.BrainCall, M.Candidate],
         "usage_and_audit": [M.ResearchAudit, M.Usage],
         "operator_edits": [M.OperatorRef],
     }
@@ -50,10 +57,30 @@ def storage_inventory():
 
 @router.get("/storage/backup")
 def storage_backup():
+    """Create a transactionally consistent SQLite snapshot for download.
+
+    Copying the live DB file directly can miss WAL state. SQLite's online backup API produces a
+    self-contained snapshot while the app remains readable/writable. The temporary snapshot is
+    removed after the response is sent.
+    """
+    import sqlite3, tempfile, os
     from app.core.config import get_settings
     path=Path(get_settings().db_path)
     if not path.exists(): raise HTTPException(404,"Local database does not exist.")
-    return FileResponse(path,filename=f"ace-studio-backup-{int(__import__('time').time())}.db")
+    fd,tmp=tempfile.mkstemp(prefix="ace-studio-backup-",suffix=".db")
+    os.close(fd)
+    try:
+        src=sqlite3.connect(str(path),timeout=30)
+        dst=sqlite3.connect(tmp)
+        with dst: src.backup(dst)
+        check=dst.execute("PRAGMA integrity_check").fetchone()
+        dst.close();src.close()
+        if not check or str(check[0]).lower()!="ok": raise RuntimeError("backup integrity check failed")
+    except Exception:
+        try: os.unlink(tmp)
+        except OSError: pass
+        raise
+    return FileResponse(tmp,filename=f"ace-studio-backup-{int(time.time())}.db",background=BackgroundTask(lambda: Path(tmp).unlink(missing_ok=True)))
 
 
 @router.post("/storage/maintain")
@@ -76,6 +103,111 @@ def storage_clear(group: str):
     return {"group": group, "deleted": deleted}
 
 
+# ── research policy / privacy / retention / export ──────────────────────────────────
+
+@router.get("/research-policy")
+def research_policy():
+    from app.core.research_policy import get_policy, presets
+    return {"policy":get_policy(),"presets":presets()}
+
+
+class PolicyReq(BaseModel):
+    updates: dict = {}
+    preset: str = ""
+
+
+@router.post("/research-policy")
+def set_research_policy(req: PolicyReq):
+    from app.core.research_policy import set_policy, apply_preset
+    try:
+        policy=apply_preset(req.preset) if req.preset else set_policy(req.updates)
+        if req.preset and req.updates: policy=set_policy(req.updates)
+        return {"policy":policy}
+    except ValueError as e: raise HTTPException(400,str(e))
+
+
+@router.get("/data-classification")
+def data_classification():
+    return {"classes":{
+        "credentials":{"sensitivity":"secret","storage":"external key/session stores","exported":False},
+        "research_results":{"sensitivity":"private","storage":"SQLite","exported":True},
+        "research_documents":{"sensitivity":"private","storage":"SQLite chunks","exported":True},
+        "catalog_metadata":{"sensitivity":"local metadata","storage":"SQLite","exported":True},
+        "audit_and_jobs":{"sensitivity":"private operational metadata","storage":"SQLite","exported":True},
+        "brain_call_observability":{"sensitivity":"operational metadata only","storage":"SQLite without request/response payloads","exported":True},
+        "logs":{"sensitivity":"potentially sensitive","storage":"local files","exported":"redacted only"},
+    },"principle":"credentials/private signing material are never included in research exports or diagnostic bundles"}
+
+
+def _model_rows(db, model, limit=200000):
+    rows=db.query(model).limit(limit).all();out=[]
+    for row in rows:
+        item={}
+        for c in row.__table__.columns:
+            v=getattr(row,c.name)
+            item[c.name]=v
+        out.append(item)
+    return out
+
+
+@router.get("/export/research")
+def export_research():
+    from app.db.base import SessionLocal
+    from app.db import models as M
+    models=[M.Experiment,M.Candidate,M.CandidateLineage,M.Configuration,M.Trial,M.Metric,M.Evidence,M.OptimizerRun,
+            M.ProposalEvent,M.CandidateFeature,M.ResearchSession,M.SavedHypothesis,M.HypothesisRevision,M.NotebookEntry,M.ResearchDocument,M.ResearchChunk,
+            M.SimResult,M.TransferStudy,M.TransferCandidate]
+    with SessionLocal() as db:
+        payload={m.__tablename__:_model_rows(db,m) for m in models}
+    return JSONResponse(payload,headers={"Content-Disposition":f'attachment; filename="ace-research-{int(time.time())}.json"'})
+
+
+@router.get("/export/models")
+def export_models():
+    from app.db.base import SessionLocal
+    from app.db import models as M
+    with SessionLocal() as db:
+        payload={"optimizer_runs":_model_rows(db,M.OptimizerRun),"model_runs":_model_rows(db,M.ModelRun),
+                 "candidate_features":_model_rows(db,M.CandidateFeature),"proposal_events":_model_rows(db,M.ProposalEvent)}
+    return JSONResponse(payload,headers={"Content-Disposition":f'attachment; filename="ace-model-state-{int(time.time())}.json"'})
+
+
+@router.post("/retention/run")
+def run_retention():
+    from app.core.research_policy import get_policy
+    from app.db.base import SessionLocal
+    from app.db import models as M
+    policy=get_policy();days=policy.get("retention_days",{});now=time.time();deleted={}
+    groups={"jobs":[M.JobEvent,M.JobRun],"audit":[M.AuditEvent,M.ResearchAudit],
+            "research":[M.NotebookEntry,M.HypothesisRevision,M.ResearchSession,M.SavedHypothesis,M.ResearchCollection],
+            "results":[M.SimResult],"documents":[M.ResearchChunk,M.ResearchDocument]}
+    with SessionLocal() as db:
+        for name,models in groups.items():
+            d=int(days.get(name,0) or 0)
+            if d<=0:continue
+            cutoff=now-d*86400;count=0
+            for model in models:
+                col=getattr(model,"created_at",None)
+                if col is not None:count+=int(db.query(model).filter(col<cutoff).delete(synchronize_session=False) or 0)
+            deleted[name]=count
+        db.commit()
+    return {"deleted":deleted,"policy_days":days,"note":"0 days means retain indefinitely; exact completed trials are preserved unless results retention is explicitly enabled"}
+
+
+@router.get("/diagnostics")
+def diagnostics():
+    from app.core.redaction import redact_value, redact_text
+    from app.core.research_policy import get_policy
+    from app.experiment_core import repository
+    from app.core.jobs import jobs
+    from app.core.config import get_settings
+    st=get_settings();payload={"app":{"name":st.app_name,"version":st.version},
+        "runtime":{"python":platform.python_version(),"os":platform.platform()},
+        "policy":get_policy(),"experiment_overview":repository.overview(),"jobs":jobs.list_recent(50),
+        "storage":storage_inventory()}
+    return redact_value(payload)
+
+
 # ── API keys ─────────────────────────────────────────────────────────────────────────
 
 @router.get("/keys")
@@ -94,7 +226,7 @@ def set_keys(req: KeysReq):
 
 @router.post("/keys/clear")
 def clear_keys():
-    return {"status": keymgr.set_keys({name: keymgr.CLEAR for name in keymgr.PROVIDERS})}
+    return {"status": keymgr.set_keys({name: keymgr.CLEAR for name in {**keymgr.PROVIDERS, **keymgr.EXTRA}})}
 
 
 @router.post("/keys/{provider}/delete")

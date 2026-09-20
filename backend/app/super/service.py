@@ -496,3 +496,90 @@ def run_simulation(*, selections, combos, region, delay, instrument, universes, 
     return {"configs": len(alpha_list), "simulated": len(rows), "passed": passed, "tagged": tagged,
             "failed": len(failed), "cancelled": cancelled, "errors": errors[:20], "results": rows,
             "thresholds": {"sharpe": min_sharpe, "fitness": min_fitness}}
+
+# ── adaptive experimental search ───────────────────────────────────────────────────
+
+def run_adaptive_search(*, selections, combos, region, delay, instrument, universes, neutralizations,
+                        decays, truncations, test_period="P0Y", budget=24, selection_limit=1000,
+                        selection_handling="POSITIVE", max_turnover=.70, max_corr=.70,
+                        check_submission=False, random_seed=0, progress, should_cancel) -> dict:
+    """Budgeted SuperAlpha search using the shared TPE + quality-diversity experiment kernel.
+
+    Exact selection/combo/settings trials are cached in the normalized store, so restarts and other
+    optimizers can reuse them without spending a BRAIN call.
+    """
+    import uuid, random
+    from app.experiment_core.algorithms import TPEOptimizer, MapElites
+    from app.experiment_core import repository as er
+    from app.db.base import SessionLocal
+    from app.db import models as M
+    good_sel,_=_validator("SELECTION").partition([x.strip() for x in selections if x.strip()])
+    good_combo,_=_validator("COMBO").partition([x.strip() for x in (combos or ["1"]) if x.strip()])
+    if not good_sel:raise RuntimeError("No valid selection expression.")
+    if not good_combo:raise RuntimeError("No valid combo expression.")
+    universes=list(universes or ["ILLIQUID_MINVOL1M"]);neutralizations=list(neutralizations or ["FAST"])
+    decays=[int(x) for x in (decays or [10])];truncations=[float(x) for x in (truncations or [.08])]
+    budget=max(1,min(int(budget),500));seed=int(random_seed or 0);rng=random.Random(seed)
+    exp_id=er.create_experiment(kind="superalpha",title="Adaptive SuperAlpha Search",
+                                context={"region":region,"delay":delay,"instrument":instrument})
+    opt_id="opt_"+uuid.uuid4().hex[:16]
+    space={"selection":good_sel,"combo":good_combo,"universe":universes,"neutralization":neutralizations,
+           "decay":decays,"truncation":truncations}
+    tpe=TPEOptimizer(space,seed=seed);qd=MapElites((8,8));results=[];fresh=0;hits=0
+    with SessionLocal() as db:
+        db.add(M.OptimizerRun(public_id=opt_id,experiment_id=exp_id,strategy="super-tpe-map-elites",seed=seed,
+                              budget=budget,spent=0,status="running",state_json=json.dumps({})));db.commit()
+    thresholds=gate_thresholds(delay)
+    def persist(status="running"):
+        with SessionLocal() as db:
+            row=db.query(M.OptimizerRun).filter_by(public_id=opt_id).one_or_none()
+            if row:
+                row.spent=fresh;row.status=status;row.updated_at=time.time();row.state_json=json.dumps({
+                    "history":tpe.history,"quality_diversity":qd.elites(),"results":results[-100:],"cache_hits":hits})
+                db.commit()
+    seen=set();attempts=0
+    try:
+        while len(results)<budget and attempts<budget*8 and not should_cancel():
+            attempts+=1;params=tpe.suggest();key=json.dumps(params,sort_keys=True)
+            if key in seen:
+                # randomized exploration keeps TPE from repeatedly returning one categorical mode
+                params={k:rng.choice(v) for k,v in space.items()};key=json.dumps(params,sort_keys=True)
+                if key in seen:continue
+            seen.add(key)
+            text=f"selection({params['selection']}) -> combo({params['combo']})"
+            cfg={"kind":"superalpha","instrument":instrument,"region":region,"delay":delay,
+                 "universe":params["universe"],"neutralization":params["neutralization"],"decay":params["decay"],
+                 "truncation":params["truncation"],"test_period":test_period,"selection_limit":selection_limit,
+                 "selection_handling":selection_handling,"check_submission":bool(check_submission)}
+            cached=er.cached_external_trial(text,cfg,grammar="super-v1")
+            if cached:
+                row={**cached,"selection":params["selection"],"combo":params["combo"],**params,"cache_hit":True};hits+=1
+            else:
+                simout=run_simulation(selections=[params["selection"]],combos=[params["combo"]],region=region,delay=delay,
+                    instrument=instrument,universes=[params["universe"]],neutralizations=[params["neutralization"]],
+                    decay=params["decay"],truncation=params["truncation"],test_period=test_period,pasteurization="ON",
+                    unit_handling="VERIFY",nan_handling="OFF",max_trade="OFF",selection_limit=selection_limit,
+                    selection_handling=selection_handling,concurrency=1,max_turnover=max_turnover,
+                    min_sharpe=thresholds["sharpe"],min_fitness=thresholds["fitness"],max_corr=max_corr,tag="",
+                    winner_tag="",winner_color="GREEN",tag_winners_above=999.0,check_submission=check_submission,
+                    progress=lambda **k:None,should_cancel=should_cancel)
+                fresh+=int(simout.get("simulated",0)>0)
+                base=(simout.get("results") or [{}])[0]
+                row={**base,"selection":params["selection"],"combo":params["combo"],**params,"cache_hit":False}
+                er.record_external_trial(text,cfg,row,grammar="super-v1",experiment_id=exp_id,cost=1.0)
+            score=float(row.get("fitness") if row.get("fitness") is not None else -5.0)
+            # discourage pathological turnover while preserving multi-objective evidence in the row
+            if row.get("turnover") is not None:score-=max(0.0,float(row["turnover"])-max_turnover)
+            tpe.observe(params,score);row["search_score"]=score;results.append(row)
+            sel_complex=min(0.999,(params["selection"].count("&&")+params["selection"].count("||")+1)/8)
+            combo_complex=min(0.999,(len(re.findall(r"\b[A-Za-z_]\w*\s*\(",params["combo"]))+1)/10)
+            qd.add(row,[sel_complex,combo_complex],score);persist()
+            progress(total=budget,done=len(results),message=f"adaptive SuperAlpha {len(results)}/{budget} · {fresh} fresh · {hits} cached")
+        results.sort(key=lambda x:(-bool(x.get("passed")), -float(x.get("fitness") if x.get("fitness") is not None else -999)))
+        persist("cancelled" if should_cancel() else "done")
+        return {"experiment_id":exp_id,"optimizer_run_id":opt_id,"strategy":"TPE + MAP-Elites",
+                "evaluated":len(results),"fresh_calls":fresh,"cache_hits":hits,"budget":budget,
+                "results":results,"quality_diversity":{"occupied_niches":len(qd.archive),"elites":qd.elites()},
+                "optimizer_history":tpe.history,"cancelled":should_cancel(),"random_seed":seed}
+    except Exception:
+        persist("error");raise

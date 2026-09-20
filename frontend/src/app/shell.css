@@ -72,8 +72,8 @@
 .sidebar-foot-mini { display: flex; justify-content: center; padding-top: 8px; }
 
 .sidebar-brand {
-  display: flex; align-items: center; gap: 9px; flex: 1;
-  padding: 4px 6px; font-weight: 700; font-size: 16px;
+  display: flex; align-items: center; gap: 7px; flex: 1; min-width: 0; white-space: nowrap; overflow: hidden;
+  padding: 4px 4px; font-weight: 700; font-size: 16px;
 }
 .sidebar-brand .mark {
   width: 26px; height: 26px; border-radius: 8px;
@@ -159,3 +159,5 @@
 .route-loading{height:100%;display:flex;align-items:center;justify-content:center;gap:8px;color:var(--mut);font-size:12px}
 
 .profile-menu{position:relative;flex:none}.profile-trigger{height:30px;max-width:190px;display:flex;align-items:center;gap:7px;padding:0 9px;border:1px solid var(--line);border-radius:8px;background:var(--faint);color:var(--mut);cursor:pointer}.profile-trigger:hover,.profile-trigger.active{border-color:var(--acc);color:var(--fg)}.profile-trigger b{font:600 10.5px var(--mono);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.profile-trigger i{font-style:normal;color:var(--acc)}.profile-popover{position:absolute;right:0;top:36px;width:230px;padding:6px;background:var(--bg-2);border:1px solid var(--line);box-shadow:0 16px 45px #0008;z-index:12000}.profile-popover header{display:flex;flex-direction:column;gap:3px;padding:8px 9px 10px;border-bottom:1px solid var(--line)}.profile-popover header span{font:700 8px var(--mono);letter-spacing:.8px;color:var(--acc)}.profile-popover header b{font-size:12px}.profile-popover header code{font-size:9px;color:var(--mut);overflow:hidden;text-overflow:ellipsis}.profile-popover>button{display:block;width:100%;border:0;border-bottom:1px solid var(--line);background:transparent;color:var(--fg);text-align:left;padding:9px;cursor:pointer;font-size:11px}.profile-popover>button:hover{background:var(--acc-weak);color:var(--acc)}
+.profile-popover>button.danger{color:var(--bad)}.profile-popover>button.danger:hover{background:color-mix(in srgb,var(--bad) 12%,transparent);color:var(--bad)}
+.sidebar-brand-mini{display:grid;place-items:center;flex:none}.sidebar.collapsed .sidebar-top{gap:4px;margin-left:5px;margin-right:5px}.sidebar.collapsed .sidebar-toggle{width:22px;height:26px}

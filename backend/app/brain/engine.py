@@ -16,39 +16,34 @@ import sys
 import threading
 import time
 import json
+import re
+import uuid
+from contextvars import ContextVar
 from pathlib import Path
 
 from app.core.config import get_settings
+from app.brain.vendor_path import ensure_vendor_path
 
 _settings = get_settings()
 # The engine (ace_lib, session_manager, wqb_data, keys, llm_providers, wqb_llm, validator,
 # …) is VENDORED under backend/vendor so v2 is fully self-contained and no longer needs the
 # studio/ folder. engine.py is at backend/app/brain/engine.py → parents[2] == backend.
-_VENDOR = Path(__file__).resolve().parents[2] / "vendor"
+_VENDOR = ensure_vendor_path()
 
 # Persist the BRAIN session in the user's home secrets dir (like the API keys) so it survives
 # app updates / folder swaps and is NEVER inside the read-only frozen bundle. Set this BEFORE
-# importing session_manager (it reads the path at import time). Migrate a session from a legacy
-# location (old repo/exe folder or cwd) on first run so nobody is forced to re-log-in.
+# importing session_manager (it reads the path at import time).
+#
+# IMPORTANT: ACE deliberately does NOT migrate a legacy session.pkl into this location. A missing
+# canonical session is a normal signed-out state. Authentication may only begin from the explicit
+# user login endpoints/buttons; startup must never resurrect or create a session implicitly.
 _SECRETS = Path(os.path.expanduser("~")) / "secrets"
 try:
     _SECRETS.mkdir(parents=True, exist_ok=True)
 except Exception:
     pass
 _SESSION = _SECRETS / "session.pkl"
-if not (_SESSION.exists() and _SESSION.stat().st_size > 0):
-    for _legacy in (_settings.repo_root / "session.pkl", Path("session.pkl").resolve()):
-        try:
-            if _legacy != _SESSION and _legacy.exists() and _legacy.stat().st_size > 0:
-                import shutil as _shutil
-                _shutil.copy2(_legacy, _SESSION)
-                break
-        except Exception:
-            pass
 os.environ.setdefault("ACE_SESSION_FILE", str(_SESSION))
-if str(_VENDOR) not in sys.path:
-    sys.path.insert(0, str(_VENDOR))
-
 import ace_lib as ace            # noqa: E402
 import session_manager as sm     # noqa: E402
 import wqb_data                  # noqa: E402
@@ -73,6 +68,30 @@ _cache: dict = {"operators": None, "fields": {}, "options": None}
 _OPTIONS_FILE = _settings.data_dir / "wqb_options.json"
 _UI_SESSION_FILE = _SECRETS / "session-status.json"
 _PROFILE_FILE = _SECRETS / "brain-profile.json"
+
+
+def _file_has_content(path: Path) -> bool:
+    """Race-safe existence/size check used for volatile session files.
+
+    A session file can disappear between two filesystem syscalls (for example while the user
+    clicks Sign out & lock and the UI is polling /session/status).  Missing, unreadable, replaced,
+    or empty files are all a normal signed-out condition and must never escape as FileNotFoundError.
+    One stat() call avoids the exists()->stat() TOCTOU window entirely.
+    """
+    try:
+        return path.stat().st_size > 0
+    except (FileNotFoundError, PermissionError, OSError):
+        return False
+
+
+def _signed_out_status() -> dict:
+    return {
+        "ok": False,
+        "state": "none",
+        "remaining": 0,
+        "remaining_human": "",
+        "status": "Session: none (login required)",
+    }
 
 
 def _load_ui_session_cache() -> dict:
@@ -156,10 +175,11 @@ def ui_session_status() -> dict:
     global _ui_session_refreshing
     now = time.time()
     # The non-secret timing cache must never manufacture a session after session.pkl was removed.
-    if not (_SESSION.exists() and _SESSION.stat().st_size > 0):
+    if not _file_has_content(_SESSION):
+        # The file may have been removed by explicit logout, external cleanup, or another process
+        # while this request was starting. Clear local UI state and report signed out normally.
         _ui_session_cache.clear()
-        return {"ok": False, "state": "none", "remaining": 0,
-                "remaining_human": "", "status": "Session: none (login required)"}
+        return _signed_out_status()
     stale_answer = None
     if _ui_session_cache:
         answer = dict(_ui_session_cache)
@@ -167,10 +187,16 @@ def ui_session_status() -> dict:
         if answer.get("state") == "valid":
             answer["remaining"] = max(0, int(answer.get("remaining") or 0) - age)
             answer["remaining_human"] = sm.format_time(answer["remaining"])
+            if answer["remaining"] <= 0:
+                answer["ok"] = False
+                answer["state"] = "expired"
+                answer["status"] = "Session: expired (login required)"
         if age < 30:
             return answer
         stale_answer = answer
-    optimistic = {"ok": True, "state": "unknown", "remaining": 0,
+    # Unknown is deliberately locked. A persisted session file is not sufficient authorization
+    # until the background validator confirms it. The landing page shows a brief "checking" state.
+    optimistic = {"ok": False, "state": "unknown", "remaining": 0,
                   "remaining_human": "checking…", "status": "Session: checking in background"}
     if not _ui_session_refreshing:
         _ui_session_refreshing = True
@@ -211,6 +237,64 @@ def session_restart() -> dict:
     return sm.soft_reset()
 
 
+def session_logout() -> dict:
+    """Destroy the local persisted BRAIN session and lock ACE Studio.
+
+    This endpoint is deliberately non-interactive: it never authenticates or probes
+    BRAIN.  It clears local session caches/profile metadata and removes both the
+    canonical session.pkl and any known legacy repo/cwd copies that could otherwise
+    be migrated back into ``~/secrets`` on the next process start.
+    """
+    from app.core.jobs import jobs
+
+    # Ask BRAIN-dependent workers to stop before invalidating the shared session.
+    protected = {
+        "simulate", "batch-queue", "cross-region-sweep", "walk-forward",
+        "evolution-study", "robustness-plan", "super-search",
+        "research-controller", "catalog-sync", "catalog-global-category",
+    }
+    cancelled = jobs.cancel_kinds(
+        protected,
+        "Stopped safely: user signed out of ACE Studio. Log in again before resuming.",
+    )
+
+    result = sm.hard_logout()
+    if not result.get("ok"):
+        return {**result, "cancelled_jobs": cancelled}
+
+    with _lock:
+        _cache["operators"] = None
+        _cache["fields"].clear()
+        _cache["options"] = None
+        _ui_session_cache.clear()
+        for path in (_UI_SESSION_FILE, _PROFILE_FILE):
+            try:
+                path.unlink(missing_ok=True)
+            except Exception:
+                pass
+
+    # Defensive legacy cleanup.  Old ACE versions persisted session.pkl in the repo
+    # or current working directory; leaving one behind would allow startup migration
+    # to silently recreate the canonical file after a user explicitly signed out.
+    legacy_paths = {_settings.repo_root / "session.pkl", Path("session.pkl").resolve()}
+    removed_legacy = 0
+    for path in legacy_paths:
+        try:
+            if path != _SESSION and path.exists():
+                path.unlink()
+                removed_legacy += 1
+        except Exception:
+            # Canonical deletion already succeeded.  Surface a warning rather than
+            # claiming the legacy path was deleted.
+            result.setdefault("warnings", []).append(f"Could not remove legacy session file: {path}")
+
+    return {
+        **result,
+        "cancelled_jobs": cancelled,
+        "removed_legacy_session_files": removed_legacy,
+    }
+
+
 def session_or_none():
     try:
         return sm.get_session(login=False)
@@ -239,19 +323,81 @@ def require_session_window(min_seconds: int = 600):
 
 # ── retry wrapper ────────────────────────────────────────────────────────────────────
 
+_TRACE_ID: ContextVar[str] = ContextVar("ace_trace_id", default="")
+
+def set_trace_id(trace_id: str = "") -> None:
+    """Attach an application/job trace; ContextVar propagates through FastAPI thread workers."""
+    _TRACE_ID.set(str(trace_id or ""))
+
+def current_trace_id() -> str:
+    return str(_TRACE_ID.get() or "")
+
+def _classify_brain_error(exc: Exception) -> str:
+    """Stable, non-sensitive failure class used for retry policy and observability."""
+    status = getattr(getattr(exc, "response", None), "status_code", None)
+    text = str(exc).lower()
+    if status in {401, 403} or any(x in text for x in ("unauthorized", "forbidden", "session expired", "login")):
+        return "authentication"
+    if status == 429 or "rate limit" in text or "too many requests" in text:
+        return "rate_limit"
+    if status and int(status) >= 500:
+        return "platform_transient"
+    if any(x in text for x in ("timeout", "timed out", "connection", "temporar", "try again")):
+        return "platform_transient"
+    if status and 400 <= int(status) < 500:
+        return "platform_rejection"
+    return "unknown"
+
+def _redacted_error_summary(exc: Exception) -> str:
+    """Keep diagnostics useful without persisting URLs, tokens, e-mails or payloads."""
+    text = str(exc).replace("\n", " ")[:300]
+    text = re.sub(r"https?://\S+", "<url>", text)
+    text = re.sub(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", "<email>", text)
+    text = re.sub(r"(?i)(token|api[_ -]?key|authorization|bearer)[=: ]+\S+", r"\1=<redacted>", text)
+    return text
+
+def _record_brain_call(call_id: str, operation: str, status: str, attempts: int, duration_ms: float, error: Exception | None = None) -> None:
+    """Best-effort ledger write. Observability must never make the platform call fail."""
+    try:
+        from app.db.base import SessionLocal
+        from app.db.models import BrainCall
+        with SessionLocal() as db:
+            db.add(BrainCall(call_id=call_id, trace_id=current_trace_id(), operation=str(operation or "brain")[:160],
+                             status=status, attempts=int(attempts), duration_ms=float(duration_ms),
+                             error_class=_classify_brain_error(error) if error else "",
+                             error_summary=_redacted_error_summary(error) if error else "", created_at=time.time()))
+            db.commit()
+    except Exception:
+        pass
+
 def brain_call(what: str, fn, *args, tries: int = 3, **kwargs):
-    """Call a BRAIN data function with a few retries; surface a clean message on failure
-    instead of a raw pandas/requests traceback."""
-    last = None
+    """Call BRAIN with typed retry behavior and durable, payload-free call telemetry."""
+    call_id = "bc_" + uuid.uuid4().hex
+    started = time.perf_counter(); last = None; attempts = 0
+    tries = max(1, int(tries or 1))
     for attempt in range(tries):
+        attempts = attempt + 1
         try:
-            return fn(*args, **kwargs)
+            result = fn(*args, **kwargs)
+            _record_brain_call(call_id, what, "ok", attempts, (time.perf_counter()-started)*1000.0)
+            return result
         except Exception as e:  # noqa: BLE001
             last = e
+            klass = _classify_brain_error(e)
+            # Authentication and deterministic 4xx rejections cannot improve by retrying.
+            if klass in {"authentication", "platform_rejection"}:
+                break
             if attempt < tries - 1:
                 time.sleep(1.0 * (attempt + 1))
-    raise RuntimeError(f"Could not load {what} from BRAIN — it returned a transient error "
-                       f"({last}). Please try again in a moment.")
+    _record_brain_call(call_id, what, "error", attempts, (time.perf_counter()-started)*1000.0, last)
+    klass = _classify_brain_error(last) if last else "unknown"
+    if klass == "authentication":
+        raise SessionExpired("BRAIN authentication is no longer valid. Log in again from Settings, then retry.") from last
+    if klass == "rate_limit":
+        raise RuntimeError(f"BRAIN rate-limited the {what} request after {attempts} attempt(s). Retry after capacity recovers.") from last
+    if klass == "platform_rejection":
+        raise RuntimeError(f"BRAIN rejected the {what} request. Check the experiment configuration before retrying.") from last
+    raise RuntimeError(f"Could not load {what} from BRAIN after {attempts} attempt(s). Please try again in a moment.") from last
 
 
 # ── options (instrument / region / delay / universe / neutralization) ────────────────
@@ -311,13 +457,33 @@ def valid_combo(instrument_type: str, region: str, delay, universe: str):
     return region, delay, universe
 
 
-def valid_neutralizations(instrument_type: str, region: str) -> set:
-    """The neutralizations BRAIN actually offers for this instrument+region. Empty set means
-    'unknown' (options not loaded) — the caller should then NOT filter. Used to drop a stale choice
-    like COUNTRY on USA before it becomes an alpha config BRAIN would reject."""
+def valid_universes(instrument_type: str, region: str, delay: int | None = None) -> list[str]:
+    """Universes BRAIN actually offers for the active instrument/region and, when provided, delay.
+    Returns [] when options are unavailable so callers can preserve their current fallback behavior."""
     try:
         recs = [r for r in get_options().get("records", [])
                 if r["instrument"] == instrument_type and r["region"] == region]
+        if delay is not None:
+            recs = [r for r in recs if int(r.get("delay", -999)) == int(delay)]
+    except Exception:
+        return []
+    out=[]
+    for r in recs:
+        for u in r.get("universes", []):
+            u=str(u)
+            if u and u not in out: out.append(u)
+    return out
+
+
+def valid_neutralizations(instrument_type: str, region: str, delay: int | None = None) -> set:
+    """The neutralizations BRAIN actually offers for the active instrument+region. When delay is
+    provided, restrict to that exact market context. Empty set means 'unknown' (options not loaded),
+    so callers should preserve their existing fallback instead of rejecting everything."""
+    try:
+        recs = [r for r in get_options().get("records", [])
+                if r["instrument"] == instrument_type and r["region"] == region]
+        if delay is not None:
+            recs = [r for r in recs if int(r.get("delay", -999)) == int(delay)]
     except Exception:
         return set()
     return {str(n) for r in recs for n in r.get("neutralizations", [])}
@@ -428,7 +594,7 @@ def _fields_key(ids, region, universe, delay, itype, data_type, search):
 
 
 def fetch_fields(dataset_ids, region="USA", universe="TOP3000", delay=1,
-                 instrument_type="EQUITY", data_type="ALL", search=""):
+                 instrument_type="EQUITY", data_type="ALL", search="", inter_dataset_sleep: float | None = None):
     import pandas as pd
     if not dataset_ids:
         return pd.DataFrame(), 0
@@ -440,9 +606,17 @@ def fetch_fields(dataset_ids, region="USA", universe="TOP3000", delay=1,
         return df, int(df.attrs.get("raw_count", len(df)))
     s = require_session()
     try:
+        # wqb_data historically sleeps 2 seconds *after every dataset*. ACE normally calls this
+        # helper with one dataset at a time, so that sleep had no rate-limit benefit at all: there
+        # was no next request inside the helper to pace. Avoid the artificial delay for single-ID
+        # catalog tasks; retain a small caller-configurable pause only when a caller intentionally
+        # batches multiple dataset IDs in one invocation.
+        if inter_dataset_sleep is None:
+            inter_dataset_sleep = 0.0 if len(dataset_ids) <= 1 else 0.25
         df = brain_call("datafields", wqb_data.fetch_datafields, dataset_ids, s=s,
                         instrument_type=instrument_type, region=region, delay=delay,
-                        universe=universe, data_type=data_type, search=search)
+                        universe=universe, data_type=data_type, search=search,
+                        sleep_time=max(0.0, float(inter_dataset_sleep)))
     except RuntimeError as e:
         if "concatenate" in str(e):
             return pd.DataFrame(), 0

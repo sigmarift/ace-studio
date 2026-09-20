@@ -30,6 +30,10 @@ from app.brain import engine
 import ace_lib as ace  # noqa: E402
 
 from app.db.base import SessionLocal
+from app.experiment_core import repository as xrepo
+from app.core.research_policy import get_policy
+from app.experiment_core.identity import configuration_payload, trial_fingerprint
+from app.simulation import orchestration
 from app.db import models as M
 from app.generation.service import _operators_in, _fields_in, _leaf_idents  # reuse AST walkers
 
@@ -102,6 +106,28 @@ def _valid_neuts(instrument: str, region: str, neutralizations: list, progress=N
     return ["INDUSTRY"] if "INDUSTRY" in valid else [sorted(valid)[0]]
 
 
+def _valid_universes(instrument: str, region: str, delay: int, universes: list, progress=None) -> list:
+    """Keep only universes currently offered for an exact market context.  Historic alphas may
+    reference retired universes (for example ILLIQUID_MINVOL1M); those must never be resubmitted.
+    If every requested universe is stale, use the first currently offered universe.  Unknown
+    option state preserves the request so ordinary offline/cache behavior remains unchanged.
+    """
+    try:
+        valid = list(engine.valid_universes(instrument, region, int(delay)))
+    except Exception:
+        valid = []
+    if not valid:
+        return universes
+    kept = [u for u in universes if u in valid]
+    dropped = [u for u in universes if u not in valid]
+    if dropped and progress:
+        try:
+            progress(log=f"replacing unavailable universe(s) for {region} D{delay}: {', '.join(sorted(set(dropped)))}")
+        except Exception:
+            pass
+    return kept if kept else [valid[0]]
+
+
 def gate_thresholds(delay: int) -> dict:
     """Delay-0 alphas are judged far more strictly on Sharpe (and Fitness)."""
     if int(delay) == 0:
@@ -152,96 +178,380 @@ def _credit_usage(region: str, operators: list, fields: list, fitness: float) ->
         db.commit()
 
 
+def estimate_exact_cache(*, expressions, region, delay, universes, neutralizations, decay, truncation,
+                         test_period, pasteurization, unit_handling, nan_handling, max_trade, visualization,
+                         check_submission=False, get_pnl=False, get_stats=False, instrument="EQUITY") -> dict:
+    test_period=normalize_test_period(test_period)
+    exprs,_=_dedup_expressions([e.strip() for e in expressions if e and e.strip()])
+    queue=[]
+    for expr in exprs:
+        for universe in universes:
+            for neutralization in neutralizations:
+                cfg=configuration_payload(instrument=instrument,region=region,delay=delay,universe=universe,neutralization=neutralization,
+                    decay=decay,truncation=truncation,test_period=test_period,pasteurization=pasteurization,unit_handling=unit_handling,
+                    nan_handling=nan_handling,max_trade=max_trade,visualization=visualization,check_submission=check_submission,get_pnl=get_pnl,get_stats=get_stats,
+                    simulation_version="ace-sim-v2")
+                hit=xrepo.cached_trial(expr,cfg) if get_policy().get("exact_cache", True) else None
+                queue.append({"expression":expr,"universe":universe,"neutralization":neutralization,"cached":bool(hit),
+                              "trial_fingerprint":(hit or {}).get("trial_fingerprint","")})
+    return {"configurations":len(queue),"cache_hits":sum(1 for x in queue if x["cached"]),
+            "fresh":sum(1 for x in queue if not x["cached"]),"queue":queue}
+
+
 def run_simulation(*, expressions, region, delay, universes, neutralizations, decay, truncation,
                    test_period, pasteurization, unit_handling, nan_handling, max_trade, visualization,
                    concurrency, limit_of_multi, max_turnover, min_sharpe, min_fitness, max_corr,
                    tag, winner_tag, winner_color, tag_winners_above,
                    check_submission, get_pnl, get_stats, progress, should_cancel, instrument="EQUITY",
-                   randomize=False, range_from=0, range_to=0, transfer_study_id=0) -> dict:
+                   randomize=False, range_from=0, range_to=0, transfer_study_id=0, random_seed=None, experiment_id="",
+                   reuse_cache=False, force_refresh=False, cache_policy="", brain_batch_timeout=1800,
+                   resource_profile="custom", adaptive_orchestration=True) -> dict:
     import multiprocessing
-    s = engine.require_session()
+    import threading
     test_period = normalize_test_period(test_period)
-    neutralizations = _valid_neuts(instrument, region, neutralizations, progress)
+    # Resolve cache policy before any market-option lookup. Cache-only is deliberately offline:
+    # it must not call BRAIN merely to validate a neutralization before looking up an exact local
+    # configuration fingerprint. Fresh/prefer-cache runs still protect live calls from stale options.
+    resolved_cache_policy = str(cache_policy or "").lower().strip()
+    if force_refresh:
+        resolved_cache_policy = "fresh"
+    elif resolved_cache_policy not in {"fresh", "prefer_cache", "cache_only"}:
+        resolved_cache_policy = "prefer_cache" if reuse_cache else "fresh"
+    cache_only = resolved_cache_policy == "cache_only"
+    if not cache_only:
+        universes = _valid_universes(instrument, region, delay, universes, progress)
+        neutralizations = _valid_neuts(instrument, region, neutralizations, progress)
     exprs = [e.strip() for e in expressions if e.strip()]
     exprs, _pruned = _dedup_expressions(exprs)
     if _pruned:
-        try:
-            progress(log=f"skipped {_pruned} duplicate expression(s)")
-        except Exception:
-            pass
-    if not exprs:
-        raise RuntimeError("No expressions to simulate.")
+        try: progress(log=f"skipped {_pruned} duplicate expression(s)")
+        except Exception: pass
+    if not exprs: raise RuntimeError("No expressions to simulate.")
 
-    alpha_list = [
-        ace.generate_alpha(expr, alpha_type="REGULAR", region=region, universe=u, delay=delay,
-                           decay=decay, neutralization=n, truncation=truncation,
-                           pasteurization=pasteurization, test_period=test_period,
-                           unit_handling=unit_handling, nan_handling=nan_handling,
-                           max_trade=max_trade, visualization=visualization)
-        for expr in exprs for u in universes for n in neutralizations
-    ]
-    # Randomize ALL configs (expr × universe × neutralization) FIRST, then take the requested range,
-    # so a range is a RANDOM SAMPLE of the whole config space rather than the first N in order.
+    requested = [{"expr": expr, "universe": u, "neutralization": n}
+                 for expr in exprs for u in universes for n in neutralizations]
+    seed = int(random_seed if random_seed is not None else 0)
     if randomize:
         import random
-        random.shuffle(alpha_list)
+        if random_seed is None:
+            seed = random.SystemRandom().randrange(2**31)
+        random.Random(seed).shuffle(requested)
     lo = max(0, int(range_from or 0))
-    hi = int(range_to) if (range_to and int(range_to) > 0) else len(alpha_list)
-    if lo > 0 or hi < len(alpha_list):
-        before = len(alpha_list)
-        alpha_list = alpha_list[lo:hi]
-        try:
-            progress(log=f"config range: {len(alpha_list)} of {before} configs (indices [{lo}, {hi}){' , randomized' if randomize else ''})")
-        except Exception:
-            pass
-    if not alpha_list:
-        raise RuntimeError("The selected config range is empty — widen From/To.")
-    conc = max(1, min(8, concurrency))
-    multi = max(2, min(10, limit_of_multi))
-    batches = [alpha_list[i:i + multi] for i in range(0, len(alpha_list), multi)]
-    progress(total=len(alpha_list), message=f"{len(alpha_list)} configs · {len(batches)} batches ×{multi} · conc {conc}",
-             log=f"{len(exprs)} expr × {len(universes)} universe × {len(neutralizations)} neut = {len(alpha_list)} configs")
+    hi = int(range_to) if (range_to and int(range_to) > 0) else len(requested)
+    before = len(requested); requested = requested[lo:hi]
+    if lo > 0 or hi < before:
+        try: progress(log=f"config range: {len(requested)} of {before} configs (indices [{lo}, {hi}){' , randomized seed='+str(seed) if randomize else ''})")
+        except Exception: pass
+    if not requested: raise RuntimeError("The selected config range is empty — widen From/To.")
+    try: progress(total=len(requested),done=0,message="preparing fresh simulation queue…",phase="preparing")
+    except Exception: pass
 
-    flat, done, cancelled, errors = [], 0, False, []
-    with ThreadPool(conc) as pool:
-        it = pool.imap_unordered(partial(ace.simulate_multi_alpha, s), batches)
-        while True:
-            if should_cancel():
-                cancelled = True
-                pool.terminate()
-                progress(log="STOP requested")
-                break
+    import uuid
+    lease_owner=engine.current_trace_id() or f"sim_{uuid.uuid4().hex[:12]}"
+    held_leases=[]
+    alpha_list=[]; cached_rows=[]; coalesced_rows=[]; lease_errors=[]; cache_misses=[]
+    use_exact_cache=bool(resolved_cache_policy in {"prefer_cache", "cache_only"} and get_policy().get("exact_cache", True))
+    session=None
+    for item in requested:
+        cfg_payload = configuration_payload(
+            instrument=instrument, region=region, delay=delay, universe=item["universe"],
+            neutralization=item["neutralization"], decay=decay, truncation=truncation,
+            test_period=test_period, pasteurization=pasteurization, unit_handling=unit_handling,
+            nan_handling=nan_handling, max_trade=max_trade, visualization=visualization,
+            check_submission=check_submission, get_pnl=get_pnl, get_stats=get_stats,
+            simulation_version="ace-sim-v2")
+        cached = xrepo.cached_trial(item["expr"], cfg_payload) if use_exact_cache else None
+        if cached:
+            row=dict(cached); row.setdefault("expr", item["expr"]); row.setdefault("region", region); row.setdefault("delay", delay)
+            row.setdefault("universe", item["universe"]); row.setdefault("neutralization", item["neutralization"]); row["cache_hit"] = True
+            cached_rows.append(row)
+            try: xrepo.audit("trial.cache_hit", experiment_id=experiment_id, trial=row.get("trial_fingerprint", ""), payload={"expression":item["expr"]})
+            except Exception: pass
+            continue
+        if cache_only:
+            cache_misses.append({"expr": item["expr"], "region": region, "delay": delay,
+                                 "universe": item["universe"], "neutralization": item["neutralization"],
+                                 "trial_fingerprint": trial_fingerprint(item["expr"], cfg_payload)})
+            continue
+        # Validate the session before taking an expensive-evaluation lease; otherwise a login
+        # failure could strand leases and make later jobs appear stuck.
+        if session is None:
+            session = engine.require_session()
+        tfp=trial_fingerprint(item["expr"],cfg_payload)
+        if not xrepo.acquire_lease(tfp,lease_owner,ttl_seconds=max(900,int(brain_batch_timeout)+300)):
+            # Another local job owns this exact evaluation. Never silently skip it. Wait visibly
+            # for the owner to publish the result, then reuse that completed BRAIN result.
+            try: progress(message="waiting for an identical BRAIN evaluation already in flight…", phase="lease_wait",
+                          log=f"waiting for active evaluation: {item['expr'][:60]}")
+            except Exception: pass
+            waited=None; wait_started=time.monotonic()
+            while time.monotonic()-wait_started < min(300, max(30, int(brain_batch_timeout))):
+                if should_cancel(): break
+                time.sleep(.5)
+                waited=xrepo.cached_trial(item["expr"],cfg_payload)
+                if waited: break
+                # An expired lease can be reclaimed, turning this item back into fresh work.
+                if xrepo.acquire_lease(tfp,lease_owner,ttl_seconds=max(900,int(brain_batch_timeout)+300)):
+                    held_leases.append(tfp); waited=None; break
+            if waited:
+                row=dict(waited); row.setdefault("expr",item["expr"]); row.setdefault("region",region); row.setdefault("delay",delay)
+                row.setdefault("universe",item["universe"]); row.setdefault("neutralization",item["neutralization"]);
+                row["cache_hit"]=False; row["coalesced"]=True; coalesced_rows.append(row); continue
+            if tfp not in held_leases:
+                lease_errors.append(f"Timed out waiting for an identical evaluation: {item['expr'][:80]}")
+                continue
+        else:
+            held_leases.append(tfp)
+        try:
+            alpha = ace.generate_alpha(item["expr"], alpha_type="REGULAR", region=region, universe=item["universe"], delay=delay,
+                               decay=decay, neutralization=item["neutralization"], truncation=truncation,
+                               pasteurization=pasteurization, test_period=test_period,
+                               unit_handling=unit_handling, nan_handling=nan_handling,
+                               max_trade=max_trade, visualization=visualization)
+            alpha_list.append(alpha)
+        except Exception:
+            try: xrepo.release_lease(tfp,lease_owner)
+            except Exception: pass
+            if tfp in held_leases: held_leases.remove(tfp)
+            raise
+
+    try:
+        progress(message=f"prepared {len(alpha_list)} fresh BRAIN evaluation(s)", phase="prepared",
+                 log=f"prepared: {len(alpha_list)} fresh · {len(cached_rows)} explicit cache reuse · {len(coalesced_rows)} coalesced")
+    except Exception: pass
+    def release_all_leases():
+        for _tfp in list(held_leases):
+            try: xrepo.release_lease(_tfp,lease_owner)
+            except Exception: pass
+            try: held_leases.remove(_tfp)
+            except ValueError: pass
+
+    if not alpha_list:
+        release_all_leases()
+        available=cached_rows+coalesced_rows
+        available.sort(key=lambda x: (-(bool(x.get("passed"))), -(float(x.get("fitness")) if x.get("fitness") is not None else -999)))
+        return {"configs":len(requested),"simulated":0,"fresh_simulated":0,"reused":len(cached_rows),
+                "coalesced":len(coalesced_rows),"fresh_calls":0,"cache_hits":len(cached_rows),
+                "cache_policy":resolved_cache_policy,"cache_misses":len(cache_misses),"missing":cache_misses[:1000],
+                "completed_results":len(available),"passed":sum(1 for x in available if x.get("passed")),"tagged":0,
+                "cancelled":bool(should_cancel()),"errors":lease_errors[:20],
+                "failure_summary":{},"failure_examples":{},
+                "thresholds":{"sharpe":min_sharpe,"fitness":min_fitness},"results":available,"random_seed":seed}
+    s = session or engine.require_session()
+    plan = orchestration.resolve_resource_plan(resource_profile, requested_concurrency=concurrency,
+                                                requested_batch_size=limit_of_multi,
+                                                adaptive=adaptive_orchestration)
+    effective_conc = plan.initial_concurrency
+    effective_multi = plan.initial_batch_size
+    progress(total=len(requested), done=len(cached_rows)+len(coalesced_rows),
+             message=(f"{len(requested)} configs · {len(alpha_list)} fresh · "
+                      f"{plan.profile} policy · batch ×{effective_multi} · conc {effective_conc}"),
+             log=(f"{len(exprs)} expr × {len(universes)} universe × {len(neutralizations)} neut = "
+                  f"{len(requested)} selected configs · orchestration={plan.profile}"),
+             resource_profile=plan.profile, effective_batch_size=effective_multi,
+             effective_concurrency=effective_conc, retry_limit=plan.retry_limit)
+
+    flat, cancelled, errors = [], False, []
+    failure_summary: dict[str, int] = {}
+    failure_examples: dict[str, str] = {}
+    pending=list(alpha_list)
+    batch_lock=threading.Lock()
+    batch_states: dict[int,dict] = {}
+    next_batch_index=0
+    max_batch_total_seen=0
+    orchestration_started=time.monotonic()
+    telemetry={"retried":0,"recovered":0,"throttle_events":0,"submitted_batches":0,"submitted_configs":0,
+               "wave_count":0,"geometry_changes":0,"batch_seconds":[]}
+
+    def publish_batch_progress(*, phase="brain_poll"):
+        nonlocal max_batch_total_seen
+        with batch_lock:
+            states=[dict(v) for v in batch_states.values()]
+            pending_count=len(pending)
+        completed_batches=sum(1 for x in states if x["status"] in {"done","failed"})
+        failed_batches=sum(1 for x in states if x["status"]=="failed")
+        active=sum(1 for x in states if x["status"] in {"submitting","working","finalizing","retrying"})
+        queued_batch_est=math.ceil(pending_count/max(2,effective_multi)) if pending_count else 0
+        active_configs=sum(int(x.get("size") or 0) for x in states if x["status"] in {"submitting","working","finalizing","retrying"})
+        success_configs=sum(int(x.get("results") or 0) for x in states)
+        failed_configs=sum(int(x.get("failures") or 0) for x in states if x["status"] in {"done","failed"})
+        longest=max([int(x.get("elapsed") or 0) for x in states if x["status"] in {"submitting","working","finalizing","retrying"}] or [0])
+        terminal_configs=len(cached_rows)+len(coalesced_rows)+success_configs+failed_configs
+        completed_results=len(cached_rows)+len(coalesced_rows)+success_configs
+        estimated_total=completed_batches+active+queued_batch_est
+        max_batch_total_seen=max(max_batch_total_seen,estimated_total)
+        elapsed=max(.001,time.monotonic()-orchestration_started)
+        throughput=orchestration.throughput_per_minute(terminal_configs-len(cached_rows)-len(coalesced_rows),elapsed)
+        avg_batch=(sum(telemetry["batch_seconds"])/len(telemetry["batch_seconds"])) if telemetry["batch_seconds"] else 0.0
+        msg=(f"BRAIN · {terminal_configs}/{len(requested)} configs terminal · {active} active "
+             f"({active_configs} simulations in flight) · {pending_count} queued · {completed_results} completed results")
+        if telemetry["retried"]:
+            msg += f" · {telemetry['retried']} targeted retries / {telemetry['recovered']} recovered"
+        if throughput:
+            msg += f" · {throughput:.1f} configs/min"
+        if longest:
+            msg += f" · longest active {longest}s"
+        progress(message=msg,phase=phase,done=terminal_configs,total=len(requested),
+                 batch_total=max_batch_total_seen,batch_complete=completed_batches,batch_active=active,
+                 batch_queued=queued_batch_est,batch_failed=failed_batches,longest_active_seconds=longest,
+                 inflight_configs=active_configs,queued_configs=pending_count,
+                 worker_total=effective_conc,worker_active=active,configs_succeeded=completed_results,
+                 configs_failed=failed_configs,configs_retried=telemetry["retried"],
+                 configs_recovered=telemetry["recovered"],throughput_per_min=throughput,
+                 avg_batch_seconds=round(avg_batch,2),effective_batch_size=effective_multi,
+                 effective_concurrency=effective_conc,resource_profile=plan.profile,
+                 throttle_events=telemetry["throttle_events"],wave_count=telemetry["wave_count"])
+
+    def _retry_one(row, batch_index):
+        retryable,_reason=orchestration.classify_retryable_failure(row)
+        sim_data=(row or {}).get("simulate_data") or {}
+        if not retryable or not sim_data or should_cancel() or plan.retry_limit <= 0:
+            return row,0,0,0
+        last=row; attempts=0; recovered=0; throttles=0
+        for retry_no in range(1,plan.retry_limit+1):
+            if should_cancel(): break
+            attempts+=1
+            with batch_lock:
+                batch_states[batch_index]["status"]="retrying"
+            publish_batch_progress(phase="brain_retry")
             try:
-                res = it.next(timeout=1)
-            except StopIteration:
-                break
-            except multiprocessing.TimeoutError:
-                continue
-            except Exception as e:  # noqa: BLE001
-                msg = str(e).strip().splitlines()[0][:180] if str(e).strip() else type(e).__name__
-                if msg not in errors:
-                    errors.append(msg)
-                progress(log=f"BATCH ERROR: {msg}")
-                continue
-            # Salvaged batches now return real alphas AND error rows (alpha_id None, error set).
-            # Keep real ones; collect BRAIN's distinct error messages so the UI can show WHY.
-            real = [x for x in res if x.get("alpha_id")]
-            for x in res:
-                e = x.get("error")
-                if e and e not in errors:
-                    errors.append(e)
-            flat.extend(real)
-            done += len(real)
-            progress(done=done, log=f"+{len(real)} simulated ({done}/{len(alpha_list)})")
+                retry_rows=ace.simulate_multi_alpha(s,[sim_data],max_wait_seconds=max(60,int(brain_batch_timeout)),
+                                                    should_cancel=should_cancel,progress=None)
+            except Exception as exc:  # noqa: BLE001
+                retry_rows=[{"alpha_id":None,"simulate_data":sim_data,"error":str(exc),"error_kind":"retry_exception"}]
+            candidate=retry_rows[0] if retry_rows else last
+            if candidate.get("alpha_id"):
+                recovered=1; last=candidate; break
+            last=candidate
+            txt=(str(last.get("error") or "")+" "+str(last.get("status") or "")).lower()
+            if "429" in txt or "rate limit" in txt or "too many requests" in txt:
+                throttles+=1
+            can_again,_=orchestration.classify_retryable_failure(last)
+            if not can_again: break
+        return last,attempts,recovered,throttles
+
+    def simulate_batch(pair):
+        batch_index,batch=pair
+        started=time.monotonic()
+        with batch_lock:
+            batch_states[batch_index]["status"]="submitting"
+        publish_batch_progress(phase="brain_submit")
+        def remote_progress(**kw):
+            phase=kw.get("phase") or "brain_poll"
+            with batch_lock:
+                st=batch_states[batch_index]
+                if phase=="brain_submit": st["status"]="submitting"
+                elif phase in {"brain_poll","brain_child_poll"}:
+                    brain_status=str(kw.get("brain_status") or kw.get("child_status") or "WORKING").upper()
+                    st["status"]="working" if brain_status in {"WORKING","RUNNING","PENDING","QUEUED","PROCESSING"} else "finalizing"
+                    if kw.get("elapsed_seconds") is not None: st["elapsed"]=int(kw.get("elapsed_seconds") or 0)
+                    if kw.get("child_elapsed_seconds") is not None: st["elapsed"]=max(st.get("elapsed",0),int(kw.get("child_elapsed_seconds") or 0))
+                    if kw.get("child_count") is not None: st["children"]=int(kw.get("child_count") or 0)
+            publish_batch_progress(phase=phase)
+        try:
+            res=ace.simulate_multi_alpha(s,batch,max_wait_seconds=max(60,int(brain_batch_timeout)),
+                                         should_cancel=should_cancel,progress=remote_progress)
+        except Exception as exc:  # noqa: BLE001
+            res=[{"alpha_id":None,"simulate_data":item,"error":str(exc),"error_kind":"orchestrator_exception"} for item in batch]
+        final=[]; retried=recovered=throttles=0
+        for row in res:
+            if row.get("alpha_id"):
+                final.append(row); continue
+            row2,a,r,t=_retry_one(row,batch_index)
+            retried+=a; recovered+=r; throttles+=t; final.append(row2)
+        duration=max(0.0,time.monotonic()-started)
+        return batch_index,final,{"duration":duration,"retried":retried,"recovered":recovered,
+                                 "throttles":throttles,"failures":sum(1 for x in final if not x.get("alpha_id"))}
+
+    progress(message="starting adaptive BRAIN orchestration…",phase="brain_submit")
+    while pending and not cancelled:
+        if should_cancel():
+            cancelled=True; progress(log="STOP requested"); break
+        telemetry["wave_count"]+=1
+        wave=[]
+        with batch_lock:
+            for _ in range(min(effective_conc,math.ceil(len(pending)/max(2,effective_multi)))):
+                if not pending: break
+                batch=pending[:effective_multi]; del pending[:effective_multi]
+                idx=next_batch_index; next_batch_index+=1
+                batch_states[idx]={"status":"queued","elapsed":0,"children":0,"results":0,"failures":0,"size":len(batch)}
+                wave.append((idx,batch))
+        if not wave: break
+        telemetry["submitted_batches"]+=len(wave); telemetry["submitted_configs"]+=sum(len(x[1]) for x in wave)
+        publish_batch_progress(phase="brain_submit")
+        wave_durations=[]; wave_failures=0; wave_configs=sum(len(x[1]) for x in wave); wave_throttles=0
+        with ThreadPool(max(1,min(effective_conc,len(wave)))) as pool:
+            it=pool.imap_unordered(simulate_batch,wave)
+            remaining=len(wave)
+            while remaining:
+                if should_cancel():
+                    cancelled=True; pool.terminate(); progress(log="STOP requested"); break
+                try:
+                    batch_index,res,tel=it.next(timeout=1)
+                except multiprocessing.TimeoutError:
+                    continue
+                except StopIteration:
+                    break
+                except Exception as exc:  # noqa: BLE001
+                    msg=str(exc).strip().splitlines()[0][:180] if str(exc).strip() else type(exc).__name__
+                    if msg not in errors: errors.append(msg)
+                    progress(log=f"BATCH ERROR: {msg}"); remaining-=1; continue
+                remaining-=1
+                real=[x for x in res if x.get("alpha_id")]
+                failures=[x for x in res if not x.get("alpha_id")]
+                for x in failures:
+                    err=x.get("error")
+                    if err:
+                        kind=str(x.get("error_kind") or "brain_failure")
+                        failure_summary[kind]=failure_summary.get(kind,0)+1
+                        failure_examples.setdefault(kind,str(err)[:240])
+                        if err not in errors: errors.append(err)
+                flat.extend(real)
+                telemetry["retried"]+=int(tel.get("retried") or 0); telemetry["recovered"]+=int(tel.get("recovered") or 0)
+                telemetry["throttle_events"]+=int(tel.get("throttles") or 0); telemetry["batch_seconds"].append(float(tel.get("duration") or 0))
+                wave_durations.append(float(tel.get("duration") or 0)); wave_failures+=len(failures); wave_throttles+=int(tel.get("throttles") or 0)
+                with batch_lock:
+                    st=batch_states[batch_index]; st["results"]=len(real); st["failures"]=len(failures)
+                    st["elapsed"]=int(tel.get("duration") or 0); st["status"]="done" if real else "failed"
+                publish_batch_progress(phase="brain_poll")
+                progress(log=(f"batch {batch_index+1} complete · {len(real)} result(s) · {len(failures)} failed"
+                              + (f" · {tel.get('retried')} retry attempt(s), {tel.get('recovered')} recovered" if tel.get('retried') else "")))
+            if cancelled: break
+        avg_wave=sum(wave_durations)/len(wave_durations) if wave_durations else 0.0
+        old=(effective_conc,effective_multi)
+        effective_conc,effective_multi,why=orchestration.adapt_geometry(
+            current_concurrency=effective_conc,current_batch_size=effective_multi,plan=plan,
+            wave_configs=wave_configs,wave_failures=wave_failures,average_batch_seconds=avg_wave,
+            throttle_events=wave_throttles)
+        if (effective_conc,effective_multi)!=old:
+            telemetry["geometry_changes"]+=1
+            progress(log=(f"orchestration adjusted: conc {old[0]}→{effective_conc}, batch {old[1]}→{effective_multi} · {why}"),
+                     effective_concurrency=effective_conc,effective_batch_size=effective_multi,resource_profile=plan.profile)
+        publish_batch_progress(phase="brain_orchestrate")
 
     ok = [x for x in flat if x.get("alpha_id")]
     if not ok:
-        return {"configs": len(alpha_list), "simulated": 0, "passed": 0, "cancelled": cancelled,
-                "errors": errors[:20], "results": []}
+        release_all_leases()
+        available=cached_rows+coalesced_rows
+        if available:
+            return {"configs":len(requested),"simulated":0,"fresh_simulated":0,"reused":len(cached_rows),
+                    "coalesced":len(coalesced_rows),"fresh_calls":telemetry["submitted_configs"],"cache_hits":len(cached_rows),
+                    "completed_results":len(available),"passed":sum(1 for x in available if x.get("passed")),
+                    "cancelled":cancelled,"errors":list(dict.fromkeys(errors+lease_errors))[:20],
+                    "failure_summary":failure_summary,"failure_examples":failure_examples,
+                    "results":available,"random_seed":seed}
+        return {"configs": len(requested), "simulated": 0, "fresh_calls": telemetry["submitted_configs"], "cache_hits": 0, "passed": 0, "cancelled": cancelled,
+                "errors": list(dict.fromkeys(errors+lease_errors))[:20],
+                "failure_summary":failure_summary,"failure_examples":failure_examples,
+                "orchestration":{"profile":plan.profile,"adaptive":plan.adaptive,"retried_configs":telemetry["retried"],
+                    "recovered_configs":telemetry["recovered"],"throttle_events":telemetry["throttle_events"],
+                    "submitted_batches":telemetry["submitted_batches"],"submitted_configs":telemetry["submitted_configs"],
+                    "waves":telemetry["wave_count"],"final_concurrency":effective_conc,"final_batch_size":effective_multi},
+                "results": [], "random_seed":seed}
 
     sim_cfg = {"get_pnl": get_pnl, "get_stats": get_stats, "check_submission": check_submission,
                "check_self_corr": check_submission, "check_prod_corr": check_submission}
-    progress(message=f"fetching stats for {len(ok)} alpha(s)…", log=f"fetching stats ({len(ok)})")
+    progress(message=f"fetching stats for {len(ok)} fresh alpha(s)…", phase="fetching_stats", log=f"fetching stats ({len(ok)})")
 
     def fetch(x):
         try:
@@ -251,7 +561,7 @@ def run_simulation(*, expressions, region, delay, universes, neutralizations, de
                     "is_stats": None, "is_tests": None}
 
     stats_list = []
-    with ThreadPool(3) as pool:
+    with ThreadPool(plan.stats_concurrency) as pool:
         for r in pool.imap(fetch, ok):
             stats_list.append(r)
     result = ace._delete_duplicates_from_result(stats_list)
@@ -359,12 +669,39 @@ def run_simulation(*, expressions, region, delay, universes, neutralizations, de
                      "reasons": reasons, "tag": tag_used, "test_period": test_period,
                      "inversion_candidate": inversion_candidate,
                      "suggested_expression": f"-({expr})" if inversion_candidate else ""})
+        try:
+            cfg_payload = configuration_payload(instrument=instrument, region=region, delay=delay,
+                universe=settings.get("universe", ""), neutralization=settings.get("neutralization", ""),
+                decay=settings.get("decay", decay), truncation=settings.get("truncation", truncation),
+                test_period=test_period, pasteurization=pasteurization, unit_handling=unit_handling,
+                nan_handling=nan_handling, max_trade=max_trade, visualization=visualization,
+                check_submission=check_submission, get_pnl=get_pnl, get_stats=get_stats, simulation_version="ace-sim-v2")
+            saved_tfp=xrepo.record_trial(expr, cfg_payload, rows[-1], experiment_id=experiment_id, source="brain", cost=1.0)
+            xrepo.release_lease(saved_tfp,lease_owner)
+            if saved_tfp in held_leases: held_leases.remove(saved_tfp)
+        except Exception:
+            pass
 
+    release_all_leases()
+    rows.extend(cached_rows); rows.extend(coalesced_rows)
     rows.sort(key=lambda x: (-(x["passed"]), -(x["fitness"] if x["fitness"] is not None else -999)))
-    progress(log=f"done: {len(rows)} simulated · {passed} passed the gate · {tagged} tagged")
-    return {"configs": len(alpha_list), "simulated": len(rows), "passed": passed, "tagged": tagged,
-            "cancelled": cancelled, "errors": errors[:20], "thresholds": {"sharpe": thr_sharpe, "fitness": thr_fit},
-            "results": rows}
+    fresh_count=len(rows)-len(cached_rows)-len(coalesced_rows)
+    progress(message=f"done · {fresh_count} fresh BRAIN simulation(s)", phase="done",
+             log=f"done: {fresh_count} fresh · {len(cached_rows)} reused · {len(coalesced_rows)} coalesced · {sum(1 for x in rows if x.get('passed'))} passed")
+    return {"configs": len(requested), "simulated": fresh_count, "fresh_simulated":fresh_count,
+            "fresh_calls": telemetry["submitted_configs"], "reused":len(cached_rows), "coalesced":len(coalesced_rows),
+            "completed_results":len(rows), "cache_hits":len(cached_rows), "cache_policy":resolved_cache_policy,
+            "cache_misses":len(cache_misses), "missing":cache_misses[:1000],
+            "passed": sum(1 for x in rows if x.get("passed")), "tagged": tagged,
+            "cancelled": cancelled, "errors": list(dict.fromkeys(errors+lease_errors))[:20],
+            "failure_summary":failure_summary,"failure_examples":failure_examples,
+            "orchestration":{"profile":plan.profile,"adaptive":plan.adaptive,"initial_concurrency":plan.initial_concurrency,
+                "initial_batch_size":plan.initial_batch_size,"final_concurrency":effective_conc,"final_batch_size":effective_multi,
+                "retry_limit":plan.retry_limit,"retried_configs":telemetry["retried"],"recovered_configs":telemetry["recovered"],
+                "throttle_events":telemetry["throttle_events"],"waves":telemetry["wave_count"],
+                "submitted_batches":telemetry["submitted_batches"],"geometry_changes":telemetry["geometry_changes"],
+                "throughput_per_min":orchestration.throughput_per_minute(fresh_count,max(.001,time.monotonic()-orchestration_started))},
+            "thresholds": {"sharpe": thr_sharpe, "fitness": thr_fit}, "results": rows, "random_seed":seed}
 
 
 def run_transfer_study(*, study_id, expressions, contexts, instrument, neutralizations, decay,
@@ -507,7 +844,7 @@ def run_cross_region_sweep(*, expressions, regions, delay, instrument, neutraliz
     return {"regions": out, "checked_fields": sorted(required)}
 
 
-def run_batch(*, batches, region, delay, universes, neutralizations, decay, truncation,
+def run_batch(*, batches, region, delay, universes, neutralizations, decay, truncation, test_period,
               concurrency, limit_of_multi, min_sharpe, min_fitness, tag, winner_tag,
               progress, should_cancel) -> dict:
     """Run several expression batches sequentially in one background job — queue them and let it
@@ -522,16 +859,32 @@ def run_batch(*, batches, region, delay, universes, neutralizations, decay, trun
             out.append({"label": b.get("label", ""), "skipped": "empty"})
             continue
         try:
+            # My Alphas may queue several original-setting groups.  Ordinary queue items
+            # omit ``settings`` and therefore retain the screen-wide defaults.
+            bs = b.get("settings") if isinstance(b.get("settings"), dict) else {}
+            b_region = str(bs.get("region") or region)
+            b_delay = int(bs.get("delay") if bs.get("delay") is not None else delay)
+            b_universes = list(bs.get("universes") or universes or ["TOP3000"])
+            b_neutralizations = list(bs.get("neutralizations") or neutralizations or ["INDUSTRY"])
+            b_decay = int(bs.get("decay") if bs.get("decay") is not None else decay)
+            b_trunc = float(bs.get("truncation") if bs.get("truncation") is not None else truncation)
+            b_test = str(bs.get("test_period") or test_period or "P0Y0M0D")
+            b_gate = gate_thresholds(b_delay)
+            b_min_sharpe = min_sharpe if min_sharpe is not None else b_gate["sharpe"]
+            b_min_fitness = min_fitness if min_fitness is not None else b_gate["fitness"]
             res = run_simulation(
-                expressions=exprs, region=region, delay=delay, universes=universes or ["TOP3000"],
-                neutralizations=neutralizations or ["INDUSTRY"], decay=decay, truncation=truncation,
-                test_period="P0Y", pasteurization="ON", unit_handling="VERIFY", nan_handling="OFF",
-                max_trade="OFF", visualization=False, concurrency=concurrency, limit_of_multi=limit_of_multi,
-                max_turnover=0.70, min_sharpe=min_sharpe, min_fitness=min_fitness, max_corr=0.70,
+                expressions=exprs, region=b_region, delay=b_delay, universes=b_universes,
+                neutralizations=b_neutralizations, decay=b_decay, truncation=b_trunc,
+                test_period=b_test, pasteurization=str(bs.get("pasteurization") or "ON"),
+                unit_handling=str(bs.get("unit_handling") or "VERIFY"), nan_handling=str(bs.get("nan_handling") or "OFF"),
+                max_trade=str(bs.get("max_trade") or "OFF"), instrument=str(bs.get("instrument") or "EQUITY"),
+                visualization=False, concurrency=concurrency, limit_of_multi=limit_of_multi,
+                max_turnover=0.70, min_sharpe=b_min_sharpe, min_fitness=b_min_fitness, max_corr=0.70,
                 tag=tag, winner_tag=winner_tag, winner_color="GREEN", tag_winners_above=1.0,
                 check_submission=False, get_pnl=False, get_stats=False,
                 progress=lambda **k: None, should_cancel=should_cancel)
-            out.append({"label": b.get("label", ""), "passed": res.get("passed", 0), "simulated": res.get("simulated", 0)})
+            out.append({"label": b.get("label", ""), "passed": res.get("passed", 0), "simulated": res.get("simulated", 0),
+                        "region": b_region, "delay": b_delay, "universes": b_universes, "test_period": b_test})
         except Exception as e:  # noqa: BLE001
             out.append({"label": b.get("label", ""), "error": str(e).splitlines()[0][:140]})
     progress(total=len(batches), done=len(batches), message="queue complete")

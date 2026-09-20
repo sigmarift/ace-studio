@@ -15,6 +15,7 @@ export function PromptLibrary() {
   const [sel, setSel] = useState<Prompt | null>(null);
   const [q, setQ] = useState("");
   const [draft,setDraft]=useState(""); const [revisions,setRevisions]=useState<any[]>([]);
+  const [intel,setIntel]=useState<any>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
   async function exportAll() {
@@ -51,7 +52,11 @@ export function PromptLibrary() {
     if (d.error) return toastErr(d.error);
     setSel(null); toast("Deleted."); load();
   }
-  async function openPrompt(p:Prompt){setSel(p);setDraft(p.body);const d=await api.get<any>(`/generate/prompts/${p.id}/revisions`);setRevisions(d.revisions||[])}
+  async function openPrompt(p:Prompt){
+    setSel(p);setDraft(p.body);
+    const [d,i]=await Promise.all([api.get<any>(`/generate/prompts/${p.id}/revisions`),api.get<any>(`/generate/prompts/${p.id}/intelligence`)]);
+    setRevisions(d.revisions||[]);setIntel(i.error?null:i);
+  }
   async function saveRevision(){if(!sel)return;const d=await api.post<any>(`/generate/prompts/${sel.id}/revisions`,{body:draft,protocol:{scope:sel.scope,category:sel.category,region:sel.region,datasets:sel.datasets}});if(d.error)return toastErr(d.error);toast(`Saved revision ${d.revision}.`,`ok`);load();openPrompt({...sel,body:draft})}
 
   return (
@@ -100,7 +105,8 @@ export function PromptLibrary() {
         </div> : null}
         <div className="panel-scroll">
           {!sel ? <div className="empty">Select a prompt to view it. Prompts carry their dataset knowledge, so opening one in Alpha Lab restores which data to fetch — for single- or multi-field alphas alike.</div> :
-            <><textarea value={draft} onChange={e=>setDraft(e.target.value)} style={{width:"100%",height:"70%",resize:"none",lineHeight:1.55}}/><div className="dx-filters wrap"><b>History</b>{revisions.map(r=><button className="btn ghost sm" key={r.id} onClick={()=>setDraft(r.body)}>v{r.revision} · {new Date(r.created_at*1000).toLocaleDateString()}</button>)}</div></>}
+            <><textarea value={draft} onChange={e=>setDraft(e.target.value)} style={{width:"100%",height:"55%",resize:"none",lineHeight:1.55}}/><div className="dx-filters wrap"><b>History</b>{revisions.map(r=><button className="btn ghost sm" key={r.id} onClick={()=>setDraft(r.body)}>v{r.revision} · {new Date(r.created_at*1000).toLocaleDateString()}</button>)}</div>
+            {intel?.revisions?.length?<div className="panel" style={{padding:10,marginTop:10,boxShadow:"none"}}><div className="dx-head"><b>Revision evidence</b><span className="mut">descriptive attribution</span></div><table><thead><tr><th>rev</th><th>proposals</th><th>accepted</th><th>trialed</th><th>passed</th><th>robust</th><th>fitness</th></tr></thead><tbody>{intel.revisions.map((r:any)=><tr key={r.revision_id}><td>v{r.revision}</td><td>{r.proposals}</td><td>{r.accepted}</td><td>{r.trialed}</td><td>{r.passed}</td><td>{r.robust_survivors}</td><td>{r.mean_fitness==null?"—":Number(r.mean_fitness).toFixed(3)}</td></tr>)}</tbody></table><div className="mut" style={{fontSize:11,marginTop:6}}>{intel.warning}</div></div>:null}</>}
         </div>
       </div>
     </div>

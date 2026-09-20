@@ -29,7 +29,7 @@ def gate(delay: int = 1):
             "max_turnover": 0.70, "max_corr": 0.70}
 
 
-class SimReq(BaseModel):
+class SimulationReq(BaseModel):
     expressions: list[str]
     region: str = "USA"
     delay: int = 1
@@ -64,34 +64,53 @@ class SimReq(BaseModel):
     randomize: bool = False
     range_from: int = 0
     range_to: int = 0        # 0 = to the end
+    random_seed: int | None = None
+    # Exact-cache policy is explicit. Legacy booleans remain accepted for saved clients.
+    cache_policy: str = "fresh"   # fresh | prefer_cache | cache_only
+    reuse_cache: bool = False      # legacy alias for prefer_cache
+    force_refresh: bool = False    # legacy hard override to fresh
+    # P8 orchestration is a policy layer over the same simulator. Custom preserves the manual
+    # concurrency/batch controls; Economy/Balanced/Aggressive choose bounded adaptive caps.
+    resource_profile: str = "custom"   # custom | economy | balanced | aggressive
+    adaptive_orchestration: bool = True
 
 
 @router.post("/estimate")
-def estimate(req: SimReq):
-    """Explain configuration cost and locally reusable matches before consuming BRAIN capacity."""
-    from app.db.base import SessionLocal
-    from app.db import models as M
-    from sqlalchemy import select
-    expressions=list(dict.fromkeys(x.strip() for x in req.expressions if x.strip()))
-    queue=[{"expression":e,"universe":u,"neutralization":n,"test_period":req.test_period}
-           for e in expressions for u in (req.universes or ["TOP3000"]) for n in (req.neutralizations or ["INDUSTRY"])]
-    with SessionLocal() as db:
-        for item in queue:
-            match=db.scalar(select(M.SimResult).where(M.SimResult.expression==item["expression"],
-                M.SimResult.region==req.region,M.SimResult.delay==req.delay,M.SimResult.universe==item["universe"],
-                M.SimResult.neutralization==item["neutralization"],M.SimResult.test_period==req.test_period).limit(1))
-            item["local_match"]={"alpha_id":match.alpha_id,"passed":match.passed_gate} if match else None
-    return {"expressions":len(expressions),"configurations":len(queue),
-            "reusable":sum(1 for x in queue if x["local_match"]),"new_configurations":sum(1 for x in queue if not x["local_match"]),
-            "batches":math.ceil(len(queue)/max(2,min(10,req.limit_of_multi))),"queue":queue[:1000]}
+def estimate(req: SimulationReq):
+    """Explain exact semantic cache reuse before consuming BRAIN capacity."""
+    out=service.estimate_exact_cache(
+        expressions=req.expressions,region=req.region,delay=req.delay,instrument=req.instrument,
+        universes=req.universes or ["TOP3000"],neutralizations=req.neutralizations or ["INDUSTRY"],
+        decay=req.decay,truncation=req.truncation,test_period=req.test_period,pasteurization=req.pasteurization,
+        unit_handling=req.unit_handling,nan_handling=req.nan_handling,max_trade=req.max_trade,visualization=req.visualization,
+        check_submission=req.check_submission,get_pnl=req.get_pnl,get_stats=req.get_stats)
+    resource=service.orchestration.estimate_plan(fresh_configurations=out["fresh"],profile=req.resource_profile,
+        requested_concurrency=req.concurrency,requested_batch_size=req.limit_of_multi,adaptive=req.adaptive_orchestration)
+    return {"expressions":len(set(x.strip() for x in req.expressions if x.strip())),
+            "configurations":out["configurations"],"reusable":out["cache_hits"],
+            "new_configurations":out["fresh"],"batches":resource["initial_batches"],
+            "resource_plan":resource,"queue":out["queue"][:1000]}
 
 
 @router.post("/run")
-def run(req: SimReq):
+def run(req: SimulationReq):
     if not req.expressions:
         raise HTTPException(400, "No expressions to simulate.")
-    try: engine.require_session_window(600)
-    except engine.SessionExpired as e: raise HTTPException(409, str(e))
+    cache_est=service.estimate_exact_cache(expressions=req.expressions,region=req.region,delay=req.delay,instrument=req.instrument,
+        universes=req.universes or ["TOP3000"],neutralizations=req.neutralizations or ["INDUSTRY"],decay=req.decay,truncation=req.truncation,
+        test_period=req.test_period,pasteurization=req.pasteurization,unit_handling=req.unit_handling,nan_handling=req.nan_handling,
+        max_trade=req.max_trade,visualization=req.visualization,check_submission=req.check_submission,get_pnl=req.get_pnl,get_stats=req.get_stats)
+    policy = str(req.cache_policy or "").lower().strip()
+    if req.force_refresh:
+        policy = "fresh"
+    elif policy not in {"fresh", "prefer_cache", "cache_only"}:
+        policy = "prefer_cache" if req.reuse_cache else "fresh"
+    # Fresh always needs BRAIN. Prefer-cache needs BRAIN only for misses. Cache-only never contacts
+    # BRAIN and may therefore be used while the session is offline.
+    needs_brain = policy == "fresh" or (policy == "prefer_cache" and cache_est["fresh"] > 0)
+    if needs_brain:
+        try: engine.require_session_window(600)
+        except engine.SessionExpired as e: raise HTTPException(409, str(e))
     t = service.gate_thresholds(req.delay)
     min_sharpe = req.min_sharpe if req.min_sharpe is not None else t["sharpe"]
     min_fitness = req.min_fitness if req.min_fitness is not None else t["fitness"]
@@ -107,7 +126,9 @@ def run(req: SimReq):
             min_fitness=min_fitness, max_corr=req.max_corr, tag=req.tag, winner_tag=req.winner_tag,
             winner_color=req.winner_color, tag_winners_above=req.tag_winners_above,
             check_submission=req.check_submission, get_pnl=req.get_pnl, get_stats=req.get_stats,
-            randomize=req.randomize, range_from=req.range_from, range_to=req.range_to,
+            randomize=req.randomize, range_from=req.range_from, range_to=req.range_to, random_seed=req.random_seed,
+            reuse_cache=req.reuse_cache, force_refresh=req.force_refresh, cache_policy=policy,
+            resource_profile=req.resource_profile, adaptive_orchestration=req.adaptive_orchestration,
             progress=progress, should_cancel=should_cancel)
 
     return {"job_id": jobs.submit("simulate", task)}
@@ -256,6 +277,7 @@ class BatchReq(BaseModel):
     truncation: float = 0.08
     concurrency: int = 3
     limit_of_multi: int = 10
+    test_period: str = "P0Y0M0D"
     min_sharpe: float | None = None
     min_fitness: float | None = None
     tag: str = ""
@@ -269,15 +291,12 @@ def batch(req: BatchReq):
         raise HTTPException(400, "The queue is empty.")
     try: engine.require_session_window(600)
     except engine.SessionExpired as e: raise HTTPException(409, str(e))
-    t = service.gate_thresholds(req.delay)
-    ms = req.min_sharpe if req.min_sharpe is not None else t["sharpe"]
-    mf = req.min_fitness if req.min_fitness is not None else t["fitness"]
 
     def task(progress, should_cancel):
         return service.run_batch(
             batches=req.batches, region=req.region, delay=req.delay, universes=req.universes,
-            neutralizations=req.neutralizations, decay=req.decay, truncation=req.truncation,
-            concurrency=req.concurrency, limit_of_multi=req.limit_of_multi, min_sharpe=ms, min_fitness=mf,
+            neutralizations=req.neutralizations, decay=req.decay, truncation=req.truncation, test_period=req.test_period,
+            concurrency=req.concurrency, limit_of_multi=req.limit_of_multi, min_sharpe=req.min_sharpe, min_fitness=req.min_fitness,
             tag=req.tag, winner_tag=req.winner_tag, progress=progress, should_cancel=should_cancel)
 
     return {"job_id": jobs.submit("batch-queue", task)}

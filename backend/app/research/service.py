@@ -15,6 +15,9 @@ from __future__ import annotations
 import json
 import hashlib
 import time
+import re
+import math
+from collections import Counter
 
 from app.brain import engine  # noqa: F401  — loads the vendored engine
 
@@ -23,6 +26,123 @@ import keys as keymgr       # noqa: E402
 
 DELIM = "|||"
 
+
+
+_TOKEN_RE = re.compile(r"[a-z0-9_]+")
+_STOP = {"the","a","an","of","and","or","for","to","in","on","by","with","is","are","this","that","data","field"}
+
+
+def _token_counts(text: str) -> Counter:
+    return Counter(t for t in _TOKEN_RE.findall((text or "").lower()) if len(t) > 1 and t not in _STOP)
+
+
+def _token_cosine(a: Counter, b: Counter) -> float:
+    if not a or not b: return 0.0
+    common=set(a)&set(b); dot=sum(a[x]*b[x] for x in common)
+    na=math.sqrt(sum(v*v for v in a.values())); nb=math.sqrt(sum(v*v for v in b.values()))
+    return dot/(na*nb) if na and nb else 0.0
+
+
+def local_precedents(fields: list[dict], *, region: str = "", delay: int | None = None, limit: int = 12) -> list[dict]:
+    """Retrieve descriptive local outcomes related to selected fields. Never treats association as causality."""
+    from app.db.base import SessionLocal
+    from app.db import models as M
+    from sqlalchemy import select
+    ids=[str(f.get("id") or f.get("field_id") or "").strip() for f in (fields or [])]
+    ids=[x for x in ids if x]
+    if not ids: return []
+    with SessionLocal() as db:
+        q=select(M.SimResult)
+        if region: q=q.where(M.SimResult.region==region)
+        if delay is not None: q=q.where(M.SimResult.delay==int(delay))
+        rows=db.scalars(q.order_by(M.SimResult.created_at.desc()).limit(5000)).all()
+    hits=[]
+    for r in rows:
+        expr=(r.expression or "")
+        matched=[f for f in ids if re.search(rf"(?<![A-Za-z0-9_]){re.escape(f)}(?![A-Za-z0-9_])",expr)]
+        if not matched: continue
+        hits.append({"expression":expr,"fields":matched,"region":r.region,"delay":r.delay,"universe":r.universe,
+                     "sharpe":r.sharpe,"fitness":r.fitness,"turnover":r.turnover,"passed_gate":bool(r.passed_gate),
+                     "created_at":r.created_at,"evidence":json.loads(r.evidence_json or "{}")})
+    hits.sort(key=lambda x:(bool(x["passed_gate"]), float(x.get("fitness") or -999), float(x.get("sharpe") or -999)),reverse=True)
+    return hits[:max(1,int(limit))]
+
+
+def _precedent_block(precedents: list[dict]) -> str:
+    if not precedents: return ""
+    lines=[]
+    for p in precedents[:12]:
+        lines.append(f"- fields={','.join(p['fields'])}; pass={p['passed_gate']}; sharpe={p.get('sharpe')}; fitness={p.get('fitness')}; turnover={p.get('turnover')}; expr={p['expression'][:240]}")
+    return ("\n=== LOCAL PRIOR EXPERIMENTS (DESCRIPTIVE, NOT CAUSAL) ===\n"
+            "Use these only to avoid repeating known failures and to form stronger tests. Do not assume a prior success proves the mechanism.\n"+
+            "\n".join(lines)+"\n")
+
+
+def ingest_pdf_document(name: str, data: bytes, pages: str = "") -> dict:
+    """Persist page-anchored PDF text chunks for local semantic retrieval and reproducible citations."""
+    from app.db.base import SessionLocal
+    from app.db import models as M
+    from sqlalchemy import select
+    raw_hash=hashlib.sha256(data).hexdigest()
+    text=extract_pdf_text(data,pages)
+    page_parts=re.split(r"\n?=== PAGE (\d+) OF (\d+) ===\n?", text)
+    page_rows=[]; total=0
+    if len(page_parts) >= 4:
+        i=1
+        while i+2 < len(page_parts):
+            pg=int(page_parts[i]); total=max(total,int(page_parts[i+1])); page_text=page_parts[i+2].strip(); i+=3
+            page_rows.append((pg,page_text))
+    else:
+        page_rows=[(1,text)]; total=1 if text else 0
+    with SessionLocal() as db:
+        doc=db.scalar(select(M.ResearchDocument).where(M.ResearchDocument.sha256==raw_hash))
+        if not doc:
+            doc=M.ResearchDocument(name=name or "paper.pdf",sha256=raw_hash,page_count=total,
+                                   selected_pages=pages or "all",chars=len(text),
+                                   metadata_json=json.dumps({"source":"upload","complete":not bool((pages or '').strip())}))
+            db.add(doc); db.commit(); db.refresh(doc)
+            for pg,page_text in page_rows:
+                # paragraph-ish chunks, max ~2200 chars, with deterministic overlap-free anchors
+                paras=[x.strip() for x in re.split(r"\n\s*\n",page_text) if x.strip()]
+                chunks=[]; cur=""
+                for para in paras or [page_text]:
+                    if cur and len(cur)+len(para)+2>2200: chunks.append(cur); cur=para
+                    else: cur=(cur+"\n\n"+para).strip()
+                if cur: chunks.append(cur)
+                for ci,ch in enumerate(chunks):
+                    db.add(M.ResearchChunk(document_id=doc.id,page=pg,chunk_index=ci,text=ch,
+                                           token_json=json.dumps(_token_counts(ch))))
+            db.commit()
+        return {"document_id":doc.id,"name":doc.name,"sha256":doc.sha256,"page_count":doc.page_count,
+                "selected_pages":doc.selected_pages,"chars":doc.chars,"text":text}
+
+
+def list_documents(limit: int = 100) -> list[dict]:
+    from app.db.base import SessionLocal
+    from app.db import models as M
+    from sqlalchemy import select
+    with SessionLocal() as db:
+        rows=db.scalars(select(M.ResearchDocument).order_by(M.ResearchDocument.created_at.desc()).limit(limit)).all()
+        return [{"id":r.id,"name":r.name,"sha256":r.sha256,"page_count":r.page_count,"selected_pages":r.selected_pages,
+                 "chars":r.chars,"created_at":r.created_at} for r in rows]
+
+
+def search_document(document_id: int, query: str, limit: int = 10) -> list[dict]:
+    from app.db.base import SessionLocal
+    from app.db import models as M
+    from sqlalchemy import select
+    qv=_token_counts(query)
+    with SessionLocal() as db:
+        rows=db.scalars(select(M.ResearchChunk).where(M.ResearchChunk.document_id==int(document_id))).all()
+    scored=[]
+    for r in rows:
+        try: tv=Counter(json.loads(r.token_json or "{}"))
+        except Exception: tv=_token_counts(r.text)
+        score=_token_cosine(qv,tv)
+        if score>0: scored.append({"chunk_id":r.id,"document_id":r.document_id,"page":r.page,"chunk_index":r.chunk_index,
+                                   "score":round(score,4),"text":r.text})
+    scored.sort(key=lambda x:-x["score"])
+    return scored[:max(1,int(limit))]
 
 def providers() -> dict:
     preferred = keymgr.get_preferred()
@@ -189,15 +309,29 @@ def run_research(*, category, region, delay, instrument, dataset_names, fields, 
         raise RuntimeError("No LLM providers set up. Add an API key in Settings "
                            "(Claude, Gemini, OpenAI, DeepSeek, Groq, or Hugging Face).")
     progress(message=f"researching with {', '.join(p.name for p in chain)}…")
+    precedents = local_precedents(fields, region=region, delay=delay, limit=12)
     meta = _prompt(category, region, delay, instrument, dataset_names, fields, categories, goal,
-                   paper_text, paper_is_community, mode, max_operators, n, general)
+                   paper_text, paper_is_community, mode, max_operators, n, general) + _precedent_block(precedents)
     res = L.MultiLLM(chain).generate_list(meta, n=n)
     hypotheses, _ = _parse(res.expressions)
+    from app.experiment_core.design import experiment_design
+    from app.experiment_core import repository as er
+    exp_id = er.create_experiment(kind="research", title=(goal or category or "Research Lab")[:240], goal=goal,
+                                  context={"region":region,"delay":delay,"instrument":instrument,
+                                           "datasets":dataset_names,"fields":[f.get("id") for f in fields]})
+    for h in hypotheses:
+        h["experiment_design"] = experiment_design(h, region=region, delay=delay, instrument=instrument)
+        h["precedent_summary"] = {"related_prior_trials":len(precedents),
+                                   "prior_passes":sum(1 for p in precedents if p.get("passed_gate"))}
+        er.audit("research.hypothesis", experiment_id=exp_id,
+                 payload={"hypothesis":h,"provider":res.provider,"model":res.model,
+                          "precedent_count":len(precedents)})
 
     expressions = []
     progress(message=f"{len(hypotheses)} testable hypotheses via {res.provider}")
     return {"hypotheses": hypotheses, "expressions": expressions,
-            "provider": res.provider, "model": res.model}
+            "provider": res.provider, "model": res.model, "experiment_id": exp_id,
+            "precedents": precedents}
 
 
 def _hypothesis_fingerprint(h: dict) -> str:
@@ -213,12 +347,18 @@ def save_hypothesis(hypothesis: dict, context: dict | None = None) -> dict:
     fp = _hypothesis_fingerprint(hypothesis)
     with SessionLocal() as db:
         row = db.scalar(select(M.SavedHypothesis).where(M.SavedHypothesis.fingerprint == fp))
-        if row:
-            return {"id": row.id, "duplicate": True}
-        row = M.SavedHypothesis(fingerprint=fp, title=str(hypothesis.get("idea", ""))[:500],
-                                payload_json=json.dumps(hypothesis), context_json=json.dumps(context or {}))
-        db.add(row); db.commit(); db.refresh(row)
-        return {"id": row.id, "duplicate": False}
+        duplicate = bool(row)
+        if not row:
+            row = M.SavedHypothesis(fingerprint=fp, title=str(hypothesis.get("idea", ""))[:500],
+                                    payload_json=json.dumps(hypothesis), context_json=json.dumps(context or {}))
+            db.add(row); db.commit(); db.refresh(row)
+        hid = row.id
+    # Every reusable hypothesis has an immutable initial revision. Import lazily to keep the
+    # legacy research service independent of the Studio implementation details.
+    from app.research import studio
+    revision = studio.ensure_initial_revision(hid, hypothesis if not duplicate else json.loads(row.payload_json or "{}"),
+                                              context if not duplicate else json.loads(row.context_json or "{}"))
+    return {"id": hid, "duplicate": duplicate, "revision_id": revision.get("id"), "revision": revision.get("revision")}
 
 
 def list_hypotheses(limit=100) -> list:
@@ -238,6 +378,8 @@ def delete_hypothesis(hid: int) -> bool:
     with SessionLocal() as db:
         row = db.get(M.SavedHypothesis, hid)
         if not row: return False
+        db.query(M.NotebookEntry).filter(M.NotebookEntry.hypothesis_id == hid).delete(synchronize_session=False)
+        db.query(M.HypothesisRevision).filter(M.HypothesisRevision.hypothesis_id == hid).delete(synchronize_session=False)
         db.delete(row); db.commit(); return True
 
 

@@ -44,7 +44,13 @@ def _registry(scope: str = "REGULAR") -> V.OperatorRegistry:
         rows=db.scalars(select(M.OperatorRef).where(M.OperatorRef.scope==scope)).all()
         ops=pd.DataFrame([{"name":x.name,"scope":x.scope,"definition":x.signature} for x in rows])
     if ops.empty:
-        ops = engine.operators_df()
+        try:
+            ops = engine.operators_df()
+        except Exception:
+            # Clean installs/tests must remain usable without an authenticated BRAIN session.
+            # The live Operator Atlas supersedes this conservative bundled syntax seed once synced.
+            from app.operators.offline_seed import dataframe as offline_operator_dataframe
+            ops = offline_operator_dataframe(scope)
     df = ops[ops["scope"] == scope] if ("scope" in ops.columns and (ops["scope"] == scope).any()) else ops
     return V.OperatorRegistry.from_dataframe(df)
 
@@ -788,14 +794,51 @@ _SLOT_RE = __import__("re").compile(r"\{(field\d*)(?::([A-Za-z]+))?\}")
 
 def expand_templates(templates: list, field_ids: list, fields: list, vec_ops: list,
                      max_operators: int, multi_field: bool, max_combos: int = 60,
-                     field2_ids: list | None = None) -> dict:
-    """Expand {field} templates over the selected fields. VECTOR fields fan out across each
-    vec_* reduction; multi-field templates ({field2}) take a bounded Cartesian product, drawing
-    {field2} from field2_ids when given (so the user can pick a different dataset — or their own
-    fields — for the second slot). Everything is validated."""
+                     field2_ids: list | None = None, combination_strategy: str = "diverse_random",
+                     random_seed: int = 731, max_fields: int = 0) -> dict:
+    """Expand typed template slots over a deliberately diversified field binding schedule.
+
+    `max_combos` counts FIELD BINDINGS, not vec_* reducer fan-out.  This matters because a pair of
+    VECTOR fields can yield many reducer expressions; counting those as combinations used to spend
+    a small cap on the first one or two field pairs and made Template Studio look as if it never
+    randomized {field}/{field2}.
+
+    Strategies:
+      * diverse_random   - randomized round-robin waves; neither side repeats inside a wave.
+      * balanced_rotation- deterministic round-robin waves with the same no-repeat property.
+      * cross_dataset    - randomized waves, prioritizing pairs from different datasets.
+      * exhaustive_random- all unique valid pairs shuffled (pair-unique, but fields may repeat).
+      * cartesian        - legacy deterministic Cartesian order.
+    """
+    import hashlib
+    import random
     from itertools import product
-    types = {f["id"]: str(f.get("type", "MATRIX")).upper() for f in fields}
-    pool2 = field2_ids or field_ids   # {field2} pool; default to the same fields
+
+    def unique(items):
+        return list(dict.fromkeys(str(x) for x in items if str(x).strip()))
+
+    types = {f["id"]: str(f.get("type", "MATRIX")).upper() for f in fields if f.get("id")}
+    datasets = {f["id"]: str(f.get("dataset_id") or "") for f in fields if f.get("id")}
+    raw1 = unique(field_ids)
+    raw2 = unique(field2_ids or field_ids)
+    strategy = str(combination_strategy or "diverse_random").strip().lower()
+    if strategy not in {"diverse_random", "balanced_rotation", "cross_dataset", "exhaustive_random", "cartesian"}:
+        strategy = "diverse_random"
+
+    seed = int(random_seed or 0)
+    pool_rng = random.Random(seed)
+    same_source_pool = raw1 == raw2
+    # "Fields to use" must not always mean the first N fields. Randomized strategies sample the
+    # pool reproducibly; balanced/cartesian intentionally retain visible selection order.
+    if int(max_fields or 0) > 0 and len(raw1) > int(max_fields):
+        if strategy in {"diverse_random", "cross_dataset", "exhaustive_random"}:
+            tmp = list(raw1); pool_rng.shuffle(tmp); pool1 = tmp[:int(max_fields)]
+        else:
+            pool1 = raw1[:int(max_fields)]
+    else:
+        pool1 = list(raw1)
+    # When field2 really is the same source pool, keep both slots on the same limited sample.
+    pool2 = list(pool1) if same_source_pool and int(max_fields or 0) > 0 else list(raw2)
 
     def variants(fid):
         if types.get(fid, "MATRIX") == "VECTOR":
@@ -803,58 +846,139 @@ def expand_templates(templates: list, field_ids: list, fields: list, vec_ops: li
         return [fid]
 
     def pool_for(name: str) -> list:
-        return pool2 if name == "field2" else field_ids
+        return pool2 if name == "field2" else pool1
+
+    def round_robin_waves(left: list[str], right: list[str], rng: random.Random, randomize: bool) -> list[list[tuple[str, str]]]:
+        """Every wave uses each left/right field at most once; rotations cover every pair."""
+        a, b = list(left), list(right)
+        if randomize:
+            rng.shuffle(a); rng.shuffle(b)
+        waves: list[list[tuple[str, str]]] = []
+        if not a or not b:
+            return waves
+        rotations = list(range(max(len(a), len(b))))
+        if randomize:
+            rng.shuffle(rotations)
+        for r in rotations:
+            if len(a) <= len(b):
+                wave = [(a[i], b[(i + r) % len(b)]) for i in range(len(a))]
+            else:
+                wave = [(a[(j + r) % len(a)], b[j]) for j in range(len(b))]
+            # Never bind the same concrete field to two slots in one expression.
+            wave = [pair for pair in wave if pair[0] != pair[1]]
+            if wave:
+                waves.append(wave)
+        return waves
+
+    def schedule_two(left: list[str], right: list[str], template_text: str) -> list[tuple[str, str]]:
+        digest = int(hashlib.sha256(template_text.encode("utf-8")).hexdigest()[:12], 16)
+        rng = random.Random(seed ^ digest)
+        if strategy in {"exhaustive_random", "cartesian"}:
+            pairs = [(a, b) for a in left for b in right if a != b]
+            if strategy == "exhaustive_random":
+                rng.shuffle(pairs)
+            return pairs
+        waves = round_robin_waves(left, right, rng, randomize=strategy in {"diverse_random", "cross_dataset"})
+        if strategy == "diverse_random":
+            # round_robin_waves is already randomized; stable length sorting simply makes the first
+            # wave use as many distinct fields as possible when same-id collisions were skipped.
+            waves = sorted(waves, key=len, reverse=True)
+        if strategy == "cross_dataset":
+            # Preserve no-repeat waves, but put the waves with the most cross-dataset bindings first.
+            # This is meaningful whenever field metadata includes dataset_id; unknown/custom fields
+            # simply receive neither a bonus nor a penalty.
+            decorated = []
+            for i, wave in enumerate(waves):
+                cross = sum(1 for a, b in wave if datasets.get(a) and datasets.get(b) and datasets[a] != datasets[b])
+                decorated.append((-cross, -len(wave), i, wave))
+            waves = [x[-1] for x in sorted(decorated)]
+        # A round-robin wave is the anti-repetition unit: field1 and field2 are each unique until
+        # the smaller pool is exhausted. Across waves every concrete pair remains unique.
+        out, seen_pairs = [], set()
+        for wave in waves:
+            for pair in wave:
+                if pair not in seen_pairs:
+                    seen_pairs.add(pair); out.append(pair)
+        return out
 
     exprs, seen = [], set()
-    # max_combos <= 0 means "all possible combinations" (bounded only by a safety ceiling so a
-    # pathological pool can't build hundreds of thousands of strings). A positive value caps it.
-    CEIL = 20000
+    binding_count = 0
+    used_slot1, used_slot2 = set(), set()
+    cross_dataset_bindings = 0
+    # max_combos <= 0 means all field bindings, bounded by a safety ceiling. Expression fan-out has
+    # its own higher ceiling and no longer steals the combination budget.
+    COMBO_CEIL = 20000
+    EXPR_CEIL = 100000
     mc = int(max_combos or 0)
-    cap = CEIL if mc <= 0 else max(1, min(mc, CEIL))
+    combo_cap = COMBO_CEIL if mc <= 0 else max(1, min(mc, COMBO_CEIL))
+    truncated = False
+
     for t in [x for x in templates if x.strip()]:
         names = sorted({n for n, _ in _SLOT_RE.findall(t)})
         if not names:
             if t not in seen:
                 seen.add(t); exprs.append(t)
             continue
+        # The combination cap is PER TEMPLATE/TRANSFORMATION VARIANT, preserving the original
+        # Template Studio semantics while changing what is counted from expressions to field bindings.
+        template_bindings = 0
+        template_seen: set[tuple[str, ...]] = set()
         if len(names) == 1:
-            for fid in pool_for(names[0]):
+            one_pool = list(pool_for(names[0]))
+            if strategy in {"diverse_random", "cross_dataset", "exhaustive_random"}:
+                digest = int(hashlib.sha256(t.encode("utf-8")).hexdigest()[:12], 16)
+                random.Random(seed ^ digest).shuffle(one_pool)
+            for fid in one_pool:
+                if template_bindings >= combo_cap:
+                    truncated = truncated or (mc > 0 and len(one_pool) > template_bindings)
+                    break
+                binding = (fid,)
+                if binding in template_seen:
+                    continue
+                template_seen.add(binding); template_bindings += 1; binding_count += 1; used_slot1.add(fid)
                 for v in variants(fid):
                     e = _SLOT_RE.sub(lambda m: v, t)
                     if e not in seen:
                         seen.add(e); exprs.append(e)
+                    if len(exprs) >= EXPR_CEIL:
+                        truncated = True; break
+                if len(exprs) >= EXPR_CEIL:
+                    break
         else:
-            pools = [pool_for(nm) for nm in names]
-            # Build every valid combo (no slot reuses another slot's field — so {field} != {field2}),
-            # then REORDER so a small cap still spans many distinct {field} values. Plain product()
-            # fixes {field} to the first field and burns the whole cap pairing it with every
-            # {field2} before advancing; instead we round-robin by the {field} slot — one pairing
-            # from each {field} value in rotation — so the sample goes DEEP across fields.
-            groups: dict = {}
-            for combo in product(*pools):
-                if len(set(combo)) != len(combo):   # any two slots the same field -> skip
+            pools = [list(pool_for(nm)) for nm in names]
+            if len(names) == 2:
+                combos = schedule_two(pools[0], pools[1], t)
+            else:
+                combos = [c for c in product(*pools) if len(set(c)) == len(c)]
+                if strategy in {"diverse_random", "cross_dataset", "exhaustive_random"}:
+                    digest = int(hashlib.sha256(t.encode("utf-8")).hexdigest()[:12], 16)
+                    random.Random(seed ^ digest).shuffle(combos)
+            for combo in combos:
+                if template_bindings >= combo_cap:
+                    truncated = truncated or (mc > 0 and len(combos) > template_bindings)
+                    break
+                binding = tuple(combo)
+                if binding in template_seen:
                     continue
-                groups.setdefault(combo[0], []).append(combo)
-            ordered, depth = [], 0
-            while any(depth < len(g) for g in groups.values()):
-                for g in groups.values():
-                    if depth < len(g):
-                        ordered.append(g[depth])
-                depth += 1
-            n = 0
-            for combo in ordered:
-                # Each slot expands independently. If either {field} or {field2} is VECTOR,
-                # fan out over every selected vec_* reducer. User-entered custom ids remain
-                # MATRIX because their type cannot be verified locally.
+                template_seen.add(binding); template_bindings += 1; binding_count += 1
+                if combo: used_slot1.add(combo[0])
+                if len(combo) > 1: used_slot2.add(combo[1])
+                if len(combo) > 1 and datasets.get(combo[0]) and datasets.get(combo[1]) and datasets[combo[0]] != datasets[combo[1]]:
+                    cross_dataset_bindings += 1
+                # Reducer fan-out happens AFTER a diversified field binding is chosen, so a single
+                # VECTOR pair cannot consume the entire max-combinations budget.
                 for reduced in product(*(variants(fid) for fid in combo)):
                     mapping = {names[i]: reduced[i] for i in range(len(names))}
                     e = _SLOT_RE.sub(lambda m: mapping[m.group(1)], t)
                     if e not in seen:
-                        seen.add(e); exprs.append(e); n += 1
-                    if n >= cap:
-                        break
-                if n >= cap:
+                        seen.add(e); exprs.append(e)
+                    if len(exprs) >= EXPR_CEIL:
+                        truncated = True; break
+                if len(exprs) >= EXPR_CEIL:
                     break
+        if len(exprs) >= EXPR_CEIL:
+            break
+
     # Validate against ALL fields that can appear (field1 + field2 pools + any custom).
     val = _validator(fields, max_operators, multi_field)
     specs = _param_specs()
@@ -866,7 +990,12 @@ def expand_templates(templates: list, field_ids: list, fields: list, vec_ops: li
         results.append({"expr": e, "ok": ok, "issues": [i.code for i in r.issues] + [c for c, _ in extra]})
     valid = sum(1 for x in results if x["ok"])
     return {"expressions": exprs, "results": results,
-            "report": {"total": len(exprs), "valid": valid, "rejected": len(exprs) - valid}}
+            "report": {"total": len(exprs), "valid": valid, "rejected": len(exprs) - valid,
+                       "binding_combinations": binding_count, "combination_strategy": strategy,
+                       "field_pool": len(pool1), "field2_pool": len(pool2),
+                       "unique_field": len(used_slot1), "unique_field2": len(used_slot2),
+                       "cross_dataset_bindings": cross_dataset_bindings, "random_seed": seed,
+                       "truncated": truncated}}
 
 
 def explain_expression(*, expression, fields, region, delay, instrument) -> dict:
@@ -1177,6 +1306,216 @@ def template_revisions(asset_id:int)->list[dict]:
              "nugget":x.nugget,"context":json.loads(x.context_json or "{}")} for x in rows]
 
 
+
+def template_slot_ir(template_text: str) -> dict:
+    """Compile a template into a small typed slot IR.
+
+    Placeholders are replaced with synthetic identifiers, parsed by the same FastExpr parser,
+    then each occurrence is annotated with its structural role.  This deliberately stays
+    conservative: a slot under vec_* requires VECTOR input; every other data slot accepts
+    MATRIX/SCALAR and VECTOR only through an explicit vec_* reducer at expansion time.
+    """
+    import re
+    placeholders=list(dict.fromkeys(re.findall(r"\{(field\d*)(?::([A-Za-z_][A-Za-z0-9_]*))?\}", template_text or "")))
+    names=[x[0] for x in placeholders]
+    if not names:
+        return {"version":"typed-template-v1","valid":False,"error":"no field slots","slots":[],"operators":[]}
+    synthetic={name:f"__ace_slot_{name}" for name in names}
+    rendered=str(template_text)
+    for name in names:
+        rendered=re.sub(r"\{"+re.escape(name)+r"(?::[A-Za-z_][A-Za-z0-9_]*)?\}", synthetic[name], rendered)
+    try:
+        root=V.parse(rendered)
+    except Exception as exc:
+        return {"version":"typed-template-v1","valid":False,"error":str(exc),"slots":[],"operators":[]}
+    slots={name:{"name":name,"placeholder":"{"+name+"}","occurrences":0,"required_types":set(),"roles":set(),"operator_paths":[]} for name in names}
+    operators=[]
+    group_arg_names={"group","group1","group2","by"}
+    def walk(node, ancestors=(), parent=None, arg_index=None):
+        if isinstance(node,V.Call):
+            operators.append(node.name)
+            for i,a in enumerate(node.args): walk(a,ancestors+(node.name,),node,i)
+        elif isinstance(node,V.KwArg):
+            walk(node.value,ancestors,parent,node.name)
+        elif isinstance(node,V.Unary): walk(node.operand,ancestors,parent,arg_index)
+        elif isinstance(node,V.BinOp): walk(node.left,ancestors,parent,"left"); walk(node.right,ancestors,parent,"right")
+        elif isinstance(node,V.Seq):
+            for i,x in enumerate(node.statements): walk(x,ancestors,parent,i)
+        elif isinstance(node,V.Ident):
+            for name,syn in synthetic.items():
+                if node.name!=syn: continue
+                d=slots[name]; d["occurrences"]+=1; d["operator_paths"].append(list(ancestors))
+                pname=(parent.name.lower() if isinstance(parent,V.Call) else "")
+                if pname.startswith("vec_"):
+                    d["required_types"].add("VECTOR"); d["roles"].add("vector-input")
+                elif isinstance(arg_index,str) and arg_index.lower() in group_arg_names:
+                    d["required_types"].add("GROUP"); d["roles"].add("group")
+                else:
+                    d["required_types"].add("MATRIX_OR_SCALAR"); d["roles"].add("signal-input")
+    walk(root)
+    out=[]
+    for name in names:
+        d=slots[name]
+        out.append({**d,"required_types":sorted(d["required_types"]),"roles":sorted(d["roles"])})
+    return {"version":"typed-template-v1","valid":True,"slots":out,"operators":list(dict.fromkeys(operators)),
+            "multi_field":len(names)>1,"rendered_for_parser":rendered}
+
+
+def _beta_summary(successes: float, failures: float, prior_a: float=1.0, prior_b: float=1.0) -> dict:
+    a=prior_a+max(0.0,float(successes)); b=prior_b+max(0.0,float(failures)); n=a+b
+    mean=a/n
+    var=(a*b)/((n*n)*(n+1)) if n>1 else 0.0
+    sd=var**0.5
+    return {"mean":mean,"sd":sd,"approx_90":[max(0.0,mean-1.645*sd),min(1.0,mean+1.645*sd)],"alpha":a,"beta":b}
+
+
+def template_intelligence(asset_id: int) -> dict:
+    """Typed IR + exact-revision downstream attribution for a saved template.
+
+    Attribution is descriptive: proposals record the template asset/revision in payload_json;
+    trials are joined by canonical candidate fingerprint.  Old proposals without this metadata
+    are deliberately not guessed into a template bucket.
+    """
+    with SessionLocal() as db:
+        asset=db.get(M.TemplateAsset,int(asset_id))
+        if not asset: raise ValueError("No such template")
+        revisions=db.scalars(select(M.TemplateRevision).where(M.TemplateRevision.asset_id==asset.id)
+                             .order_by(M.TemplateRevision.revision)).all()
+        events=db.scalars(select(M.ProposalEvent).where(M.ProposalEvent.strategy=="template")).all()
+        trials={x.candidate_fingerprint:x for x in db.scalars(select(M.Trial).where(M.Trial.status=="done")).all()}
+        ev_by_candidate={}
+        for ev in db.scalars(select(M.Evidence)).all():
+            ev_by_candidate.setdefault(ev.subject_fingerprint,[]).append(ev)
+    rows=[]
+    for rev in revisions:
+        proposed=accepted=trialed=passed=robust=0; fitness=[]
+        for e in events:
+            try: payload=json.loads(e.payload_json or "{}")
+            except Exception: payload={}
+            if int(payload.get("template_asset_id") or 0)!=asset.id or int(payload.get("template_revision") or 0)!=rev.revision: continue
+            proposed+=1; accepted+=int(bool(e.accepted))
+            tr=trials.get(e.candidate_fingerprint)
+            if tr:
+                trialed+=1
+                try:r=json.loads(tr.result_json or "{}")
+                except Exception:r={}
+                passed+=int(bool(r.get("passed") or r.get("passed_gate")))
+                if r.get("fitness") is not None:
+                    try:fitness.append(float(r["fitness"]))
+                    except Exception:pass
+                available={x.kind for x in ev_by_candidate.get(e.candidate_fingerprint,[]) if x.status=="available"}
+                if {"baseline","settings_sensitivity","temporal_holdout"}.issubset(available): robust+=1
+        posterior=_beta_summary(passed,max(0,trialed-passed))
+        rows.append({"revision":rev.revision,"revision_id":rev.id,"created_at":rev.created_at,
+                     "typed_ir":template_slot_ir(rev.template_text),"proposals":proposed,"accepted":accepted,
+                     "trialed":trialed,"passed":passed,"robust_survivors":robust,
+                     "mean_fitness":sum(fitness)/len(fitness) if fitness else None,"pass_posterior":posterior})
+    return {"asset_id":asset.id,"name":asset.name,"current_revision":rows[-1]["revision"] if rows else 0,
+            "current_ir":template_slot_ir(asset.template_text),"revisions":rows,
+            "warning":"Revision yield is observational; templates are not randomly assigned to research contexts."}
+
+
+def optimize_template_bindings(asset_id:int, fields:list[dict], *, region:str="", delay:int|None=None,
+                               universe:str="", n:int=12, seed:int=0) -> dict:
+    """Rank typed slot bindings using empirical field/co-field evidence + discrete TPE exploration."""
+    from app.catalog import service as catalog
+    from app.experiment_core.algorithms import TPEOptimizer
+    with SessionLocal() as db:
+        asset=db.get(M.TemplateAsset,int(asset_id))
+        if not asset: raise ValueError("No such template")
+        revision=int(db.scalar(select(func.max(M.TemplateRevision.revision)).where(M.TemplateRevision.asset_id==asset.id)) or 1)
+    ir=template_slot_ir(asset.template_text)
+    if not ir.get("valid"): return {"asset_id":asset_id,"typed_ir":ir,"bindings":[]}
+    by_id={str(f.get("id")):f for f in fields if f.get("id")}
+    if not by_id: return {"asset_id":asset_id,"typed_ir":ir,"bindings":[]}
+    outcomes=catalog.field_outcomes(region=region,delay=delay,universe=universe,limit=1000)
+    prior={x["field_id"]:x for x in outcomes.get("fields",[])}
+    coprior={tuple(sorted(x["fields"])):x for x in outcomes.get("cofields",[])}
+    spaces={}
+    for slot in ir["slots"]:
+        req=set(slot.get("required_types") or [])
+        vals=[]
+        for fid,f in by_id.items():
+            typ=str(f.get("type") or "MATRIX").upper()
+            if "GROUP" in req: continue
+            if "VECTOR" in req and typ!="VECTOR": continue
+            vals.append(fid)
+        spaces[slot["name"]]=vals or list(by_id)
+    if any(not v for v in spaces.values()): return {"asset_id":asset_id,"typed_ir":ir,"bindings":[]}
+    tpe=TPEOptimizer(spaces,seed=seed)
+    def score(params):
+        fids=list(params.values()); scores=[]
+        for f in fids:
+            x=prior.get(f); scores.append(float(x.get("shrunk_pass_rate")) if x else float(outcomes.get("prior_pass_rate") or .1))
+        base=sum(scores)/max(1,len(scores))
+        if len(set(fids))>=2:
+            pair=coprior.get(tuple(sorted(fids[:2])))
+            if pair: base=.65*base+.35*float(pair.get("shrunk_pass_rate") or base)
+        # discourage duplicate binding in a multi-field template unless no alternative exists
+        if len(fids)>1 and len(set(fids))<len(fids): base*=.75
+        return base
+    # Warm TPE with individual high-evidence fields, then sample the discrete search space.
+    import random
+    rng=random.Random(seed); seen={}; budget=max(40,min(400,n*25))
+    for _ in range(budget):
+        params=tpe.suggest() if len(tpe.history)>=8 else {k:rng.choice(v) for k,v in spaces.items()}
+        key=tuple(sorted(params.items()))
+        if key in seen: continue
+        sc=score(params); seen[key]=sc; tpe.observe(params,sc)
+    ranked=sorted(seen.items(),key=lambda kv:kv[1],reverse=True)[:max(1,min(int(n),100))]
+    bindings=[]
+    for key,sc in ranked:
+        params=dict(key); expr=asset.template_text
+        # longest placeholder names first avoids {field} accidentally matching {field2}
+        for slot,fid in sorted(params.items(),key=lambda kv:len(kv[0]),reverse=True):
+            import re
+            expr=re.sub(r"\{"+re.escape(slot)+r"(?::[A-Za-z_][A-Za-z0-9_]*)?\}",fid,expr)
+        bindings.append({"slots":params,"score":round(sc,6),"expression":expr})
+    return {"asset_id":asset.id,"revision":revision,"typed_ir":ir,"bindings":bindings,
+            "context":{"region":region,"delay":delay,"universe":universe},
+            "method":"typed discrete TPE over shrinkage-adjusted field/co-field outcome priors",
+            "warning":"Binding scores are descriptive priors, not expected future returns."}
+
+
+def prompt_intelligence(prompt_id:int) -> dict:
+    """Exact prompt revision -> proposal -> normalized trial -> robust evidence attribution."""
+    with SessionLocal() as db:
+        prompt=db.get(M.Prompt,int(prompt_id))
+        if not prompt: raise ValueError("No such prompt")
+        revisions=db.scalars(select(M.PromptRevision).where(M.PromptRevision.prompt_id==prompt.id)
+                             .order_by(M.PromptRevision.revision)).all()
+        events=db.scalars(select(M.ProposalEvent).where(M.ProposalEvent.prompt_revision_id.in_([x.id for x in revisions] or [-1]))).all()
+        trials={x.candidate_fingerprint:x for x in db.scalars(select(M.Trial).where(M.Trial.status=="done")).all()}
+        evidence={}
+        for x in db.scalars(select(M.Evidence)).all(): evidence.setdefault(x.subject_fingerprint,[]).append(x)
+    by_rev={x.id:[] for x in revisions}
+    for e in events: by_rev.setdefault(e.prompt_revision_id,[]).append(e)
+    out=[]
+    for rev in revisions:
+        evs=by_rev.get(rev.id,[]); trialed=passed=robust=0; fits=[]; providers={}; strategies={}
+        for e in evs:
+            providers[f"{e.provider or 'unknown'}:{e.model or 'unknown'}"]=providers.get(f"{e.provider or 'unknown'}:{e.model or 'unknown'}",0)+1
+            strategies[e.strategy or "unknown"]=strategies.get(e.strategy or "unknown",0)+1
+            tr=trials.get(e.candidate_fingerprint)
+            if not tr: continue
+            trialed+=1
+            try:r=json.loads(tr.result_json or "{}")
+            except Exception:r={}
+            passed+=int(bool(r.get("passed") or r.get("passed_gate")))
+            if r.get("fitness") is not None:
+                try:fits.append(float(r["fitness"]))
+                except Exception:pass
+            kinds={x.kind for x in evidence.get(e.candidate_fingerprint,[]) if x.status=="available"}
+            if {"baseline","settings_sensitivity","temporal_holdout"}.issubset(kinds): robust+=1
+        accepted=sum(int(bool(e.accepted)) for e in evs)
+        out.append({"revision":rev.revision,"revision_id":rev.id,"created_at":rev.created_at,
+                    "proposals":len(evs),"accepted":accepted,"trialed":trialed,"passed":passed,"robust_survivors":robust,
+                    "acceptance_posterior":_beta_summary(accepted,len(evs)-accepted),
+                    "trial_pass_posterior":_beta_summary(passed,max(0,trialed-passed)),
+                    "mean_fitness":sum(fits)/len(fits) if fits else None,"providers":providers,"strategies":strategies})
+    return {"prompt_id":prompt.id,"name":prompt.name,"scope":prompt.scope,"revisions":out,
+            "warning":"Revision comparisons are observational because model/provider/context assignment is not randomized."}
+
 def delete_template_asset(asset_id: int) -> bool:
     with SessionLocal() as db:
         row = db.get(M.TemplateAsset, asset_id)
@@ -1209,3 +1548,298 @@ def clear_prompts() -> dict:
         n = db.query(M.Prompt).delete()
         db.commit()
     return {"deleted": int(n or 0)}
+
+# ── Adaptive proposal ensemble ──────────────────────────────────────────────────────
+
+def _grammar_proposals(fields: list[dict], mode: str, n: int, windows=(5,10,20,60,120)) -> list[str]:
+    """Deterministic typed baseline. It is intentionally simple: its value is being a
+    reproducible, non-LLM control arm whose downstream yield can be measured."""
+    out=[]
+    scalars=[]
+    for f in fields:
+        fid=str(f.get("id") or "").strip()
+        if not fid: continue
+        base=f"vec_avg({fid})" if str(f.get("type") or "MATRIX").upper()=="VECTOR" else fid
+        scalars.append(base)
+        for w in windows:
+            out.extend([f"rank(ts_delta({base}, {w}))",f"zscore(ts_mean({base}, {w}))",f"ts_rank({base}, {w})"])
+        out.extend([f"rank({base})",f"zscore({base})",f"-group_neutralize(ts_std_dev({base}, 20), subindustry)"])
+    if mode=="multi" and len(scalars)>=2:
+        for i,a in enumerate(scalars):
+            for b in scalars[i+1:]:
+                out.extend([f"subtract(rank({a}), rank({b}))",f"add(zscore({a}), zscore({b}))",
+                            f"group_neutralize(subtract(ts_rank({a}, 20), ts_rank({b}, 20)), subindustry)"])
+    return list(dict.fromkeys(out))[:max(n*4,n)]
+
+
+def _enumeration_proposals(fields: list[dict], mode: str, n: int) -> list[str]:
+    """Deterministically enumerate a bounded typed search space.
+
+    This is deliberately distinct from the grammar arm: grammar samples a broad library of
+    motifs, while enumeration exhausts a small, reproducible one/two-hop neighborhood before
+    any adaptive or stochastic search. Validation remains the final authority on account-
+    specific operator signatures.
+    """
+    bases=[]
+    for f in sorted(fields,key=lambda x:str(x.get("id") or "")):
+        fid=str(f.get("id") or "").strip()
+        if not fid:continue
+        bases.append(f"vec_avg({fid})" if str(f.get("type") or "MATRIX").upper()=="VECTOR" else fid)
+    out=[]
+    windows=(5,10,20,60,120,252)
+    cs=("rank","zscore")
+    ts=("ts_rank","ts_zscore","ts_delta","ts_mean","ts_std_dev")
+    for base in bases:
+        for op in cs:out.append(f"{op}({base})")
+        for w in windows:
+            for op in ts:out.append(f"{op}({base}, {w})")
+            # two-hop typed compositions are enumerated in a stable order
+            out.extend([f"rank(ts_delta({base}, {w}))",f"zscore(ts_mean({base}, {w}))",
+                        f"group_neutralize(ts_zscore({base}, {w}), subindustry)"])
+    if mode=="multi" and len(bases)>=2:
+        for i,a in enumerate(bases):
+            for b in bases[i+1:]:
+                for w in (10,20,60):
+                    out.extend([f"subtract(ts_rank({a}, {w}), ts_rank({b}, {w}))",
+                                f"divide(zscore({a}), add(1, abs(zscore({b}))))",
+                                f"group_neutralize(subtract({a}, {b}), subindustry)"])
+    return list(dict.fromkeys(out))[:max(n*6,n)]
+
+
+def _template_proposal_records(fields:list[dict], mode:str, max_operators:int, n:int)->list[dict]:
+    """Expand saved templates while retaining exact asset/revision provenance."""
+    try:
+        assets=list_template_assets(100)
+        ids=[str(f.get("id")) for f in fields if f.get("id")]
+        if not assets or not ids:return []
+        out=[];seen=set()
+        per=max(8,int(max(1,n)*3/max(1,len(assets))))
+        for asset in assets:
+            text=asset.get("template_text") or ""
+            if not text:continue
+            expanded=expand_templates([text],ids,fields,["vec_avg","vec_max","vec_min","vec_norm"],max_operators,
+                                      mode=="multi",max_combos=per,field2_ids=ids)
+            rows=expanded.get("valid",expanded.get("expressions",[])) if isinstance(expanded,dict) else expanded
+            for x in rows:
+                expr=x.get("expr",x) if isinstance(x,dict) else x
+                if not expr or expr in seen:continue
+                seen.add(expr);out.append({"expr":expr,"template_asset_id":asset.get("id"),
+                                           "template_revision":asset.get("revision"),"template_name":asset.get("name")})
+                if len(out)>=max(n*4,n):return out
+        return out
+    except Exception:return []
+
+
+def _template_proposals(fields:list[dict], mode:str, max_operators:int, n:int)->list[str]:
+    return [x["expr"] for x in _template_proposal_records(fields,mode,max_operators,n)]
+
+
+def _historical_neighbor_proposals(fields:list[dict], n:int)->list[str]:
+    from app.db.base import SessionLocal
+    from app.db import models as M
+    from sqlalchemy import desc
+    ids={str(f.get("id")):str(f.get("type") or "MATRIX").upper() for f in fields if f.get("id")}
+    if not ids:return []
+    out=[]
+    with SessionLocal() as db:
+        rows=db.query(M.SimResult).filter(M.SimResult.expression!="").order_by(desc(M.SimResult.fitness),desc(M.SimResult.created_at)).limit(80).all()
+    for row in rows:
+        expr=row.expression
+        used=_fields_in(expr,set(ids))
+        if not used:continue
+        for old in used:
+            # only substitute into the selected research domain; field type compatibility is validated later.
+            for new in ids:
+                if new==old:continue
+                import re as _re
+                candidate=_re.sub(r"(?<![\w.])"+_re.escape(old)+r"(?![\w])",new,expr,count=1)
+                if candidate!=expr:out.append(candidate)
+                if len(out)>=n*5:return list(dict.fromkeys(out))
+    return list(dict.fromkeys(out))
+
+
+def _proposal_prior(arms:list[str], region:str)->dict:
+    """Outcome-aware Beta priors. Validation earns a small reward; an actual passed trial earns
+    a much larger one. This lets source allocation learn from downstream research outcomes."""
+    from app.db.base import SessionLocal
+    from app.db import models as M
+    state={a:{"success":1.0,"failure":1.0,"pulls":0} for a in arms}
+    with SessionLocal() as db:
+        events=db.query(M.ProposalEvent).filter(M.ProposalEvent.strategy.in_(arms)).all()
+        trial_by_candidate={t.candidate_fingerprint:t for t in db.query(M.Trial).filter_by(status="done").all()}
+    for e in events:
+        st=state[e.strategy];st["pulls"]+=1
+        if e.accepted:st["success"]+=.25
+        else:st["failure"]+=.35
+        tr=trial_by_candidate.get(e.candidate_fingerprint)
+        if tr:
+            try:r=json.loads(tr.result_json or "{}")
+            except Exception:r={}
+            if r.get("passed"):st["success"]+=1.5
+            else:st["failure"]+=.75
+            fit=r.get("fitness")
+            if fit is not None and float(fit)>0:st["success"]+=min(1.0,float(fit)/2)
+    return state
+
+
+def _surrogate_order(candidates:list[str], limit:int)->list[str]:
+    if not candidates:return []
+    try:
+        from app.db.base import SessionLocal
+        from app.db import models as M
+        from app.experiment_core.repository import structural_features
+        from app.experiment_core.algorithms import EnsembleSurrogate, surrogate_calibration
+        with SessionLocal() as db: hist=db.query(M.SimResult).filter(M.SimResult.fitness.is_not(None),M.SimResult.expression!="").order_by(M.SimResult.created_at.desc()).limit(1500).all()
+        if len(hist)<12:return candidates[:limit]
+        X=[];y=[];groups=[]
+        from app.experiment_core.identity import structural_family_fingerprint
+        from app.experiment_core import repository as xrepo
+        for r in hist:
+            try:_,v=structural_features(r.expression);X.append(v);y.append(float(r.fitness));groups.append(structural_family_fingerprint(r.expression))
+            except Exception:continue
+        if len(X)<12:return candidates[:limit]
+        calibration=surrogate_calibration(X,y,groups=groups,seed=731)
+        train_fp=__import__("hashlib").sha256(json.dumps({"groups":groups,"y":y},sort_keys=True).encode()).hexdigest()
+        xrepo.record_model_run("generation-surrogate",version="structural-knn-v2",training_fingerprint=train_fp,
+                               calibration=calibration,state={"observations":len(X),"feature_version":"structural-v1"})
+        model=EnsembleSurrogate(seed=731).fit(X,y)
+        scored=[]
+        for c in candidates:
+            _,v=structural_features(c);mean,unc=model.predict(v);scored.append((mean+1.4*unc,c,mean,unc))
+        scored.sort(reverse=True)
+        return [c for _,c,_,_ in scored[:limit]]
+    except Exception:return candidates[:limit]
+
+
+def _novelty_order(candidates:list[str], limit:int)->list[str]:
+    try:
+        from app.db.base import SessionLocal
+        from app.db import models as M
+        from app.experiment_core.repository import structural_features
+        with SessionLocal() as db:
+            vecs=[]
+            for r in db.query(M.CandidateFeature).order_by(M.CandidateFeature.created_at.desc()).limit(1000).all():
+                try:vecs.append(json.loads(r.vector_json or "[]"))
+                except Exception:pass
+        def novelty(expr):
+            _,v=structural_features(expr)
+            if not vecs:return 1.0
+            return min(sum((a-b)**2 for a,b in zip(v,o))**.5 for o in vecs if o) if vecs else 1.0
+        return sorted(candidates,key=novelty,reverse=True)[:limit]
+    except Exception:return candidates[:limit]
+
+
+def run_generation_ensemble(*, mode, prompt, region, delay, instrument, universe, dataset_names,
+                            fields, categories, max_operators, n, repair_rounds, region_note, progress,
+                            raw_prompt=False, economic_review=True, economic_min=3, allowed_operators=None,
+                            experiment_id="", prompt_revision_id=0, diversity_policy="balanced", novelty_pressure=.35,
+                            memory_policy="adaptive") -> dict:
+    """Generate with an adaptive portfolio instead of making the LLM the only search policy."""
+    from app.experiment_core.algorithms import ThompsonBandit
+    from app.experiment_core import repository as xrepo
+    arms=["llm","typed_grammar","enumeration","template","historical_neighbor","quality_diversity","surrogate"]
+    if not experiment_id:
+        try:experiment_id=xrepo.create_experiment("generation","Alpha Lab proposal ensemble",prompt,"balanced",{"proposals":n},{"region":region,"delay":delay,"universe":universe})
+        except Exception:experiment_id=""
+    bandit=ThompsonBandit(arms,_proposal_prior(arms,region),seed=(hash((region,delay,universe,n)) & 0x7fffffff))
+    allocations={a:0 for a in arms}
+    # Guarantee deterministic control coverage, then let Thompson sampling allocate the remainder.
+    allocations["typed_grammar"]=1
+    if n>1:allocations["enumeration"]=1
+    for _ in range(max(0,n-sum(allocations.values()))):allocations[bandit.choose()]+=1
+    progress(message="proposal ensemble: "+" · ".join(f"{k} {v}" for k,v in allocations.items() if v))
+
+    pools:dict[str,list[str]]={a:[] for a in arms}; rejected=[]; provider="ensemble"; model="adaptive-portfolio"
+    if allocations["llm"]:
+        try:
+            llm=run_generation(mode=mode,prompt=prompt,region=region,delay=delay,instrument=instrument,universe=universe,
+                dataset_names=dataset_names,fields=fields,categories=categories,max_operators=max_operators,
+                n=max(2,allocations["llm"]*2),repair_rounds=repair_rounds,region_note=region_note,progress=progress,
+                raw_prompt=raw_prompt,economic_review=economic_review,economic_min=economic_min,allowed_operators=allowed_operators)
+            pools["llm"]=list(llm.get("valid",[]));rejected.extend({**x,"source":"llm"} for x in llm.get("rejected",[]));provider=llm.get("provider") or provider;model=llm.get("model") or model
+        except Exception as exc:
+            rejected.append({"expr":"","issues":[f"LLM unavailable: {exc}"],"source":"llm"})
+    grammar=_grammar_proposals(fields,mode,max(n,allocations["typed_grammar"]*4))
+    pools["typed_grammar"]=grammar
+    pools["enumeration"]=_enumeration_proposals(fields,mode,max(n,allocations["enumeration"]*6)) if allocations["enumeration"] else []
+    template_records=_template_proposal_records(fields,mode,max_operators,max(1,allocations["template"]*3)) if allocations["template"] else []
+    pools["template"]=[x["expr"] for x in template_records]
+    template_meta={x["expr"]:{k:v for k,v in x.items() if k!="expr"} for x in template_records}
+    pools["historical_neighbor"]=_historical_neighbor_proposals(fields,max(1,allocations["historical_neighbor"]*3)) if allocations["historical_neighbor"] else []
+    combined_seed=list(dict.fromkeys(grammar+pools["enumeration"]+pools["template"]+pools["historical_neighbor"]+pools["llm"]))
+    pools["quality_diversity"]=_novelty_order(combined_seed,max(1,allocations["quality_diversity"]*3)) if allocations["quality_diversity"] else []
+    pools["surrogate"]=_surrogate_order(combined_seed,max(1,allocations["surrogate"]*3)) if allocations["surrogate"] else []
+
+    selected=[]; seen=set(); source_of={}
+    # First satisfy the adaptive source quotas, then build a larger local candidate pool so the
+    # shared Alpha-DNA selector has real alternatives. This does not increase requested LLM output;
+    # it only validates additional proposals the portfolio already generated locally.
+    for arm in arms:
+        quota=max(0,allocations[arm])
+        for expr in pools[arm]:
+            if quota<=0:break
+            if expr not in seen:seen.add(expr);selected.append(expr);source_of[expr]=arm;quota-=1
+    pool_target=max(n,min(240,max(n*3,n+12)))
+    positions={arm:0 for arm in arms}
+    while len(selected)<pool_target:
+        added=False
+        for arm in arms:
+            pool=pools[arm];i=positions[arm]
+            while i<len(pool) and pool[i] in seen:i+=1
+            positions[arm]=i+1
+            if i<len(pool):
+                expr=pool[i];seen.add(expr);selected.append(expr);source_of[expr]=arm;added=True
+                if len(selected)>=pool_target:break
+        if not added:break
+    checked=validate_expressions(selected,fields,max_operators,multi_field=(mode=="multi"))
+    valid=[]
+    for row in checked["results"]:
+        arm=source_of.get(row["expr"],"unknown")
+        if row["ok"]:
+            valid.append(row["expr"]);xrepo.proposal(row["expr"],experiment_id=experiment_id,strategy=arm,accepted=True,prompt_revision_id=prompt_revision_id,provider=provider if arm=="llm" else "local",model=model if arm=="llm" else arm,payload=(template_meta.get(row["expr"],{}) if arm=="template" else {}))
+        else:
+            issues=[x.get("code","") for x in row.get("issues",[])];rejected.append({"expr":row["expr"],"issues":issues,"source":arm});xrepo.proposal(row["expr"],experiment_id=experiment_id,strategy=arm,accepted=False,reason=",".join(issues),prompt_revision_id=prompt_revision_id,payload=(template_meta.get(row["expr"],{}) if arm=="template" else {}))
+    for item in rejected:
+        if item.get("expr"):
+            try:xrepo.proposal(item["expr"],experiment_id=experiment_id,strategy=item.get("source","llm"),accepted=False,reason=",".join(map(str,item.get("issues",[]))),prompt_revision_id=prompt_revision_id,provider=provider,model=model)
+            except Exception:pass
+    valid=list(dict.fromkeys(valid))
+    memory_mode=str(memory_policy or "adaptive").lower()
+    if memory_mode not in {"observe","adaptive","avoid_failed"}: memory_mode="adaptive"
+    memory_meta={"policy":memory_mode,"considered":len(valid),"selected":len(valid),"known":0,"flagged":0,"avoided":0}
+    if memory_mode!="observe" and valid:
+        try:
+            from app.experiment_core import memory as research_memory
+            failure_idx=research_memory.failure_index(region=region,delay=delay,min_evidence=3,fail_threshold=.80)
+            pool=[{"expression":expr} for expr in valid]
+            chosen_pool,memory_meta=research_memory.select_with_failure_memory(pool,min(len(pool),max(n*2,n)),index=failure_idx,policy=memory_mode)
+            valid=[x["expression"] for x in chosen_pool]
+        except Exception:
+            pass
+    policy=str(diversity_policy or "balanced").lower()
+    if policy not in {"quality","balanced","novelty"}:policy="balanced"
+    weight=0.0 if policy=="quality" else max(.65,float(novelty_pressure)) if policy=="novelty" else max(0.0,min(.75,float(novelty_pressure)))
+    try:
+        from app.experiment_core.dna import build_alpha_dna
+        from app.experiment_core.diversity import select_hybrid, diversity_report
+        prepared=[]
+        for expr in valid:
+            dna,vec=build_alpha_dna(expr)
+            source=source_of.get(expr,"unknown")
+            # No backtest evidence exists at generation time. Quality is therefore a conservative
+            # proposal prior (parsimony + evidence-aware surrogate source bonus), never fake fitness.
+            quality=1.0/(1.0+float(dna.get("call_count",0))/6.0)+(0.08 if source=="surrogate" else 0.0)
+            prepared.append({"expression":expr,"vector":vec,"quality":quality})
+        chosen=select_hybrid(prepared,min(n,len(prepared)),score_key="quality",vector_key="vector",diversity_weight=weight)
+        valid=[x["expression"] for x in chosen]
+        diversity_meta=diversity_report(valid)
+    except Exception:
+        valid=valid[:n];diversity_meta={"count":len(valid)}
+    progress(message=f"{len(valid)} validated proposals from {sum(1 for a in arms if pools[a])} search strategies")
+    return {"valid":valid,"rejected":rejected,"provider":provider,"model":model,"experiment_id":experiment_id,
+            "allocations":allocations,"sources":{a:sum(1 for e in valid if source_of.get(e)==a) for a in arms},
+            "diversity_policy":policy,"novelty_pressure":weight,"diversity":diversity_meta,
+            "memory_policy":memory_mode,"memory_selection":memory_meta,
+            "report":{"total":len(valid)+len(rejected),"valid":len(valid),"rejected":len(rejected)},
+            "operators_used":sorted(set(op for e in valid for op in _operators_in(e))),
+            "fields_used":sorted(set(fid for e in valid for fid in _fields_in(e,{f.get('id') for f in fields}))) }

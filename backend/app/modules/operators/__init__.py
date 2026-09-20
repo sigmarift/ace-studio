@@ -15,6 +15,15 @@ PREFIX = "/api/operators"
 router = APIRouter()
 
 
+@router.get("/interactions")
+def interactions(min_count:int=5,limit:int=100):
+    return service.empirical_interactions(min_count,limit)
+
+@router.get("/empirical-effects")
+def empirical_effects(min_pairs: int = 3, limit: int = 100):
+    return service.empirical_effects(min_pairs, limit)
+
+
 def on_startup():
     init_db()
     service.migrate_schema()   # upgrade operator_ref to the composite (name, scope) key if needed

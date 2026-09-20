@@ -55,6 +55,17 @@ export function Generation() {
   const [sortConf, setSortConf] = usePersistentState("research:sortconf", false);
   const [general, setGeneral] = usePersistentState("research:general", false);
   const [savedHyps, setSavedHyps] = useState<SavedHyp[]>([]);
+  const [studioSuggestions, setStudioSuggestions] = useState<any[]>([]);
+  const [studioBusy, setStudioBusy] = useState(false);
+  const [studioView, setStudioView] = useState<any>(null);
+  const [studioDraft, setStudioDraft] = useState<any>({});
+  const [notebook, setNotebook] = useState<any[]>([]);
+  const [noteText, setNoteText] = useState("");
+  const [decisionSupport,setDecisionSupport]=useState<any>(null);
+  const [decisionBusy,setDecisionBusy]=useState(false);
+  const [noteRef,setNoteRef]=useState("");
+  const [noteRefLabel,setNoteRefLabel]=useState("");
+  const [noteRefKind,setNoteRefKind]=useState("link");
   const [alphaId, setAlphaId] = usePersistentState("research:source-alpha", "");
   const [sourceCode, setSourceCode] = useState("");
   const [alphaBusy, setAlphaBusy] = useState(false);
@@ -64,6 +75,9 @@ export function Generation() {
   const [mode, setMode] = usePersistentState<"single" | "multi">("gen:mode", "single");
   const [prompt, setPrompt] = usePersistentState("gen:prompt", "");
   const [n, setN] = usePersistentState("gen:n", 12);
+  const [diversityPolicy, setDiversityPolicy] = usePersistentState<"quality" | "balanced" | "novelty">("gen:diversity-policy", "balanced");
+  const [noveltyPressure, setNoveltyPressure] = usePersistentState("gen:novelty-pressure", 0.35);
+  const [memoryPolicy, setMemoryPolicy] = usePersistentState<"observe"|"adaptive"|"avoid_failed">("gen:memory-policy", "adaptive");
   const [valid, setValid] = usePersistentState<string[]>("gen:valid", []);
   const [rejected, setRejected] = usePersistentState<{ expr: string; issues: string[] }[]>("gen:rejected", []);
   const [meta, setMeta] = usePersistentState<{ provider?: string; used?: string[]; fields?: string[] }>("gen:meta", {});
@@ -82,7 +96,7 @@ export function Generation() {
   useEffect(() => {
     api.get<any>("/generate/prompts?scope=generate").then((d) => setLibPrompts(d.prompts || []));
     api.get<any>("/research/providers").then(setProviders).catch(() => {});
-    refreshSaved();
+    refreshSaved(); refreshNotebook();
   }, []);
   // Reconnect running jobs on return / reload.
   useEffect(() => { if (gJob) { setBusy(true); pollGen(gJob); } if (rJob) { setRBusy(true); pollResearch(rJob); } /* eslint-disable-next-line */ }, []);
@@ -119,6 +133,63 @@ export function Generation() {
       if (!d.error && !d.duplicate) added++;
     }
     await refreshSaved(); toast(`${added} new hypotheses saved; duplicates were kept once.`, "ok");
+  }
+  async function refreshNotebook() {
+    const d = await api.get<any>("/research/notebook?limit=40");
+    if (!d.error) setNotebook(d.entries || []);
+  }
+  async function suggestStudio() {
+    if (!selFields.length) return toast("Select datafields first so suggestions stay grounded.", "warn");
+    setStudioBusy(true);
+    const d = await api.post<any>("/research/hypothesis-studio/suggest", {
+      fields: fieldPayload(), limit: 8, context: { ...R.ctx, datasets: dsNames, field_ids: selFields.map((f) => f.id) }
+    });
+    setStudioBusy(false);
+    if (d.error) return toastErr(d.error);
+    setStudioSuggestions(d.hypotheses || []);
+    toast(`${d.hypotheses?.length || 0} metadata-grounded hypotheses suggested.`, "ok");
+  }
+  async function openStudio(id: number) {
+    const d = await api.get<any>(`/research/hypotheses/${id}/studio`);
+    if (d.error) return toastErr(d.error);
+    setStudioView(d); setStudioDraft({ ...(d.hypothesis || {}) });
+    const latest=d.revisions?.[0];
+    if(latest?.id){const ds=await api.get<any>(`/research/hypothesis-revisions/${latest.id}/decision-support`);setDecisionSupport(ds.error?null:ds)}else setDecisionSupport(null);
+  }
+  async function saveStudioSuggestion(h: any) {
+    const d = await api.post<any>("/research/hypotheses", { hypothesis: h, context: {
+      ...R.ctx, datasets: dsNames, fields: fieldPayload(), field_ids: selFields.map((f) => f.id) } });
+    if (d.error) return toastErr(d.error);
+    await refreshSaved(); await openStudio(d.id);
+    toast(d.duplicate ? "Opened the existing hypothesis in Studio." : "Saved as a revisioned hypothesis.", "ok");
+  }
+  async function saveStudioRevision() {
+    if (!studioView?.hypothesis_id) return;
+    const d = await api.post<any>(`/research/hypotheses/${studioView.hypothesis_id}/revisions`, {
+      hypothesis: studioDraft, note: "Edited in Hypothesis Studio", status: "active",
+      context: { ...R.ctx, datasets: dsNames, fields: fieldPayload(), field_ids: selFields.map((f) => f.id) }
+    });
+    if (d.error) return toastErr(d.error);
+    await openStudio(studioView.hypothesis_id); await refreshNotebook();
+    toast(`Saved hypothesis revision ${d.revision}.`, "ok");
+  }
+  async function applyEvidenceDecision(decision:string){
+    const latest=studioView?.revisions?.[0];if(!latest?.id)return;setDecisionBusy(true);
+    const d=await api.post<any>(`/research/hypothesis-revisions/${latest.id}/decision`,{decision,note:noteText.trim()});setDecisionBusy(false);
+    if(d.error)return toastErr(d.error);setNoteText("");await openStudio(studioView.hypothesis_id);await refreshNotebook();toast(`Evidence decision saved as revision ${d.revision||""}.`,"ok");
+  }
+  async function saveNotebookNote() {
+    if (!noteText.trim()) return;
+    const latest = studioView?.revisions?.[0];
+    const d = await api.post<any>("/research/notebook", { kind: "note", title: studioView ? `Hypothesis #${studioView.hypothesis_id} note` : "Research note",
+      body: noteText, hypothesis_id: studioView?.hypothesis_id || 0, hypothesis_revision_id: latest?.id || 0,
+      tags: ["manual-note"], context: { ...R.ctx },
+      attachments: noteRef.trim()&&noteRefKind!=="link"?[{label:noteRefLabel.trim()||noteRef.trim(),uri:noteRef.trim(),kind:noteRefKind}]:[],
+      links: noteRef.trim()&&noteRefKind==="link"?[{label:noteRefLabel.trim()||noteRef.trim(),uri:noteRef.trim(),kind:"link"}]:[] });
+    if (d.error) return toastErr(d.error);
+    setNoteText("");setNoteRef("");setNoteRefLabel(""); await refreshNotebook();
+    if (studioView) await openStudio(studioView.hypothesis_id);
+    toast("Research note saved.", "ok");
   }
   async function fetchAlpha() {
     if (!alphaId.trim()) return toast("Enter a BRAIN alpha ID.", "warn");
@@ -294,7 +365,7 @@ export function Generation() {
       mode, prompt:[prompt,transferNote].filter(Boolean).join("\n\n"), region: R.ctx.region, delay: R.ctx.delay, instrument: R.ctx.instrument,
       universe: R.ctx.universe, dataset_names: dsNames, fields: fieldPayload(),
       categories: fieldCategory, max_operators: maxOps, n, economic_review: econ,
-      allowed_operators: allowedOps,
+      allowed_operators: allowedOps, diversity_policy: diversityPolicy, novelty_pressure: Number(noveltyPressure), memory_policy: memoryPolicy,
     });
     if (start.error || !start.job_id) { setBusy(false); return toastErr(start.error || "Could not start."); }
     setGJob(start.job_id); pollGen(start.job_id);
@@ -349,10 +420,40 @@ export function Generation() {
                 <summary style={{ cursor: "pointer", fontWeight: 600 }}>Saved hypotheses ({savedHyps.length})</summary>
                 {savedHyps.slice(0, 20).map((x) => <div key={x.id} style={{ display: "flex", gap: 8, padding: "6px 0", borderBottom: "1px solid var(--line)" }}>
                   <span className="mut" style={{ flex: 1, fontSize: 12 }}>#{x.id} {x.hypothesis.idea}</span>
+                  <button className="btn ghost sm" onClick={() => openStudio(x.id)}>Studio</button>
                   <button className="btn ghost sm" onClick={() => { setHyps([x.hypothesis]); composeFromHyps([x.hypothesis]); }}>Use</button>
                   <button className="btn ghost sm" onClick={() => { setHyps([x.hypothesis]); setAllowedOps([]); composeFromHyps([x.hypothesis]); toast("Choose operator constraints in Strategy Lab, or generate unconstrained variants."); }}>Explore ops</button>
                 </div>)}
               </details> : null}
+
+              <details className="panel" open={!!studioView || !!studioSuggestions.length} style={{ padding: 10, marginTop: 12 }}>
+                <summary style={{ cursor: "pointer", fontWeight: 600 }}>Hypothesis Studio · revisions, typed families & notebook</summary>
+                <div className="mut" style={{ fontSize: 11, margin: "6px 0" }}>Suggestions below are grounded in selected field metadata but remain speculative until simulation evidence exists.</div>
+                <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                  <button className="btn ghost sm" onClick={suggestStudio} disabled={studioBusy || !selFields.length}>{studioBusy ? <span className="spin" /> : "✦ Suggest from selected fields"}</button>
+                  {studioView ? <span className="badge ok">Hypothesis #{studioView.hypothesis_id} · {studioView.revisions?.length || 0} revision(s)</span> : null}
+                </div>
+                {studioSuggestions.length ? <div style={{ marginTop: 8 }}>
+                  {studioSuggestions.slice(0, 8).map((h, i) => <div key={i} style={{ borderTop: "1px solid var(--line)", padding: "7px 0" }}>
+                    <div style={{ fontSize: 12 }}>{h.idea}</div><div className="mut" style={{ fontSize: 10 }}>{h.evidence_status} · {h.source_fields?.join(", ")}</div>
+                    <button className="btn ghost sm" style={{ marginTop: 4 }} onClick={() => saveStudioSuggestion(h)}>Save & inspect</button>
+                  </div>)}
+                </div> : null}
+                {studioView ? <div style={{ marginTop: 10, borderTop: "1px solid var(--line)", paddingTop: 8 }}>
+                  <label className="fld"><span>Hypothesis statement</span><textarea value={studioDraft.idea || ""} onChange={e => setStudioDraft((x:any)=>({ ...x, idea:e.target.value }))} /></label>
+                  <label className="fld"><span>Mechanism / rationale</span><textarea value={studioDraft.mechanism || ""} onChange={e => setStudioDraft((x:any)=>({ ...x, mechanism:e.target.value }))} /></label>
+                  <label className="fld"><span>Falsification criterion</span><textarea value={studioDraft.falsification || ""} onChange={e => setStudioDraft((x:any)=>({ ...x, falsification:e.target.value }))} /></label>
+                  <div style={{display:"flex",gap:6,flexWrap:"wrap",alignItems:"center"}}><button className="btn sm" onClick={saveStudioRevision}>Save new revision</button><button className="btn ghost sm" onClick={()=>openStudio(studioView.hypothesis_id)}>Refresh evidence</button><button className="btn ghost sm" onClick={()=>location.assign(`/graph?hypothesis=${studioView.hypothesis_id}`)}>Open Research Graph</button></div>
+                  {decisionSupport?<div className="request-ledger" style={{marginTop:8}}><b>Evidence decision support · {String(decisionSupport.decision||decisionSupport.state||"inconclusive").replaceAll("_"," ")}</b><span>{decisionSupport.rationale||decisionSupport.note||"Descriptive support only; ACE never rewrites the thesis automatically."}</span><span>Measured matches {decisionSupport.evidence?.matched_trials??decisionSupport.basis?.matched_trials??0} · pass rate {decisionSupport.evidence?.explicit_pass_rate==null&&decisionSupport.basis?.explicit_pass_rate==null?"—":`${(100*Number(decisionSupport.evidence?.explicit_pass_rate??decisionSupport.basis?.explicit_pass_rate)).toFixed(1)}%`}</span><div style={{display:"flex",gap:5,flexWrap:"wrap"}}>{[["continue","Continue"],["refine","Needs refinement"],["retire","Retire"],["inconclusive","Inconclusive"]].map(([v,l])=><button key={v} className="btn ghost sm" disabled={decisionBusy} onClick={()=>applyEvidenceDecision(v)}>{l}</button>)}</div></div>:null}
+                  {studioView.revisions?.[0] ? <div style={{ marginTop: 8 }}>
+                    <div className="mut" style={{ fontSize: 11 }}>Latest revision {studioView.revisions[0].revision} · measured matches {studioView.revisions[0].evidence?.matched_trials || 0} · explicit passes {studioView.revisions[0].evidence?.explicit_passes || 0}</div>
+                    <div style={{ marginTop: 6 }}>{(studioView.revisions[0].implementation_families || []).slice(0, 6).map((f:any)=><div key={f.label} style={{ marginBottom: 5 }}><span className="badge">{f.family}</span> <code>{f.skeleton}</code><div className="mut" style={{ fontSize: 10 }}>{f.rationale}</div></div>)}</div>
+                  </div> : null}
+                  <div className="dx-head" style={{ marginTop: 10 }}><b>Research notebook</b><span className="mut">linked to this hypothesis</span></div>
+                  <div style={{display:"grid",gridTemplateColumns:"1fr auto",gap:6}}><input value={noteText} onChange={e=>setNoteText(e.target.value)} placeholder="Decision, observation, next test…"/><button className="btn ghost sm" onClick={saveNotebookNote}>Save note</button><input value={noteRef} onChange={e=>setNoteRef(e.target.value)} placeholder="Optional link / screenshot / file reference"/><div style={{display:"flex",gap:4}}><input value={noteRefLabel} onChange={e=>setNoteRefLabel(e.target.value)} placeholder="Reference label" style={{width:130}}/><select value={noteRefKind} onChange={e=>setNoteRefKind(e.target.value)}><option value="link">Link</option><option value="screenshot">Screenshot ref</option><option value="file">File ref</option></select></div></div>
+                  {(studioView.notebook || []).slice(0, 6).map((n:any)=><div key={n.id} className="mut" style={{ fontSize: 11, padding: "5px 0", borderBottom:"1px solid var(--line)" }}><b>{n.kind}</b> · {n.body}{(n.links||n.attachments||[]).length?` · refs ${(n.links||n.attachments||[]).length}`:""}</div>)}
+                </div> : <div className="mut" style={{ fontSize: 11, marginTop: 8 }}>{notebook.length} notebook entries in your local research history.</div>}
+              </details>
 
               <div className="dx-head" style={{ marginTop: 12 }}><b>Research paper</b>
                 <span className="mut">optional — extract a mechanism to adapt</span></div>
@@ -442,12 +543,15 @@ export function Generation() {
                   {saveBusy ? <><span className="spin" /> Saving…</> : "＋ Save to Library"}</button>
               </div>
 
-              <div style={{ display: "flex", gap: 8, alignItems: "end", marginTop: 10 }}>
+              <div style={{ display: "flex", gap: 8, alignItems: "end", marginTop: 10, flexWrap: "wrap" }}>
                 <label className="fld" style={{ width: 84 }}><span>Max Ops</span>
                   <NumberInput min={1} max={12} fallback={4} value={maxOps} onChange={setMaxOps} /></label>
                 <label className="fld" style={{ width: 84 }}><span>Count</span>
                   <NumberInput min={1} fallback={12} value={n} onChange={setN} /></label>
-                <button className="btn" onClick={runGen} disabled={busy} style={{ flex: 1 }}>
+                <label className="fld" style={{ minWidth: 170 }}><span>Research diversity</span><select value={diversityPolicy} onChange={(e)=>setDiversityPolicy(e.target.value as "quality"|"balanced"|"novelty")}><option value="quality">Quality prior</option><option value="balanced">Balanced Alpha-DNA</option><option value="novelty">Novelty first</option></select></label>
+                <label className="fld" style={{ minWidth: 145 }}><span>Novelty {Math.round(Number(noveltyPressure)*100)}%</span><input type="range" min="0" max="1" step="0.05" value={Number(noveltyPressure)} onChange={(e)=>setNoveltyPressure(Number(e.target.value))}/></label>
+                <label className="fld" style={{ minWidth: 180 }}><span>Research memory</span><select value={memoryPolicy} onChange={(e)=>setMemoryPolicy(e.target.value as "observe"|"adaptive"|"avoid_failed")}><option value="observe">Observe only</option><option value="adaptive">Adaptive · avoid repeated failures</option><option value="avoid_failed">Strict · skip failed families</option></select></label>
+                <button className="btn" onClick={runGen} disabled={busy} style={{ flex: 1, minWidth: 150 }}>
                   {busy ? <><span className="spin" /> generating…</> : "✦ Generate"}</button>
               </div>
               {meta.used?.length ? <div className="mut" style={{ fontSize: 11, marginTop: 8 }}>operators this batch: {meta.used.join(", ")}</div> : null}

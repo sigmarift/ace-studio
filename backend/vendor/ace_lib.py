@@ -337,177 +337,252 @@ def check_session_and_relogin(s: SingleSession) -> SingleSession:
     return s
 
 
-def start_simulation(s: SingleSession, simulate_data: Union[list[dict], dict]) -> requests.Response:
+def _ace_progress(progress, **payload):
+    if not progress:
+        return
+    try:
+        progress(**payload)
+    except Exception:
+        pass
+
+
+def _ace_cancelled(should_cancel) -> bool:
+    try:
+        return bool(should_cancel and should_cancel())
+    except Exception:
+        return False
+
+
+def _ace_interruptible_sleep(seconds: float, should_cancel=None) -> bool:
+    """Sleep while remaining cancellable. Returns False when cancelled."""
+    end = time.monotonic() + max(0.0, float(seconds or 0))
+    while time.monotonic() < end:
+        if _ace_cancelled(should_cancel):
+            return False
+        time.sleep(min(.25, max(0.0, end - time.monotonic())))
+    return not _ace_cancelled(should_cancel)
+
+
+def _ace_json(response) -> dict:
+    try:
+        payload = response.json()
+        return payload if isinstance(payload, dict) else {}
+    except Exception:
+        return {}
+
+
+def start_simulation(s: SingleSession, simulate_data: Union[list[dict], dict], *, request_timeout: float = 90) -> requests.Response:
+    """Submit work to BRAIN with a bounded network request timeout.
+
+    The simulation itself may run much longer; this timeout only bounds the HTTP submit request.
     """
-    Start a simulation with the provided simulation data.
-
-    Args:
-        s (SingleSession): An authenticated session object.
-        simulate_data (dict): A dictionary containing the simulation parameters.
-
-    Returns:
-        requests.Response: The response object from the simulation start request.
-
-    Raises:
-        requests.exceptions.RequestException: If there's an error in the API request.
-    """
-    simulate_response = s.post(brain_api_url + "/simulations", json=simulate_data)
-    return simulate_response
+    return s.post(brain_api_url + "/simulations", json=simulate_data, timeout=(15, max(30, float(request_timeout))))
 
 
 def simulation_progress(
     s: SingleSession,
     simulate_response: requests.Response,
+    *,
+    max_wait_seconds: int = 1800,
+    should_cancel=None,
+    progress=None,
 ) -> dict:
-    """
-    Monitor the progress of a simulation and return the result when complete.
-
-    Args:
-        s (SingleSession): An authenticated session object.
-        simulate_response (requests.Response): The response from starting the simulation.
-
-    Returns:
-        dict: A dictionary containing the completion status and simulation result.
-
-    Raises:
-        requests.exceptions.RequestException: If there's an error in the API requests.
-    """
+    """Monitor one simulation with cancellation, phase reporting and a wall-clock deadline."""
     if simulate_response.status_code // 100 != 2:
-        logger.warning(f'Simulation failed. {simulate_response.text}, Status code: {simulate_response.status_code}')
-        return {"completed": False, "result": {}}
-
-    simulation_progress_url = simulate_response.headers["Location"]
-    error_flag = False
-    retry_count = 0
+        text = (simulate_response.text or "")[:300]
+        return {"completed": False, "result": {}, "error": f"BRAIN submit HTTP {simulate_response.status_code}: {text}"}
+    simulation_progress_url = simulate_response.headers.get("Location")
+    if not simulation_progress_url:
+        return {"completed": False, "result": {}, "error": "BRAIN simulation response did not include a progress URL"}
+    started=time.monotonic(); failures=0; last={}
     while True:
-        simulation_progress_response = s.get(simulation_progress_url)
-        if simulation_progress_response.status_code // 100 != 2:
-            logger.error(
-                f'Simulation {simulation_progress_url}, Status code: {simulation_progress_response.status_code}, Retry'
-            )
-            time.sleep(30)
-            retry_count += 1
-            if retry_count <= 2:
-                continue
-            else:
-                logger.error(
-                    f'Simulation {simulation_progress_url} failed, Status code: {simulation_progress_response.status_code}'
-                )
-                error_flag = True
-                break
-        if simulation_progress_response.headers.get("Retry-After", 0) == 0:
-            if simulation_progress_response.json().get("status", "ERROR") == "ERROR":
-                error_flag = True
+        if _ace_cancelled(should_cancel):
+            return {"completed": False, "result": {}, "error": "cancelled"}
+        elapsed=time.monotonic()-started
+        if elapsed > max(60, int(max_wait_seconds)):
+            return {"completed": False, "result": {}, "error": f"BRAIN simulation timed out after {int(elapsed)}s"}
+        try:
+            response=s.get(simulation_progress_url, timeout=(15, 60))
+        except requests.RequestException as exc:
+            failures += 1
+            _ace_progress(progress, phase="brain_poll", message=f"BRAIN progress connection retry {failures}/3")
+            if failures >= 3:
+                return {"completed": False, "result": {}, "error": f"BRAIN progress request failed: {type(exc).__name__}"}
+            if not _ace_interruptible_sleep(min(5*failures,15), should_cancel):
+                return {"completed": False, "result": {}, "error": "cancelled"}
+            continue
+        if response.status_code // 100 != 2:
+            failures += 1
+            if failures >= 3:
+                return {"completed": False, "result": {}, "error": f"BRAIN progress HTTP {response.status_code}"}
+            if not _ace_interruptible_sleep(min(5*failures,15), should_cancel):
+                return {"completed": False, "result": {}, "error": "cancelled"}
+            continue
+        failures=0; last=_ace_json(response); status=str(last.get("status") or "WORKING")
+        try: retry_after=max(0.0,float(response.headers.get("Retry-After",0) or 0))
+        except Exception: retry_after=0.0
+        _ace_progress(progress, phase="brain_poll", message=f"BRAIN simulation {status.lower()} · {int(elapsed)}s elapsed")
+        if retry_after <= 0:
+            if status.upper()=="ERROR":
+                return {"completed": False, "result": {}, "error": str(last.get("message") or "BRAIN simulation failed")[:300]}
             break
-
-        time.sleep(float(simulation_progress_response.headers["Retry-After"]))
-
-    if error_flag:
-        logger.error(f"Simulation failed. {simulation_progress_response.json()}")
-        return {"completed": False, "result": {}}
-
-    alpha = simulation_progress_response.json().get("alpha", 0)
-    if alpha == 0:
-        logger.warning(
-            f'Simulation {simulation_progress_response.json().get("id")} failed. {simulation_progress_response.json()}'
-        )
-        return {"completed": False, "result": {}}
-    simulation_result = get_simulation_result_json(s, alpha)
-    if len(simulation_result) == 0:
-        return {"completed": False, "result": {}}
-    return {"completed": True, "result": simulation_result}
+        if not _ace_interruptible_sleep(retry_after, should_cancel):
+            return {"completed": False, "result": {}, "error": "cancelled"}
+    alpha=last.get("alpha")
+    if not alpha:
+        return {"completed": False, "result": {}, "error": str(last.get("message") or "BRAIN simulation returned no alpha")[:300]}
+    result=get_simulation_result_json(s, alpha, max_wait_seconds=180, should_cancel=should_cancel)
+    if not result:
+        return {"completed": False, "result": {}, "error": "BRAIN alpha result was unavailable after simulation"}
+    return {"completed": True, "result": result}
 
 
-def get_simulation_result_json(s: SingleSession, alpha_id: str) -> dict:
-    """
-    Retrieve the full simulation result for a specific alpha.
-
-    Args:
-        s (SingleSession): An authenticated session object.
-        alpha_id (str): The ID of the alpha.
-
-    Returns:
-        dict: A dictionary containing the full simulation result.
-
-    Raises:
-        requests.exceptions.RequestException: If there's an error in the API request.
-    """
+def get_simulation_result_json(s: SingleSession, alpha_id: str, *, max_wait_seconds: int = 180, should_cancel=None) -> dict:
+    """Retrieve a simulated alpha with bounded Retry-After polling."""
     if alpha_id is None:
         return {}
-    while True:
-        result = s.get(brain_api_url + "/alphas/" + alpha_id)
-        if "retry-after" in result.headers:
-            time.sleep(float(result.headers["Retry-After"]))
-        else:
-            break
-    try:
-        return result.json()
-    except Exception:
-        logger.error(f"alpha_id {alpha_id}, {result.headers}, {result.text}, {result.status_code}")
-        return {}
-    return s.get(brain_api_url + "/alphas/" + alpha_id).json()
+    started=time.monotonic()
+    while time.monotonic()-started <= max(30,int(max_wait_seconds)):
+        if _ace_cancelled(should_cancel):
+            return {}
+        try:
+            result=s.get(brain_api_url + "/alphas/" + str(alpha_id), timeout=(15,60))
+        except requests.RequestException:
+            if not _ace_interruptible_sleep(2, should_cancel): return {}
+            continue
+        try: retry_after=float(result.headers.get("Retry-After",result.headers.get("retry-after",0)) or 0)
+        except Exception: retry_after=0
+        if retry_after>0:
+            if not _ace_interruptible_sleep(retry_after, should_cancel): return {}
+            continue
+        if result.status_code//100 != 2:
+            return {}
+        return _ace_json(result)
+    return {}
+
+
+def _poll_child_simulation(s: SingleSession, child_id, *, max_wait_seconds: int = 300, should_cancel=None, progress=None, child_index: int = 0):
+    """Wait for one BRAIN child simulation to expose its alpha or reach a terminal failure."""
+    started=time.monotonic();failures=0;last_status="WORKING"
+    terminal_error={"ERROR","FAILED","FAILURE","CANCELLED","CANCELED","REJECTED"}
+    terminal_success={"COMPLETE","COMPLETED","DONE","SUCCESS","FINISHED"}
+    while time.monotonic()-started <= max(30,int(max_wait_seconds)):
+        if _ace_cancelled(should_cancel):
+            return {}, {"index":child_index,"kind":"cancelled","message":"cancelled","simulation_id":child_id}
+        try:
+            response=s.get(brain_api_url + "/simulations/" + str(child_id), timeout=(15,60))
+        except requests.RequestException as exc:
+            failures+=1
+            if failures>=3:
+                return {}, {"index":child_index,"kind":"child_network","message":f"child status request failed: {type(exc).__name__}","simulation_id":child_id}
+            if not _ace_interruptible_sleep(min(2*failures,6),should_cancel):
+                return {}, {"index":child_index,"kind":"cancelled","message":"cancelled","simulation_id":child_id}
+            continue
+        if response.status_code//100 != 2:
+            failures+=1
+            if failures>=3 or response.status_code not in {408,409,425,429,500,502,503,504}:
+                return {}, {"index":child_index,"kind":"child_http","message":f"child status HTTP {response.status_code}","simulation_id":child_id}
+            if not _ace_interruptible_sleep(min(2*failures,6),should_cancel):
+                return {}, {"index":child_index,"kind":"cancelled","message":"cancelled","simulation_id":child_id}
+            continue
+        failures=0;cj=_ace_json(response);alpha=cj.get("alpha")
+        status=str(cj.get("status") or last_status or "WORKING").upper();last_status=status
+        elapsed=int(time.monotonic()-started)
+        _ace_progress(progress,phase="brain_child_poll",message=f"BRAIN child {child_index+1} {status.lower()} · {elapsed}s",
+                      child_index=child_index,child_status=status,child_elapsed_seconds=elapsed)
+        if alpha:return cj,None
+        if status in terminal_error:
+            return cj,{"index":child_index,"kind":"child_rejected","status":status,
+                       "message":str(cj.get("message") or status)[:300],"simulation_id":cj.get("id") or child_id}
+        if status in terminal_success:
+            return cj,{"index":child_index,"kind":"child_missing_alpha","status":status,
+                       "message":"BRAIN child completed without an alpha id","simulation_id":cj.get("id") or child_id}
+        try:retry_after=max(0.0,float(response.headers.get("Retry-After",response.headers.get("retry-after",0)) or 0))
+        except Exception:retry_after=0.0
+        if not _ace_interruptible_sleep(retry_after if retry_after>0 else 1.5,should_cancel):
+            return cj,{"index":child_index,"kind":"cancelled","message":"cancelled","simulation_id":child_id}
+    return {}, {"index":child_index,"kind":"child_timeout","status":last_status,
+                "message":f"BRAIN child simulation timed out after {int(max_wait_seconds)}s","simulation_id":child_id}
 
 
 def multisimulation_progress(
     s: SingleSession,
     simulate_response: requests.Response,
+    *,
+    max_wait_seconds: int = 1800,
+    should_cancel=None,
+    progress=None,
 ) -> dict:
-    """
-    Monitor the progress of multiple simulations and return the results when complete.
-
-    Args:
-        s (SingleSession): An authenticated session object.
-        simulate_response (requests.Response): The response from starting the simulations.
-
-    Returns:
-        dict: A dictionary containing the completion status and simulation results.
-
-    Raises:
-        requests.exceptions.RequestException: If there's an error in the API requests.
-    """
+    """Monitor a multi-simulation without allowing an infinite WORKING state."""
     if simulate_response.status_code // 100 != 2:
-        logger.warning(f'Simulation failed. {simulate_response.text}, Status code: {simulate_response.status_code}')
-        return {"completed": False, "result": {}}
-
-    simulation_progress_url = simulate_response.headers["Location"]
-    error_flag = False
+        text=(simulate_response.text or "")[:300]
+        return {"completed": False, "result": {}, "errors": [{"message":f"BRAIN submit HTTP {simulate_response.status_code}: {text}"}]}
+    url=simulate_response.headers.get("Location")
+    if not url:
+        return {"completed": False, "result": {}, "errors": [{"message":"BRAIN multi-simulation response did not include a progress URL"}]}
+    started=time.monotonic();failures=0;payload={}
     while True:
-        simulation_progress_response = s.get(simulation_progress_url)
-        if simulation_progress_response.status_code // 100 != 2:
-            time.sleep(30)
-        if simulation_progress_response.headers.get("Retry-After", 0) == 0:
-            if simulation_progress_response.json().get("status", "ERROR") == "ERROR":
-                error_flag = True
-            break
-
-        time.sleep(float(simulation_progress_response.headers["Retry-After"]))
-
-    children = simulation_progress_response.json().get("children", 0)
-
-    if children == 0 or len(children) == 0:
-        logger.warning(
-            f'Multi-Simulation {simulation_progress_response.json().get("id")} failed. {simulation_progress_response.json()}'
-        )
-        return {"completed": False, "result": {}, "errors": []}
-
-    # SALVAGE each child independently. A single bad alpha in the batch must NOT discard the whole
-    # batch: keep every child that produced an alpha, and just log + skip the ones that errored or
-    # were cancelled. Their BRAIN messages are collected so the caller can surface them.
-    children_list, child_errors = [], []
-    for child_index, child in enumerate(children):
-        cj = s.get(brain_api_url + "/simulations/" + child).json()
-        alpha = cj.get("alpha", 0)
-        if alpha == 0:
-            msg = str(cj.get("message") or cj.get("status") or "failed").split("<link")[0].strip()
-            logger.error(f"Child Simulation failed: {cj}")
-            child_errors.append({"index": child_index, "status": cj.get("status") or "failed",
-                                 "message": msg, "simulation_id": cj.get("id") or child})
+        if _ace_cancelled(should_cancel):
+            return {"completed":False,"result":{},"errors":[{"message":"cancelled"}]}
+        elapsed=time.monotonic()-started
+        if elapsed > max(60,int(max_wait_seconds)):
+            return {"completed":False,"result":{},"errors":[{"message":f"BRAIN multi-simulation timed out after {int(elapsed)}s"}]}
+        try:
+            response=s.get(url, timeout=(15,60))
+        except requests.RequestException as exc:
+            failures+=1
+            _ace_progress(progress,phase="brain_poll",message=f"BRAIN batch connection retry {failures}/3")
+            if failures>=3:return {"completed":False,"result":{},"errors":[{"message":f"BRAIN progress request failed: {type(exc).__name__}"}]}
+            if not _ace_interruptible_sleep(min(5*failures,15),should_cancel):return {"completed":False,"result":{},"errors":[{"message":"cancelled"}]}
             continue
-        children_list.append(get_simulation_result_json(s, alpha))
+        if response.status_code//100 != 2:
+            failures+=1
+            if failures>=3:return {"completed":False,"result":{},"errors":[{"message":f"BRAIN progress HTTP {response.status_code}"}]}
+            if not _ace_interruptible_sleep(min(5*failures,15),should_cancel):return {"completed":False,"result":{},"errors":[{"message":"cancelled"}]}
+            continue
+        failures=0;payload=_ace_json(response);raw_status=payload.get("status");status=str(raw_status or "WORKING").upper()
+        try: retry_after=max(0.0,float(response.headers.get("Retry-After",response.headers.get("retry-after",0)) or 0))
+        except Exception: retry_after=0.0
+        children=payload.get("children") or []
+        child_count=len(children) if isinstance(children,list) else 0
+        # Retry-After is pacing metadata, not a state machine. BRAIN can legitimately return
+        # WORKING/RUNNING without the header, so absence of Retry-After must never be interpreted
+        # as completion.
+        detail=f"BRAIN status {status.lower()} · elapsed {int(elapsed)}s"
+        if child_count:
+            detail += f" · {child_count} child result(s) exposed"
+        _ace_progress(progress,phase="brain_poll",message=detail,brain_status=status,
+                      elapsed_seconds=int(elapsed),child_count=child_count,retry_after=retry_after)
+        terminal_error={"ERROR","FAILED","FAILURE","CANCELLED","CANCELED","REJECTED"}
+        terminal_success={"COMPLETE","COMPLETED","DONE","SUCCESS","FINISHED"}
+        active={"WORKING","RUNNING","PENDING","QUEUED","IN_PROGRESS","IN-PROGRESS","PROCESSING"}
+        if status in terminal_error:
+            return {"completed":False,"result":{},"errors":[{"kind":"brain_batch_rejected","status":status,
+                "message":str(payload.get("message") or f"BRAIN multi-simulation {status.lower()}")[:300]}]}
+        if status in terminal_success or (raw_status is None and child_count and retry_after<=0):
+            break
+        # Unknown non-terminal statuses are treated conservatively as active until the bounded
+        # wall-clock deadline. This avoids turning a slow but healthy batch into mass failures.
+        delay=retry_after if retry_after>0 else (1.5 if status in active else 2.0)
+        if not _ace_interruptible_sleep(delay,should_cancel):
+            return {"completed":False,"result":{},"errors":[{"kind":"cancelled","message":"cancelled"}]}
+    children=payload.get("children") or []
+    if not isinstance(children,list) or not children:
+        return {"completed":False,"result":{},"errors":[{"message":str(payload.get("message") or "BRAIN returned no child simulations")[:300]}]}
+    children_list=[]; child_errors=[]
+    for child_index,child in enumerate(children):
+        cj,child_error=_poll_child_simulation(s,child,max_wait_seconds=min(600,max(120,int(max_wait_seconds)//2)),
+                                              should_cancel=should_cancel,progress=progress,child_index=child_index)
+        if child_error:
+            child_errors.append(child_error);continue
+        alpha=cj.get("alpha")
+        result=get_simulation_result_json(s,alpha,max_wait_seconds=240,should_cancel=should_cancel)
+        if result: children_list.append(result)
+        else: child_errors.append({"index":child_index,"kind":"alpha_result_timeout",
+                                   "message":"alpha result unavailable after child completion","simulation_id":child})
     if not children_list:
-        return {"completed": False, "result": {}, "errors": child_errors}
-    return {"completed": True, "result": children_list, "errors": child_errors}
-
+        return {"completed":False,"result":{},"errors":child_errors}
+    return {"completed":True,"result":children_list,"errors":child_errors}
 
 def get_prod_corr(s: SingleSession, alpha_id: str) -> pd.DataFrame:
     """
@@ -695,61 +770,48 @@ def simulate_multi_alpha(
     s: SingleSession,
     simulate_data_list: list,
     tag_to_set: str = "ace_tag",
+    *,
+    max_wait_seconds: int = 1800,
+    should_cancel=None,
+    progress=None,
 ) -> list[dict]:
-    """
-    Simulate a list of alphas using multi-simulation.
-
-    This function checks the session timeout, starts a new session if necessary,
-    initiates the simulation, monitors its progress, and sets alpha properties
-    upon completion.
-
-    Args:
-        s (SingleSession): An authenticated session object.
-        simulate_data (dict): A list of dictionaries, each containing the simulation parameters for the alpha.
-            These should include all necessary information such as alpha type, settings, and expressions.
-
-    Returns:
-        list: A list of dictionaries, each containing:
-            - 'alpha_id' (str): The ID of the simulated alpha if successful, None otherwise.
-            - 'simulate_data' (dict): The original simulation data provided.
-
-    Raises:
-        requests.exceptions.RequestException: If there's an error in the API requests.
-    """
-
+    """Simulate a batch with bounded polling and observable phases."""
     s = check_session_and_relogin(s)
     if len(simulate_data_list) == 1:
-        return [simulate_single_alpha(s, simulate_data_list[0])]
-    simulate_response = start_simulation(s, simulate_data_list)
-    simulation_result = multisimulation_progress(s, simulate_response)
+        return [simulate_single_alpha(s, simulate_data_list[0],max_wait_seconds=max_wait_seconds,should_cancel=should_cancel,progress=progress)]
+    _ace_progress(progress,phase="brain_submit",message=f"submitting {len(simulate_data_list)} simulations to BRAIN…")
+    try:
+        simulate_response = start_simulation(s, simulate_data_list)
+    except requests.RequestException as exc:
+        return [{"alpha_id":None,"simulate_data":x,"error":f"BRAIN submit failed: {type(exc).__name__}"} for x in simulate_data_list]
+    simulation_result = multisimulation_progress(s, simulate_response,max_wait_seconds=max_wait_seconds,should_cancel=should_cancel,progress=progress)
     errs = simulation_result.get("errors", []) or []
-    err_rows = []
+    err_rows=[]; indexed_errors={}; batch_errors=[]
     for e in errs:
-        if isinstance(e, dict):
-            idx = e.get("index")
-            original = simulate_data_list[idx] if isinstance(idx, int) and 0 <= idx < len(simulate_data_list) else {}
-            err_rows.append({"alpha_id": None, "simulate_data": original,
-                             "error": e.get("message") or e.get("status") or "failed",
-                             "status": e.get("status"), "simulation_id": e.get("simulation_id")})
+        if isinstance(e,dict):
+            idx=e.get("index");original=simulate_data_list[idx] if isinstance(idx,int) and 0<=idx<len(simulate_data_list) else {}
+            row={"alpha_id":None,"simulate_data":original,"error":e.get("message") or e.get("status") or "failed",
+                 "error_kind":e.get("kind") or "brain_failure","status":e.get("status"),"simulation_id":e.get("simulation_id")}
+            err_rows.append(row)
+            if isinstance(idx,int) and 0<=idx<len(simulate_data_list):indexed_errors[idx]=row
+            else:batch_errors.append(row)
         else:
-            err_rows.append({"alpha_id": None, "simulate_data": {}, "error": e})
-
+            row={"alpha_id":None,"simulate_data":{},"error":str(e),"error_kind":"brain_failure"};err_rows.append(row);batch_errors.append(row)
     if not simulation_result["completed"]:
-        return err_rows or [{"alpha_id": None, "simulate_data": x} for x in simulate_data_list]
-    result = [
-        {
-            "alpha_id": x["id"],
-            "simulate_data": {
-                "type": x["type"],
-                "settings": x["settings"],
-                "regular": x["regular"]["code"],
-            },
-        }
-        for x in simulation_result["result"]
-    ]
-    _ = [set_alpha_properties(s, x["id"], tags=[tag_to_set]) for x in simulation_result["result"]]
-    return result + err_rows
-
+        # A batch-level failure means every submitted configuration in that batch failed to
+        # produce an alpha. Return one diagnostic row per original item so ACE can report the
+        # true failed-config count and classify the cause instead of showing an opaque batch loss.
+        fallback=(batch_errors[0] if batch_errors else (err_rows[0] if err_rows else {"error":"simulation failed","error_kind":"brain_failure"}))
+        rows=[]
+        for i,item in enumerate(simulate_data_list):
+            src=indexed_errors.get(i,fallback)
+            rows.append({"alpha_id":None,"simulate_data":item,"error":src.get("error") or "simulation failed",
+                         "error_kind":src.get("error_kind") or "brain_failure","status":src.get("status"),
+                         "simulation_id":src.get("simulation_id")})
+        return rows
+    result=[{"alpha_id":x["id"],"simulate_data":{"type":x["type"],"settings":x["settings"],"regular":x["regular"]["code"]}} for x in simulation_result["result"]]
+    _=[set_alpha_properties(s,x["id"],tags=[tag_to_set]) for x in simulation_result["result"]]
+    return result+err_rows
 
 def get_specified_alpha_stats(
     s: SingleSession,
@@ -875,39 +937,21 @@ def get_specified_alpha_stats(
 def simulate_single_alpha(
     s: SingleSession,
     simulate_data: dict,
+    *,
+    max_wait_seconds: int = 1800,
+    should_cancel=None,
+    progress=None,
 ) -> dict:
-    """
-    Simulate a single alpha using the provided session and simulation data.
-
-    This function checks the session timeout, starts a new session if necessary,
-    initiates the simulation, monitors its progress, and sets alpha properties
-    upon completion.
-
-    Args:
-        s (SingleSession): An authenticated session object.
-        simulate_data (dict): A dictionary containing the simulation parameters for the alpha.
-            This should include all necessary information such as alpha type, settings, and expressions.
-
-    Returns:
-        dict: A dictionary containing:
-            - 'alpha_id' (str): The ID of the simulated alpha if successful, None otherwise.
-            - 'simulate_data' (dict): The original simulation data provided.
-
-    Raises:
-        requests.exceptions.RequestException: If there's an error in the API requests.
-    """
-
     s = check_session_and_relogin(s)
-    simulate_response = start_simulation(s, simulate_data)
-    simulation_result = simulation_progress(s, simulate_response)
-
+    _ace_progress(progress,phase="brain_submit",message="submitting simulation to BRAIN…")
+    try:
+        simulate_response = start_simulation(s, simulate_data)
+    except requests.RequestException as exc:
+        return {"alpha_id":None,"simulate_data":simulate_data,"error":f"BRAIN submit failed: {type(exc).__name__}"}
+    simulation_result = simulation_progress(s, simulate_response,max_wait_seconds=max_wait_seconds,should_cancel=should_cancel,progress=progress)
     if not simulation_result["completed"]:
-        return {"alpha_id": None, "simulate_data": simulate_data}
-    return {
-        "alpha_id": simulation_result["result"]["id"],
-        "simulate_data": simulate_data,
-    }
-
+        return {"alpha_id": None, "simulate_data": simulate_data,"error":simulation_result.get("error") or "simulation failed"}
+    return {"alpha_id": simulation_result["result"]["id"], "simulate_data": simulate_data}
 
 def simulate_alpha_list(
     s: SingleSession,

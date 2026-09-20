@@ -1,40 +1,23 @@
-# ACE Studio — Support collector (Cloudflare Worker)
+# ACE Studio — Support collector
 
-Receives in-app issue reports and forwards them to your Telegram. Secrets live on the Worker, never
-in the shipped app.
+This Cloudflare Worker accepts the **redacted, previewable** support payload produced by ACE Studio and forwards it to Telegram. The distributed app carries no shared bearer secret.
 
-## What's already wired in the app
-- `support_url.txt` (repo root) → `https://ace-support.0mwanikifred.workers.dev/`
-- `support_token.txt` (repo root, gitignored) → the shared secret the app sends as `Bearer`.
-  This must equal the Worker's `SHARED_SECRET`.
+## Secrets
 
-## One-time: get your Telegram chat id
-1. Open Telegram, find **@acestudbot**, send it any message (e.g. `/start`).
-2. Ask the maintainer to fetch it, or open:
-   `https://api.telegram.org/bot<TG_TOKEN>/getUpdates` and read `result[].message.chat.id`.
+Set only server-side Telegram credentials:
 
-## Deploy (Wrangler)
 ```bash
-npm i -g wrangler          # if needed
+wrangler secret put TG_TOKEN
+wrangler secret put TG_CHAT
+```
+
+Then deploy:
+
+```bash
 cd support-worker
-wrangler login             # opens the browser
-wrangler secret put TG_TOKEN        # paste the bot token
-wrangler secret put TG_CHAT         # paste your numeric chat id
-wrangler secret put SHARED_SECRET   # paste the value from ../support_token.txt
 wrangler deploy
 ```
 
-Or via the **Cloudflare dashboard**: Workers → create `ace-support` → paste `worker.js` → Settings →
-Variables → add the three secrets → Deploy.
+The Worker performs a small best-effort per-IP/per-isolate rate limit and payload-size validation. For public production use, add a Cloudflare account-level rate-limit/WAF rule as the authoritative abuse-control layer.
 
-## Test
-```bash
-curl -X POST https://ace-support.0mwanikifred.workers.dev/ \
-  -H "Authorization: Bearer <SHARED_SECRET>" -H "content-type: application/json" \
-  -d '{"category":"bug","message":"hello from curl","version":"2.0.51","os":"test"}'
-```
-A Telegram message should arrive. In the app: **Report an issue** (header) → send.
-
-## Add email later (optional)
-In `worker.js`, after the Telegram send, also POST to an email API (Resend / MailChannels) with the
-same `text`. Ask the maintainer to wire it if you want email alongside Telegram.
+ACE Studio's `/api/support/preview` endpoint shows the exact redacted payload before submission. Logs are included only when the user opts in.

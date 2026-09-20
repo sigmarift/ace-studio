@@ -8,7 +8,7 @@ from collections import Counter
 from datetime import datetime, timezone
 from urllib.parse import quote
 
-from sqlalchemy import desc, select
+from sqlalchemy import desc, func, select
 
 from app.brain import engine
 from app.db import models as M
@@ -35,9 +35,42 @@ def _months(start: datetime, end: datetime):
 
 
 def _expression(row: dict) -> str:
-    regular = row.get("regular")
-    if isinstance(regular, dict): return str(regular.get("code") or regular.get("expression") or "")
-    return str(regular or row.get("expression") or row.get("code") or "")
+    """Best-effort expression extraction across BRAIN alpha payload variants.
+
+    REGULAR alphas expose ``regular.code`` today, but My Alphas inventories every
+    submitted alpha the account endpoint returns.  Keeping the extractor generic lets
+    newer/alternate payload shapes remain visible while rerun actions are enabled only
+    when a concrete expression exists.
+    """
+    for key in ("regular", "combo", "super", "selection"):
+        block = row.get(key)
+        if isinstance(block, dict):
+            value = block.get("code") or block.get("expression") or block.get("formula")
+            if value: return str(value)
+        elif isinstance(block, str) and block.strip():
+            return block
+    return str(row.get("expression") or row.get("code") or "")
+
+
+def _alpha_settings(row: dict) -> dict:
+    raw = row.get("settings") or {}
+    def first(*names, default=None):
+        for name in names:
+            if raw.get(name) is not None: return raw.get(name)
+        return default
+    return {
+        "instrument": str(first("instrumentType", "instrument", default="EQUITY") or "EQUITY"),
+        "region": str(first("region", default="") or ""),
+        "delay": int(first("delay", default=1) or 0),
+        "universe": str(first("universe", default="") or ""),
+        "neutralization": str(first("neutralization", default="INDUSTRY") or "INDUSTRY"),
+        "decay": int(first("decay", default=4) or 0),
+        "truncation": float(first("truncation", default=.08) or 0),
+        "pasteurization": str(first("pasteurization", default="ON") or "ON"),
+        "nan_handling": str(first("nanHandling", "nan_handling", default="OFF") or "OFF"),
+        "unit_handling": str(first("unitHandling", "unit_handling", default="VERIFY") or "VERIFY"),
+        "max_trade": str(first("maxTrade", "max_trade", default="OFF") or "OFF"),
+    }
 
 
 def _metric(row: dict, name: str):
@@ -214,6 +247,33 @@ def report(quarter: str) -> dict:
         xs=[float(x[k]) for x in metrics if x.get(k) is not None]
         return round(sum(xs)/len(xs),4) if xs else None
     activities=json.loads(syncs[0].summary_json or "{}") if syncs else {}
+    # Research blind spots compare this submitted footprint with the locally known catalog.
+    # They are opportunity/concentration diagnostics only; they do not imply that unused data is better.
+    with SessionLocal() as db:
+        all_datasets=db.scalars(select(M.DatasetConcept)).all()
+        all_fields=db.scalars(select(M.FieldConcept)).all()
+        avail=db.scalars(select(M.DatasetAvailability).where(M.DatasetAvailability.available.is_(True))).all()
+    catalog_categories=Counter((x.category or "unknown") for x in all_datasets)
+    used_dataset_set=set(datasets); used_field_set=set(fields)
+    used_category_set={concepts.get(x,"unknown") for x in used_dataset_set}
+    known_markets=Counter(f"{x.region} D{x.delay} · {x.universe}" for x in avail)
+    used_markets=set(regions)
+    def concentration(counter):
+        total=sum(counter.values())
+        if not total:return {"hhi":0.0,"entropy":0.0,"effective_choices":0.0}
+        import math
+        ps=[v/total for v in counter.values() if v>0]
+        hhi=sum(p*p for p in ps); ent=-sum(p*math.log(p) for p in ps)
+        return {"hhi":round(hhi,4),"entropy":round(ent,4),"effective_choices":round(math.exp(ent),2)}
+    blind_spots={
+        "unused_catalog_categories":[{"category":k,"catalog_datasets":v} for k,v in catalog_categories.most_common() if k not in used_category_set][:25],
+        "unused_catalog_datasets":[x.dataset_id for x in all_datasets if x.dataset_id not in used_dataset_set][:100],
+        "unused_known_fields":[x.field_id for x in all_fields if x.field_id not in used_field_set][:100],
+        "unused_market_contexts":[{"market":k,"available_datasets":v} for k,v in known_markets.most_common() if k not in used_markets][:30],
+        "operator_concentration":concentration(operators),"field_concentration":concentration(fields),
+        "dataset_concentration":concentration(datasets),"category_concentration":concentration(categories),
+        "notice":"Blind spots describe underexplored catalog/account areas; they are not recommendations or evidence of alpha quality."
+    }
     # Automatic metric refreshes deliberately skip optional usage probes. Preserve
     # the newest authoritative probe result so a background refresh cannot turn a
     # previously known account capability into an unexplained blank value.
@@ -231,5 +291,145 @@ def report(quarter: str) -> dict:
             "top_dataset_share":round(sum(v for _,v in datasets.most_common(3))/max(1,sum(datasets.values())),3)},
         "recent":[{"id":x.alpha_id,"created_at":x.created_at,"status":x.status,"region":x.region,
             "delay":x.delay,"universe":x.universe,"expression":x.expression,"metrics":json.loads(x.metrics_json or "{}")} for x in rows],
-        "activities":activities, "authoritative_usage":authoritative,
+        "activities":activities, "authoritative_usage":authoritative, "blind_spots":blind_spots,
         "syncs":[{"id":x.id,"status":x.status,"fetched":x.fetched,"error":x.error,"updated_at":x.updated_at} for x in syncs]}
+
+
+# ── My Alphas: unified all-history submitted-alpha ledger ────────────────────────────
+
+def _alpha_query(session, *, lo: datetime, hi: datetime, hidden: bool, offset: int = 0, limit: int = 50) -> dict:
+    tokens = [f"limit={int(limit)}", f"offset={int(offset)}", "order=-dateCreated",
+              f"hidden={'true' if hidden else 'false'}", "status!=UNSUBMITTED",
+              "dateCreated>=" + quote(lo.isoformat(), safe=""),
+              "dateCreated<" + quote(hi.isoformat(), safe="")]
+    url = f"{engine.ace.brain_api_url}/users/self/alphas?{'&'.join(tokens)}"
+    response = session.get(url, headers={"Accept": "application/json;version=4.0"}, timeout=45)
+    response.raise_for_status()
+    body = response.json() if response.content else {}
+    return body if isinstance(body, dict) else {"results": []}
+
+
+def _fetch_alpha_range(session, lo: datetime, hi: datetime, hidden: bool, found: dict[str, dict],
+                       progress, should_cancel, stats: dict, depth: int = 0) -> None:
+    """Fetch one time range without crossing BRAIN's practical ~1k offset boundary.
+
+    Large histories are recursively bisected by creation time.  That makes "Fetch all"
+    genuinely all-history even for accounts with more than 1,000 submitted alphas.
+    """
+    if should_cancel() or hi <= lo:
+        return
+    body = _alpha_query(session, lo=lo, hi=hi, hidden=hidden, offset=0)
+    rows = body.get("results") or []
+    count = int(body.get("count") or len(rows) or 0)
+    stats["windows"] = int(stats.get("windows") or 0) + 1
+    # Stay comfortably below the endpoint's offset boundary.  Split until each window
+    # is independently pageable; a one-day pathological window falls back to paging.
+    if count > 900 and (hi - lo).total_seconds() > 86400 and depth < 24:
+        mid = lo + (hi - lo) / 2
+        _fetch_alpha_range(session, lo, mid, hidden, found, progress, should_cancel, stats, depth + 1)
+        _fetch_alpha_range(session, mid, hi, hidden, found, progress, should_cancel, stats, depth + 1)
+        return
+    offset = 0
+    while not should_cancel():
+        page = body if offset == 0 else _alpha_query(session, lo=lo, hi=hi, hidden=hidden, offset=offset)
+        page_rows = page.get("results") or []
+        for row in page_rows:
+            aid = str(row.get("id") or "")
+            status = str(row.get("status") or row.get("stage") or "")
+            if aid and not _wanted_status(status, {"unsubmitted"}):
+                found[aid] = row
+        stats["pages"] = int(stats.get("pages") or 0) + 1
+        progress(total=max(1, int(stats.get("estimated_windows") or 1)), done=int(stats.get("windows") or 0),
+                 message=f"My Alphas · {len(found)} submitted alpha(s) discovered")
+        offset += len(page_rows)
+        page_count = int(page.get("count") or count or 0)
+        if not page_rows or len(page_rows) < 50 or offset >= page_count:
+            break
+        # Last-resort safety for an extremely dense single-day range.
+        if offset >= 1000:
+            break
+
+
+def sync_all_alphas(progress=lambda **_: None, should_cancel=lambda: False) -> dict:
+    """Refresh the unified local submitted-alpha ledger across the account's full history."""
+    init_db(); session = engine.require_session()
+    with SessionLocal() as db:
+        job = M.AccountResearchSync(quarter="ALL"); db.add(job); db.commit(); sync_id = job.id
+        field_rows = db.scalars(select(M.FieldConcept)).all()
+        field_ids = {x.field_id for x in field_rows}; dataset_by_field = {x.field_id: x.dataset_id for x in field_rows}
+    found: dict[str, dict] = {}
+    stats = {"windows": 0, "pages": 0, "estimated_windows": 2}
+    try:
+        start = datetime(2000, 1, 1, tzinfo=timezone.utc)
+        end = datetime.now(timezone.utc)
+        for hidden in (False, True):
+            if should_cancel(): break
+            _fetch_alpha_range(session, start, end, hidden, found, progress, should_cancel, stats)
+        now = time.time()
+        regions = Counter(); types = Counter()
+        with SessionLocal() as db:
+            for aid, raw in found.items():
+                expression = _expression(raw); operators, fields = _analyse(expression, field_ids)
+                settings = _alpha_settings(raw); created = raw.get("dateCreated") or raw.get("createdAt")
+                try: created_ts = datetime.fromisoformat(str(created).replace("Z", "+00:00")).timestamp()
+                except Exception: created_ts = 0
+                metrics = {k: _metric(raw, k) for k in ("sharpe", "fitness", "turnover", "returns", "margin", "drawdown")}
+                item = db.get(M.AccountAlphaSnapshot, aid) or M.AccountAlphaSnapshot(alpha_id=aid)
+                item.created_at=created_ts; item.fetched_at=now; item.status=str(raw.get("status") or raw.get("stage") or "")
+                item.region=settings["region"]; item.delay=settings["delay"]; item.universe=settings["universe"]; item.expression=expression
+                item.operators_json=json.dumps(operators); item.fields_json=json.dumps(fields)
+                item.datasets_json=json.dumps(sorted({dataset_by_field[x] for x in fields if x in dataset_by_field}))
+                item.metrics_json=json.dumps(metrics); item.payload_json=json.dumps(raw); db.add(item)
+                regions.update([settings["region"] or "unknown"]); types.update([str(raw.get("type") or ("REGULAR" if raw.get("regular") else "unknown")).upper()])
+            job=db.get(M.AccountResearchSync,sync_id); job.status="cancelled" if should_cancel() else "complete"
+            job.fetched=len(found); job.summary_json=json.dumps({"alpha_ledger": {"regions": dict(regions), "types": dict(types), **stats}})
+            job.updated_at=now; db.commit()
+        return {"sync_id":sync_id,"fetched":len(found),"cancelled":should_cancel(),"regions":dict(regions),"types":dict(types)}
+    except Exception as exc:
+        with SessionLocal() as db:
+            job=db.get(M.AccountResearchSync,sync_id); job.status="error"; job.error=str(exc)[:1000]; job.updated_at=time.time(); db.commit()
+        raise
+
+
+def all_alphas_report() -> dict:
+    """Return the full local submitted-alpha ledger.  No BRAIN request is made here."""
+    with SessionLocal() as db:
+        rows=db.scalars(select(M.AccountAlphaSnapshot).order_by(desc(M.AccountAlphaSnapshot.created_at))).all()
+        sync=db.scalar(select(M.AccountResearchSync).where(M.AccountResearchSync.quarter=="ALL").order_by(desc(M.AccountResearchSync.updated_at)))
+    rows=[x for x in rows if not _wanted_status(x.status,{"unsubmitted"})]
+    regions=Counter(x.region or "unknown" for x in rows); statuses=Counter(x.status or "submitted" for x in rows)
+    type_counts=Counter(); items=[]
+    for x in rows:
+        try: raw=json.loads(x.payload_json or "{}")
+        except Exception: raw={}
+        settings=_alpha_settings(raw)
+        alpha_type=str(raw.get("type") or ("REGULAR" if raw.get("regular") else "unknown")).upper(); type_counts.update([alpha_type])
+        items.append({"id":x.alpha_id,"created_at":x.created_at,"fetched_at":x.fetched_at,"status":x.status,
+            "type":alpha_type,"hidden":bool(raw.get("hidden",False)),"region":x.region,"delay":x.delay,"universe":x.universe,
+            "expression":x.expression,"rerunnable":bool(x.expression),"settings":settings,
+            "metrics":json.loads(x.metrics_json or "{}"),"fields":json.loads(x.fields_json or "[]"),
+            "datasets":json.loads(x.datasets_json or "[]")})
+    return {"alphas":items,"count":len(items),"regions":[{"region":k,"count":v} for k,v in sorted(regions.items())],
+            "statuses":[{"status":k,"count":v} for k,v in statuses.most_common()],
+            "types":[{"type":k,"count":v} for k,v in type_counts.most_common()],
+            "last_sync":{"status":sync.status,"fetched":sync.fetched,"updated_at":sync.updated_at,"error":sync.error} if sync else None}
+
+
+def account_metrics_snapshot() -> dict:
+    """Latest locally synchronized account/activity metrics for System Overview."""
+    with SessionLocal() as db:
+        alpha_count=db.scalar(select(func.count()).select_from(M.AccountAlphaSnapshot)) or 0
+        rows=db.scalars(select(M.AccountResearchSync).order_by(desc(M.AccountResearchSync.updated_at)).limit(30)).all()
+    latest=None
+    for row in rows:
+        try: payload=json.loads(row.summary_json or "{}")
+        except Exception: payload={}
+        if any(k in payload for k in ("simulations","submissions","alpha_summary","pyramid_alphas","authoritative_usage")):
+            latest=(row,payload); break
+    if not latest:
+        return {"available":False,"submitted_alphas_local":int(alpha_count)}
+    row,payload=latest
+    return {"available":True,"quarter":row.quarter,"updated_at":row.updated_at,"submitted_alphas_local":int(alpha_count),
+            "simulations":payload.get("simulations"),"submissions":payload.get("submissions"),
+            "alpha_summary":payload.get("alpha_summary"),"pyramid_alphas":payload.get("pyramid_alphas"),
+            "pyramid_multipliers":payload.get("pyramid_multipliers"),"authoritative_usage":payload.get("authoritative_usage") or {}}

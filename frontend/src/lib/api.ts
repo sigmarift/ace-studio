@@ -22,7 +22,10 @@ async function request<T = any>(path: string, init?: RequestInit): Promise<ApiRe
   if (!text) return (res.ok ? {} : { error: `server error ${res.status}` }) as ApiResult<T>;
   try {
     const data = JSON.parse(text);
-    if (!res.ok) return { ...data, error: data.error || data.detail || `server error ${res.status}` } as ApiResult<T>;
+    if (!res.ok) {
+      if (res.status === 401 && data?.code === "SESSION_REQUIRED") window.dispatchEvent(new CustomEvent("ace-session-required"));
+      return { ...data, error: data.error || data.detail || `server error ${res.status}` } as ApiResult<T>;
+    }
     return data as ApiResult<T>;
   } catch {
     return { error: `server error ${res.status}` } as ApiResult<T>;
@@ -38,7 +41,7 @@ async function upload<T = any>(path: string, form: FormData): Promise<ApiResult<
   finally { window.dispatchEvent(new CustomEvent("ace-api-end",{detail:requestId})); }
   const text = await res.text();
   if (!text) return (res.ok ? {} : { error: `server error ${res.status}` }) as ApiResult<T>;
-  try { const data=JSON.parse(text); return (res.ok?data:{...data,error:data.error||data.detail||`server error ${res.status}`}) as ApiResult<T>; } catch { return { error: text.slice(0, 200) } as ApiResult<T>; }
+  try { const data=JSON.parse(text); if (!res.ok && res.status===401 && data?.code==="SESSION_REQUIRED") window.dispatchEvent(new CustomEvent("ace-session-required")); return (res.ok?data:{...data,error:data.error||data.detail||`server error ${res.status}`}) as ApiResult<T>; } catch { return { error: text.slice(0, 200) } as ApiResult<T>; }
 }
 
 export const api = {

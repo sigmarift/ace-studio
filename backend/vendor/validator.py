@@ -371,7 +371,7 @@ def _parse_signature(name: str, definition: str) -> OpSig:
             p = p[:m.start()].strip()
             if not p:
                 continue
-        head = re.split(r"[=:]", p, 1)[0]
+        head = re.split(r"[=:]", p, maxsplit=1)[0]
         head = re.sub(r"[\[\]<>]", " ", head).strip()
         pname = head.split()[-1].lower() if head.split() else ""
         param_names.append(pname)

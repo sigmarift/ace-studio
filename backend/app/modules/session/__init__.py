@@ -1,6 +1,8 @@
-"""Session module — live BRAIN session status and a soft restart.
+"""Session module — live BRAIN session status, soft restart, and explicit sign-out.
 
-The engine never logs in from here (headless-safe); logging in stays a Settings action.
+The engine never logs in from here (headless-safe).  ``/logout`` is destructive to
+local authentication state: it removes the persisted BRAIN session and requires the
+user to authenticate again before research APIs unlock.
 """
 
 from __future__ import annotations
@@ -35,3 +37,8 @@ def profile():
 @router.post("/restart")
 def restart():
     return engine.session_restart()
+
+
+@router.post("/logout")
+def logout():
+    return engine.session_logout()

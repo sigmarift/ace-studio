@@ -1,88 +1,64 @@
 @echo off
-REM ============================================================================
-REM  ACE Studio v2 — one-click launcher (Windows)
-REM  Starts the FastAPI backend and the React (Vite) frontend, then opens the app.
-REM ============================================================================
 setlocal
 cd /d "%~dp0"
 
 echo(
 echo   ACE Studio v2
 echo   -------------
+echo [update] source install detected; automatic source-overlay updates are disabled.
+echo          Signed updates are handled by installed/frozen ACE builds.
 
-REM ---- Auto-update (recipients only) --------------------------------------
-REM  On a shared install (no .git folder) with an update_url.txt, pull the latest
-REM  code and overlay it — local state (data\, .venv, node_modules, session) is kept.
-REM  Skipped automatically on a dev machine, where a .git folder is present.
-REM  Done in a subroutine so the file reads happen BEFORE the vars are used (a
-REM  parenthesized block would expand %UPD_URL% at parse time = empty).
-if not exist ".git" if exist "update_url.txt" call :do_update
-
-REM ---- Python backend: venv + deps ----------------------------------------
 if not exist "backend\.venv\Scripts\python.exe" (
   echo [setup] creating Python virtual environment...
   python -m venv "backend\.venv" || goto :err
 )
 set "PY=backend\.venv\Scripts\python.exe"
+if not exist "backend\.venv\requirements.lock" goto :install_backend
+fc /b backend\requirements.txt backend\.venv\requirements.lock >nul 2>&1
+if errorlevel 1 goto :install_backend
+goto :frontend
+
+:install_backend
 echo [setup] installing backend dependencies...
 "%PY%" -m pip install --quiet --upgrade pip
 "%PY%" -m pip install --quiet -r backend\requirements.txt || goto :err
+copy /y backend\requirements.txt backend\.venv\requirements.lock >nul
 
-REM ---- Frontend deps ------------------------------------------------------
-REM npm install is incremental when node_modules is current. Running it here also
-REM installs dependencies added by a source update instead of leaving a stale tree.
-echo [setup] checking frontend dependencies...
+:frontend
+where npm >nul 2>&1 || (echo [error] npm was not found. Install Node.js 18+ and retry. & goto :err)
+if not exist "frontend\node_modules" goto :install_frontend
+fc /b frontend\package.json frontend\node_modules\.ace_pkg.lock >nul 2>&1
+if errorlevel 1 goto :install_frontend
+goto :launch
+
+:install_frontend
+echo [setup] installing/updating frontend dependencies...
 pushd frontend
-call npm install --prefer-offline --no-audit --no-fund || (popd & goto :err)
+call npm install || (popd & goto :err)
 popd
+copy /y frontend\package.json frontend\node_modules\.ace_pkg.lock >nul 2>&1
 
-REM ---- Launch: backend FIRST, then wait until it answers, then frontend -----
+:launch
 echo [run] starting backend on http://127.0.0.1:8766
-start "ACE backend" cmd /c ""%PY%" -m uvicorn app.main:app --app-dir backend --host 127.0.0.1 --port 8766 --reload --reload-dir backend"
-
+start "ACE backend" cmd /c ""%PY%" -m uvicorn app.main:app --app-dir backend --host 127.0.0.1 --port 8766 --reload"
 echo [run] waiting for the backend to come up...
-powershell -NoProfile -Command "$n=0; while($n -lt 90){ try{ (Invoke-WebRequest -UseBasicParsing 'http://127.0.0.1:8766/api' -TimeoutSec 2) | Out-Null; exit 0 }catch{ Start-Sleep -Milliseconds 800; $n++ } }; exit 1"
+powershell -NoProfile -Command "$n=0; while($n -lt 90){ try{ (Invoke-WebRequest -UseBasicParsing 'http://127.0.0.1:8766/api/healthz' -TimeoutSec 2) | Out-Null; exit 0 }catch{ Start-Sleep -Milliseconds 800; $n++ } }; exit 1"
 if errorlevel 1 (
-  echo [warn] backend did not respond in time. Check the "ACE backend" window for errors.
-) else (
-  echo [run] backend is up.
+  echo [error] backend did not start successfully. Review the "ACE backend" window above.
+  pause
+  exit /b 1
 )
+echo [run] backend is up.
 
 echo [run] starting frontend on http://localhost:5173
 pushd frontend
 start "ACE frontend" cmd /c "npm run dev"
 popd
-
-REM Open only after Vite can serve the application. A fixed delay races TypeScript/Vite
-REM compilation on slower machines and leaves the browser showing a loading shell.
-echo [run] waiting for the frontend workspace...
-powershell -NoProfile -Command "$n=0; while($n -lt 120){ try{ (Invoke-WebRequest -UseBasicParsing 'http://localhost:5173' -TimeoutSec 2) | Out-Null; exit 0 }catch{ Start-Sleep -Milliseconds 500; $n++ } }; exit 1"
-if errorlevel 1 echo [warn] frontend is still compiling. Open http://localhost:5173 when ready.
+timeout /t 4 /nobreak >nul
 start "" "http://localhost:5173"
-
 echo(
-echo   ACE Studio is starting. Two windows opened (backend + frontend).
-echo   Open http://localhost:5173 if the browser did not.
-echo   Close those two windows to stop the app.
+echo   ACE Studio is starting. Close the backend/frontend windows to stop it.
 echo(
-goto :eof
-
-REM ---- Auto-update subroutine ---------------------------------------------
-:do_update
-echo [update] checking for a newer version...
-set "UPD_TOKEN="
-set "UPD_URL="
-if exist "update_token.txt" set /p UPD_TOKEN=<update_token.txt
-set /p UPD_URL=<update_url.txt
-if not defined UPD_URL (
-  echo [update] update_url.txt is empty — skipping.
-  goto :eof
-)
-REM %~dp0 ends in a backslash; passed as -Dest "...\" the trailing \" escapes the closing
-REM quote and swallows -Token (leaving it empty -> unauthenticated -> 404). Strip it first.
-set "UPD_DEST=%~dp0"
-if "%UPD_DEST:~-1%"=="\" set "UPD_DEST=%UPD_DEST:~0,-1%"
-powershell -NoProfile -ExecutionPolicy Bypass -File "_update.ps1" -Url "%UPD_URL%" -Dest "%UPD_DEST%" -Token "%UPD_TOKEN%"
 goto :eof
 
 :err

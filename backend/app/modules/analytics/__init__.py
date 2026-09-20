@@ -20,6 +20,11 @@ def summary():
     return service.summary()
 
 
+@router.get("/intelligence")
+def intelligence(limit: int = 5000):
+    return service.experiment_intelligence(limit)
+
+
 @router.get("/results")
 def results(limit: int = 300):
     # richer result list lives in the simulation service (stored SimResults)

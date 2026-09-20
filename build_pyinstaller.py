@@ -42,34 +42,19 @@ def _arg(flag: str, default: str) -> str:
 
 
 def sign_and_stamp(app_dir: Path, version: str) -> None:
-    """Stamp version + update pointers next to the exe, then Ed25519-sign the whole tree with the
-    maintainer's key (reusing package.py's signer) so the in-app updater can verify it."""
+    """Stamp and sign with the rotated key/trust-store flow. No bearer tokens are copied."""
     print(f"[2/4] stamping v{version} + signing…", flush=True)
-    import package as pk  # exposes _load_seed, _sign_tree, _sign_ns
-
-    seed = pk._load_seed()
-    pub = pk._sign_ns["public_from_seed"](seed)
+    import package as pk
     (app_dir / "version.txt").write_text(version, encoding="utf-8")
-    (app_dir / "public_key.hex").write_text(pub.hex(), encoding="utf-8")
-
-    # Always the GitHub releases API — NOT the repo's update_url.txt (that points at the source
-    # zipball for the old updater and would return a binary zip to the new JSON check).
     (app_dir / "update_url.txt").write_text(DEFAULT_UPDATE_URL, encoding="utf-8")
-    tok = REPO / "update_token.txt"
-    if tok.exists():
-        (app_dir / "update_token.txt").write_text(tok.read_text().strip(), encoding="utf-8")
-    # Ship the in-app issue reporter's collector config when present, so the frozen app can send
-    # reports. Both are optional — absent means the reporter shows its copy-report fallback.
-    for f in ("support_url.txt", "support_token.txt"):
-        src = REPO / f
-        if src.exists():
-            (app_dir / f).write_text(src.read_text().strip(), encoding="utf-8")
-
-    pk._sign_tree(app_dir, seed)                       # writes MANIFEST.json + MANIFEST.sig
-    ok, msg = pk._sign_ns["verify_tree"](app_dir)
-    if not ok:
-        raise SystemExit(f"post-sign verify FAILED: {msg}")
-    print(f"      signed with key {pub.hex()[:16]}… — verify: {msg}", flush=True)
+    # Public support endpoint is configuration, not a credential. Shared support tokens are never shipped.
+    src=REPO/"support_url.txt"
+    if src.exists():(app_dir/"support_url.txt").write_text(src.read_text().strip(),encoding="utf-8")
+    trust=REPO/"trusted_release_keys.json"
+    if trust.exists():shutil.copy2(trust,app_dir/"trusted_release_keys.json")
+    key_id=os.environ.get("ACE_SIGNING_KEY_ID","");sequence=int(os.environ.get("ACE_RELEASE_SEQUENCE","0") or 0)
+    meta=pk.sign_directory(app_dir,version=version,key_id=key_id,sequence=sequence)
+    print(f"      signed by {meta['key_id']} sequence {meta['sequence']}",flush=True)
 
 
 def _plat_tag() -> str:

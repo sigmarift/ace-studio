@@ -37,8 +37,59 @@ class StudyReq(BaseModel):
     correlation_checks: bool = False
     final_walk_forward: bool = False
     random_seed: int | None = None
+    speed_profile: str = "fast"
+    diversity_policy: str = "balanced"
+    novelty_pressure: float = Field(.35, ge=0, le=1)
+    memory_policy: str = "adaptive"       # observe | adaptive | avoid_failed
+    memory_min_evidence: int = Field(3, ge=1, le=100)
+    memory_fail_threshold: float = Field(.80, ge=0, le=1)
+    regime_policy: str = "observe"        # off | observe | balanced | complementary
+    regime_pressure: float = Field(.30, ge=0, le=1)
 
 
+
+
+def _region_market_space(req: StudyReq) -> tuple[list[str], list[str], dict]:
+    """Resolve Evolution settings strictly inside the active BRAIN market context.
+
+    The UI already scopes its choices by region/delay, but saved bundles, stale browser state, or
+    direct API calls can still submit settings from another region. This backend guard is the
+    authority: keep requested values only when BRAIN says they belong to the current
+    instrument/region/delay; if every requested value is stale, fall back to the valid regional pool.
+    """
+    requested_universes = [str(x) for x in (req.universes or [req.universe]) if str(x)]
+    requested_neuts = service._clean_evolution_neutralizations(req.neutralizations)
+    valid_universes = engine.valid_universes(req.instrument, req.region, req.delay)
+    raw_valid_neuts = sorted(engine.valid_neutralizations(req.instrument, req.region, req.delay))
+    valid_neuts = service._clean_evolution_neutralizations(raw_valid_neuts)
+
+    if valid_universes:
+        universes = [u for u in requested_universes if u in valid_universes]
+        if not universes:
+            universes = list(valid_universes)
+    else:
+        universes = requested_universes
+
+    if raw_valid_neuts:
+        # A non-empty BRAIN response is authoritative. If it contains only NONE, Evolution has
+        # no usable neutralization and must stop rather than inventing a fallback.
+        neutralizations = [n for n in requested_neuts if n in valid_neuts]
+        if not neutralizations:
+            neutralizations = list(valid_neuts)
+    else:
+        neutralizations = requested_neuts
+
+    meta = {
+        "instrument": req.instrument, "region": req.region, "delay": int(req.delay),
+        "available_universes": list(valid_universes),
+        "available_neutralizations": list(valid_neuts),
+        "requested_universes": requested_universes,
+        "requested_neutralizations": requested_neuts,
+        "excluded_neutralizations": ["NONE"],
+        "neutralization_selection": "equal-priority balanced rotation",
+        "source": "brain-region-options" if (valid_universes or valid_neuts) else "request-fallback",
+    }
+    return universes, neutralizations, meta
 def _protocol(req: StudyReq) -> dict:
     if not req.expressions: raise HTTPException(400, "Add at least one seed expression.")
     if not req.fields: raise HTTPException(400, "Select fields in Data Explorer first.")
@@ -48,11 +99,28 @@ def _protocol(req: StudyReq) -> dict:
     preset = "quick" if req.candidate_count <= 20 else "balanced" if req.candidate_count <= 100 else "robust"
     lookbacks = list(service.WINDOWS)
     p = req.model_dump(); p["preset"] = preset; expanded = dict(service.PRESETS[preset])
-    unis = req.universes or [req.universe]
-    neuts = req.neutralizations or ["INDUSTRY"]
-    if not unis or not neuts: raise HTTPException(400, "Select at least one universe and neutralization.")
+    unis, neuts, market_space = _region_market_space(req)
+    if not unis or not neuts:
+        raise HTTPException(400, f"No valid universe/neutralization settings are available for {req.region} D{req.delay}.")
     configs = len(unis) * len(neuts)
-    robustness_limit = 0 if preset == "quick" else 2 if preset == "balanced" else 4
+    speed_profile = str(req.speed_profile or "fast").lower()
+    if speed_profile not in {"fast", "balanced", "deep"}:
+        speed_profile = "fast"
+    diversity_policy = str(req.diversity_policy or "balanced").lower()
+    if diversity_policy not in {"performance", "balanced", "novelty"}:
+        diversity_policy = "balanced"
+    memory_policy = str(req.memory_policy or "adaptive").lower()
+    if memory_policy not in {"observe", "adaptive", "avoid_failed"}:
+        memory_policy = "adaptive"
+    regime_policy = str(req.regime_policy or "observe").lower()
+    if regime_policy not in {"off", "observe", "balanced", "complementary"}:
+        regime_policy = "observe"
+    base_robustness_limit = 0 if preset == "quick" else 2 if preset == "balanced" else 4
+    # Fast still performs evidence-guided promotion, but caps the expensive cross-configuration
+    # phase so the live loop remains responsive. Balanced preserves the previous budget; Deep
+    # keeps every configured robustness slot.
+    robustness_limit = (min(base_robustness_limit, 1 if preset == "balanced" else 2)
+                        if speed_profile == "fast" else base_robustness_limit)
     promoted = 0 if preset == "quick" else (
         max(expanded["elite_size"], (req.candidate_count + (2 if preset == "balanced" else 1)) //
             (3 if preset == "balanced" else 2)) if configs > 1 else 0)
@@ -75,10 +143,21 @@ def _protocol(req: StudyReq) -> dict:
         "robustness_config_limit": robustness_limit,
         "catalog_policy": "selected",
         "max_catalog_fields": req.candidate_count, "economic_review": False,
-        "concurrency": 3, "baselines": [], "direction": {"allowed_mutations": mutations,
+        "speed_profile": speed_profile,
+        "diversity_policy": diversity_policy,
+        "novelty_pressure": float(req.novelty_pressure),
+        "memory_policy": memory_policy,
+        "memory_min_evidence": int(req.memory_min_evidence),
+        "memory_fail_threshold": float(req.memory_fail_threshold),
+        "regime_policy": regime_policy,
+        "regime_pressure": float(req.regime_pressure),
+        "market_space": market_space,
+        "concurrency": 4 if speed_profile == "fast" else 3, "baselines": [], "direction": {"allowed_mutations": mutations,
             "operator_atlas": atlas, "windows": lookbacks or service.WINDOWS,
             "max_fields_per_expression": max_fields,
             "evolve_settings": True,
+            "live_search_profile": speed_profile,
+            "settings_group_limit": 1 if speed_profile == "fast" else (2 if speed_profile == "balanced" else 0),
             "decay_values": sorted(set([0, 1, 2, 4, 8, 12, 20, req.decay])),
             "truncation_values": sorted(set([.01, .03, .05, .08, .10, req.truncation]))},
         "random_seed": req.random_seed if req.random_seed is not None else secrets.randbelow(2**31),
@@ -87,6 +166,20 @@ def _protocol(req: StudyReq) -> dict:
             "operator_reference_hash": hashlib.sha256(json.dumps(atlas, sort_keys=True).encode("utf-8")).hexdigest(),
             "operator_count": len(atlas)}})
     return p
+
+
+class BranchReq(BaseModel):
+    generation: int = Field(0, ge=0, le=1000)
+    candidate_count: int | None = Field(None, ge=4, le=400)
+    speed_profile: str | None = None
+    diversity_policy: str | None = None
+    novelty_pressure: float | None = Field(None, ge=0, le=1)
+    memory_policy: str | None = None
+    memory_min_evidence: int | None = Field(None, ge=1, le=100)
+    memory_fail_threshold: float | None = Field(None, ge=0, le=1)
+    regime_policy: str | None = None
+    regime_pressure: float | None = Field(None, ge=0, le=1)
+    hypothesis: str | None = None
 
 @router.post("/preview")
 def preview(req: StudyReq): return service.preview(_protocol(req))
@@ -100,12 +193,18 @@ def _submit(run_id: int, protocol: dict):
 def create(req: StudyReq):
     try: engine.require_session_window(600)
     except engine.SessionExpired as e: raise HTTPException(409, str(e))
-    protocol = _protocol(req); report = service.preview(protocol)
-    if not report["valid_seeds"]: raise HTTPException(400, "None of the seeds passed validation.")
-    protocol["expressions"] = report["valid_seeds"]
-    protocol["planned_candidates"] = report["generated_candidates"]
+    protocol = _protocol(req)
+    validation = service.validate_seeds(protocol)
+    if not validation["valid"]: raise HTTPException(400, "None of the seeds passed validation.")
+    # Live Evolution must generate each generation from real observed evidence.  Do not inject the
+    # structural Preview population as a fixed planned population; that would turn the live engine
+    # into a simulator for Preview instead of an adaptive evolutionary search.
+    protocol["expressions"] = validation["valid"]
+    protocol.pop("planned_candidates", None)
     run_id = service.create_run(protocol)
-    return {"run_id": run_id, "job_id": _submit(run_id, protocol), "preview": report}
+    return {"run_id": run_id, "job_id": _submit(run_id, protocol),
+            "validation": {"valid_seeds": validation["valid"], "invalid_seeds": validation["invalid"],
+                           "search_profile": "live-evidence-guided"}}
 
 @router.get("/jobs/{job_id}")
 def job(job_id: str):
@@ -131,8 +230,35 @@ def reproduce(run_id: int):
     except engine.SessionExpired as e: raise HTTPException(409, str(e))
     row = service.get_run(run_id)
     if not row: raise HTTPException(404, "No such evolution run.")
-    protocol = row["protocol"]; new_id = service.create_run(protocol)
+    protocol = json.loads(json.dumps(row["protocol"])); protocol.pop("experiment_id", None)
+    protocol["random_seed"] = row["protocol"].get("random_seed")
+    new_id = service.create_run(protocol)
     return {"run_id": new_id, "job_id": _submit(new_id, protocol)}
+
+@router.get("/runs/{run_id}/replay")
+def replay(run_id: int):
+    out = service.replay_run(run_id)
+    if not out: raise HTTPException(404, "No such evolution run.")
+    return out
+
+@router.post("/runs/{run_id}/branch")
+def branch(run_id: int, req: BranchReq):
+    try: engine.require_session_window(600)
+    except engine.SessionExpired as e: raise HTTPException(409, str(e))
+    try:
+        built = service.branch_protocol(run_id, generation=req.generation, overrides=req.model_dump(exclude_none=True))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    if not built: raise HTTPException(404, "No branchable generation exists for this run.")
+    protocol, meta = built
+    new_id = service.create_run(protocol)
+    try:
+        from app.experiment_core import repository as xrepo
+        xrepo.audit("evolution.branch", experiment_id=protocol.get("experiment_id", ""),
+                    payload={**meta, "child_run_id": new_id})
+    except Exception:
+        pass
+    return {"run_id": new_id, "job_id": _submit(new_id, protocol), "branch": meta}
 
 @router.get("/runs")
 def runs(limit: int = 30): return {"runs": service.list_runs(limit)}

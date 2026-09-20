@@ -13,6 +13,7 @@ Run (prod):  build the frontend, then the same command serves it at /.
 from __future__ import annotations
 
 import traceback
+import uuid
 from pathlib import Path
 
 from fastapi import FastAPI, Request
@@ -22,6 +23,7 @@ from fastapi.staticfiles import StaticFiles
 
 from app.core.config import get_settings
 from app.core.module import register_modules
+from app.experiment_core.errors import ACEError
 from app.modules import ENABLED
 
 settings = get_settings()
@@ -36,11 +38,78 @@ app.add_middleware(
 )
 
 
+
+_PUBLIC_UNAUTHENTICATED_API_PATHS = {
+    # Runtime liveness is deliberately independent of authentication.  Source launchers and
+    # service supervisors must be able to prove that FastAPI is alive on a first run where no
+    # session.pkl exists.  This endpoint exposes no research or account state and never touches
+    # the BRAIN session engine.
+    "/api/healthz",
+    # These four endpoints are the explicit user-initiated authentication handshake.
+    "/api/session/status",
+    "/api/settings/login/status",
+    "/api/settings/login/begin",
+    "/api/settings/login/complete",
+}
+
+
+@app.middleware("http")
+async def _trace_requests(request: Request, call_next):
+    trace_id = request.headers.get("x-trace-id") or uuid.uuid4().hex[:16]
+    request.state.trace_id = trace_id
+    path = request.url.path
+
+    # Health checks must never import/consult the BRAIN session adapter.  In particular, a missing
+    # session.pkl is a normal signed-out state, not a backend-startup failure.
+    if request.method != "OPTIONS" and path == "/api/healthz":
+        response = await call_next(request)
+        response.headers["X-Trace-Id"] = trace_id
+        return response
+
+    try:
+        from app.brain import engine as brain_engine
+        brain_engine.set_trace_id(trace_id)
+    except Exception:
+        brain_engine = None
+    try:
+        # Session gate: all research APIs stay locked until a BRAIN session is active.  Merely
+        # starting ACE Studio never begins login; login only starts when the user calls /login/begin.
+        if request.method != "OPTIONS" and path.startswith("/api") and path not in _PUBLIC_UNAUTHENTICATED_API_PATHS:
+            state = brain_engine.ui_session_status() if brain_engine is not None else {"ok": False}
+            if not state.get("ok"):
+                response = JSONResponse(
+                    status_code=401,
+                    content={
+                        "error": "ACE Studio is locked until a BRAIN session is active.",
+                        "code": "SESSION_REQUIRED",
+                        "trace_id": trace_id,
+                    },
+                )
+                response.headers["X-Trace-Id"] = trace_id
+                return response
+        response = await call_next(request)
+        response.headers["X-Trace-Id"] = trace_id
+        return response
+    finally:
+        if brain_engine is not None:
+            brain_engine.set_trace_id("")
+
+
+@app.exception_handler(ACEError)
+async def _ace_errors(request: Request, exc: ACEError):
+    return JSONResponse(status_code=exc.status_code, content={
+        "error": str(exc), "code": exc.code, "retryable": exc.retryable,
+        "details": exc.details, "trace_id": getattr(request.state, "trace_id", ""),
+    })
+
 @app.exception_handler(Exception)
 async def _json_errors(request: Request, exc: Exception):
     """Always return JSON so the frontend can humanise the message — never an HTML 500."""
     traceback.print_exc()
-    return JSONResponse(status_code=500, content={"error": f"{type(exc).__name__}: {exc}"})
+    from app.core.redaction import redact_text
+    # Keep enough context to debug locally without reflecting secrets, URLs or user payloads.
+    safe = redact_text(str(exc))[:400]
+    return JSONResponse(status_code=500, content={"error": f"{type(exc).__name__}: {safe}", "trace_id": getattr(request.state, "trace_id", "")})
 
 
 _loaded = register_modules(app, ENABLED)
@@ -50,6 +119,12 @@ print(f"[ace] mounted modules: {', '.join(_loaded) or '(none)'}")
 # ── production: serve the built frontend (if present) ────────────────────────────────
 _DIST = settings.repo_root / "frontend" / "dist"
 _NO_STORE = {"Cache-Control": "no-store, must-revalidate", "Pragma": "no-cache", "Expires": "0"}
+
+
+@app.get("/api/healthz")
+def runtime_health():
+    """Process liveness only; intentionally independent of BRAIN authentication."""
+    return {"ok": True, "app": settings.app_name, "version": settings.version}
 
 
 @app.get("/api")

@@ -10,7 +10,7 @@ never submits).
 
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 import json
 
 from sqlalchemy import func, select, desc
@@ -99,12 +99,19 @@ def _max_cliques(nodes, edges):
     return cliques
 
 
-def correlation(alpha_ids: list, threshold: float = 0.7, years: int = 4, progress=None) -> dict:
+def _load_pnl_pivot(alpha_ids: list, years: int = 4, progress=None):
+    """Load one aligned cumulative-PnL frame for correlation/portfolio research.
+
+    BRAIN's PnL recordset is treated as cumulative PnL.  We keep the raw values here and
+    derive daily increments only for the combined portfolio backtest.  Returning the pivot
+    internally lets portfolio research reuse exactly the same aligned evidence that produced
+    the pairwise correlation matrix instead of mixing different windows.
+    """
     import pandas as pd
     s = engine.require_session()
     ids = list(dict.fromkeys(a.strip() for a in alpha_ids if a.strip()))
-    if len(ids) < 2:
-        raise RuntimeError("Give at least two alpha ids to correlate.")
+    if len(ids) < 1:
+        raise RuntimeError("Give at least one alpha id.")
     frames, missing = [], []
     for i, aid in enumerate(ids):
         if progress:
@@ -112,42 +119,126 @@ def correlation(alpha_ids: list, threshold: float = 0.7, years: int = 4, progres
         try:
             df = ace.get_alpha_daily_pnl(s, aid)
             if df is None or getattr(df, "empty", True):
-                missing.append(aid)
+                missing.append(aid); continue
+            frame = df.reset_index().copy()
+            cols = list(frame.columns)
+            date_col = next((c for c in cols if "date" in str(c).lower()), cols[0])
+            pnl_col = next((c for c in cols if str(c).lower() == "pnl"), None) or next((c for c in cols if "pnl" in str(c).lower()), cols[-1])
+            if "alpha_id" in frame.columns:
+                frame = frame[[date_col, "alpha_id", pnl_col]].rename(columns={date_col:"date", pnl_col:"pnl"})
             else:
-                frames.append(df)
+                frame = frame[[date_col, pnl_col]].rename(columns={date_col:"date", pnl_col:"pnl"})
+                frame["alpha_id"] = aid
+            frame["date"] = pd.to_datetime(frame["date"], errors="coerce")
+            frame["pnl"] = pd.to_numeric(frame["pnl"], errors="coerce")
+            frame = frame.dropna(subset=["date", "pnl"])
+            if frame.empty: missing.append(aid)
+            else: frames.append(frame)
         except Exception:
             missing.append(aid)
-    if len(frames) < 2:
-        raise RuntimeError(f"Could not download PnL for at least two alphas ({len(missing)} failed).")
+    if not frames:
+        raise RuntimeError(f"Could not download PnL for any alpha ({len(missing)} failed).")
+    pnl = pd.concat(frames, ignore_index=True)
+    pivot = pnl.pivot_table(index="date", columns="alpha_id", values="pnl", aggfunc="last").sort_index()
+    pivot = pivot.tail(252 * max(1, int(years)))
+    return pivot, missing
 
-    pnl = pd.concat(frames).reset_index()
-    pivot = pnl.pivot_table(index="date", columns="alpha_id", values="pnl")
-    pivot = pivot.sort_values(by="date").tail(252 * max(1, years))   # BRAIN correlates over ~4y
+
+def _correlation_from_pivot(pivot, threshold: float, missing: list[str]) -> dict:
+    import pandas as pd
     corr = pivot.corr()
     cols = [str(c) for c in corr.columns]
-
-    matrix = [[None if pd.isna(corr.iloc[i, j]) else round(float(corr.iloc[i, j]), 3)
+    matrix = [[None if pd.isna(corr.iloc[i, j]) else float(corr.iloc[i, j])
                for j in range(len(cols))] for i in range(len(cols))]
     edges = {c: set() for c in cols}
     pairs = []
     for i, a in enumerate(cols):
         for b in cols[i + 1:]:
             v = corr.loc[a, b]
-            if pd.isna(v):
-                continue
+            if pd.isna(v): continue
             if abs(float(v)) < threshold:
                 edges[a].add(b); edges[b].add(a)
             else:
-                pairs.append({"a": a, "b": b, "correlation": round(float(v), 3)})
-
+                pairs.append({"a": a, "b": b, "correlation": float(v)})
     cliques = _max_cliques(cols, edges)
     for c in cols:
-        if not edges[c] and [c] not in cliques:
-            cliques.append([c])
+        if not edges[c] and [c] not in cliques: cliques.append([c])
     cliques.sort(key=len, reverse=True)
     return {"alpha_ids": cols, "threshold": threshold, "days": int(len(pivot)),
             "matrix": matrix, "correlated_pairs": sorted(pairs, key=lambda p: -abs(p["correlation"])),
             "clusters": cliques[:20], "best_set": cliques[0] if cliques else [], "missing": missing}
+
+
+def correlation(alpha_ids: list, threshold: float = 0.7, years: int = 4, progress=None) -> dict:
+    ids = list(dict.fromkeys(a.strip() for a in alpha_ids if a.strip()))
+    if len(ids) < 2:
+        raise RuntimeError("Give at least two alpha ids to correlate.")
+    pivot, missing = _load_pnl_pivot(ids, years=years, progress=progress)
+    if len(pivot.columns) < 2:
+        raise RuntimeError(f"Could not download PnL for at least two alphas ({len(missing)} failed).")
+    return _correlation_from_pivot(pivot, threshold, missing)
+
+
+def portfolio_backtest(alpha_ids: list[str], weights: list[float], years: int = 4, progress=None) -> dict:
+    """True weighted combined-PnL backtest over aligned BRAIN alpha PnL histories.
+
+    This is intentionally separate from weighted individual Sharpe/Fitness.  The portfolio
+    daily series is formed first from aligned daily PnL increments; portfolio diagnostics are
+    then measured from that combined series.  Missing components make the backtest unavailable
+    rather than being silently treated as zero.
+    """
+    import math, statistics
+    ids = list(dict.fromkeys(str(x).strip() for x in alpha_ids if str(x).strip()))
+    if len(ids) < 2 or len(weights) != len(ids):
+        raise RuntimeError("Portfolio backtest requires at least two alpha ids and one weight per alpha.")
+    ws = [float(x) for x in weights]
+    total = sum(ws)
+    if not math.isfinite(total) or abs(total) < 1e-12:
+        raise RuntimeError("Portfolio weights must have a non-zero finite sum.")
+    ws = [x / total for x in ws]
+    pivot, missing = _load_pnl_pivot(ids, years=years, progress=progress)
+    missing = list(dict.fromkeys(missing + [aid for aid in ids if aid not in pivot.columns]))
+    if missing:
+        return {"available": False, "missing": missing, "reason": "All portfolio members require aligned BRAIN PnL; missing components are not imputed."}
+    pivot = pivot[ids].dropna(how="any")
+    if len(pivot) < 3:
+        return {"available": False, "missing": [], "reason": "Insufficient common PnL history for a combined backtest."}
+    daily = pivot.diff().dropna(how="any")
+    if daily.empty:
+        return {"available": False, "missing": [], "reason": "No aligned daily PnL increments were available."}
+    combined = daily.mul(ws, axis=1).sum(axis=1)
+    cumulative = combined.cumsum()
+    vals = [float(x) for x in combined.tolist() if math.isfinite(float(x))]
+    if not vals:
+        return {"available": False, "missing": [], "reason": "Combined PnL contained no finite observations."}
+    mean = statistics.fmean(vals)
+    vol = statistics.pstdev(vals) if len(vals) > 1 else 0.0
+    sharpe = mean / vol * math.sqrt(252.0) if vol else None
+    peaks = cumulative.cummax(); drawdowns = cumulative - peaks
+    max_dd = float(drawdowns.min()) if len(drawdowns) else 0.0
+    pos = sum(1 for x in vals if x > 0); neg = sum(1 for x in vals if x < 0)
+    component = {}
+    for aid, w in zip(ids, ws):
+        d = daily[aid].astype(float)
+        component[aid] = {"weight": w, "cumulative_contribution": float((d * w).sum()),
+                          "daily_volatility": float(d.std(ddof=0)) if len(d) > 1 else 0.0}
+    yearly = []
+    years_seen = sorted(set(int(x) for x in combined.index.year))
+    for year in years_seen:
+        segment = combined[combined.index.year == year]
+        arr = [float(x) for x in segment.tolist() if math.isfinite(float(x))]
+        if not arr: continue
+        m = statistics.fmean(arr); v = statistics.pstdev(arr) if len(arr) > 1 else 0.0
+        yearly.append({"year": year, "observations": len(arr), "pnl": sum(arr),
+                       "pnl_implied_sharpe": (m / v * math.sqrt(252.0)) if v else None})
+    points = [{"date": str(idx.date()), "pnl": float(v)} for idx, v in cumulative.items()]
+    return {"available": True, "members": ids, "weights": ws, "observations": len(vals),
+            "start": str(daily.index[0].date()), "end": str(daily.index[-1].date()),
+            "combined_cumulative_pnl": float(cumulative.iloc[-1]), "max_drawdown": max_dd,
+            "daily_mean_pnl": mean, "daily_pnl_volatility": vol, "pnl_implied_sharpe": sharpe,
+            "positive_days": pos / len(vals), "negative_days": neg / len(vals),
+            "component_contributions": component, "yearly": yearly, "points": points,
+            "note": "Measured from the weighted sum of aligned BRAIN daily PnL increments. It is not an average of individual alpha Sharpes."}
 
 
 def test_period_evidence() -> dict:
@@ -320,6 +411,7 @@ def reset_all() -> dict:
         for label, model in (("results", M.SimResult), ("usage", M.Usage),
                              ("prompt_revisions", M.PromptRevision), ("prompts", M.Prompt),
                              ("template_revisions", M.TemplateRevision), ("templates", M.TemplateAsset),
+                             ("portfolio_genomes", M.PortfolioGenome), ("portfolio_runs", M.PortfolioRun), ("meta_alpha_proposals", M.MetaAlphaProposal),
                              ("evolution_individuals", M.EvolutionIndividual), ("evolution_runs", M.EvolutionRun),
                              ("hypotheses", M.SavedHypothesis), ("collections", M.ResearchCollection),
                              ("research_sessions", M.ResearchSession),
@@ -342,3 +434,97 @@ def passed_alpha_ids(limit: int = 40) -> list:
                           .where(M.SimResult.passed_gate.is_(True), M.SimResult.alpha_id != "")
                           .order_by(desc(M.SimResult.created_at)).limit(limit)).all()
         return list(dict.fromkeys(rows))
+
+# ── Experiment-intelligence evidence dashboard ──────────────────────────────────────
+
+def experiment_intelligence(limit: int = 5000) -> dict:
+    """Evidence-centric analytics over the normalized experiment kernel.
+
+    Everything here is descriptive: strategy/prompt/operator associations are not causal
+    effects.  The point is to expose evidence debt, search spend and downstream yield so
+    the studio can decide what to test next instead of only ranking backtests.
+    """
+    def loads(text, default):
+        try: return json.loads(text or "")
+        except Exception: return default
+    with SessionLocal() as db:
+        trials = db.scalars(select(M.Trial).order_by(desc(M.Trial.created_at)).limit(max(1, limit))).all()
+        proposals = db.scalars(select(M.ProposalEvent).order_by(desc(M.ProposalEvent.created_at)).limit(max(1, limit * 2))).all()
+        evidence = db.scalars(select(M.Evidence).order_by(desc(M.Evidence.created_at)).limit(max(1, limit * 2))).all()
+        candidates = {x.fingerprint: x for x in db.scalars(select(M.Candidate)).all()}
+        features = {x.candidate_fingerprint: loads(x.payload_json, {}) for x in db.scalars(
+            select(M.CandidateFeature).where(M.CandidateFeature.version == "structural-v1")).all()}
+        lineages = db.scalars(select(M.CandidateLineage).order_by(desc(M.CandidateLineage.created_at)).limit(max(1, limit * 2))).all()
+
+    trial_by_candidate: dict[str, list] = defaultdict(list)
+    completed = 0; cache_hits = 0; fresh_cost = 0.0
+    context_counts = Counter()
+    family_counts = Counter()
+    family_pass = Counter()
+    for t in trials:
+        trial_by_candidate[t.candidate_fingerprint].append(t)
+        completed += int(t.status == "done")
+        cache_hits += int(bool(t.cache_hit))
+        fresh_cost += float(t.cost or 0.0) if not t.cache_hit else 0.0
+        result = loads(t.result_json, {})
+        passed = bool(result.get("passed_gate") or result.get("passed"))
+        feat = features.get(t.candidate_fingerprint, {})
+        # Stable coarse structural family: grammar + operator/field complexity + TS/group/vector mix.
+        fam = (feat.get("operator_count", 0), feat.get("field_tokens", 0), feat.get("ts_operators", 0),
+               feat.get("group_operators", 0), feat.get("vector_operators", 0))
+        family_counts[fam] += 1; family_pass[fam] += int(passed)
+        context_counts[(result.get("region", ""), result.get("delay", ""), result.get("universe", ""))] += 1
+
+    strategy = defaultdict(lambda: {"proposals": 0, "accepted": 0, "simulated": 0, "passed": 0,
+                                    "fitness_sum": 0.0, "fitness_n": 0})
+    for p in proposals:
+        arm = p.strategy or "unknown"; d = strategy[arm]
+        d["proposals"] += 1; d["accepted"] += int(bool(p.accepted))
+        seen = trial_by_candidate.get(p.candidate_fingerprint, []) if p.candidate_fingerprint else []
+        if seen:
+            d["simulated"] += 1
+            # Attribute candidate outcome once per proposal to its latest normalized trial.
+            r = loads(seen[0].result_json, {})
+            d["passed"] += int(bool(r.get("passed_gate") or r.get("passed")))
+            if r.get("fitness") is not None:
+                d["fitness_sum"] += float(r["fitness"]); d["fitness_n"] += 1
+    strategy_rows=[]
+    for arm,d in strategy.items():
+        n=max(1,d["proposals"]); accepted=max(1,d["accepted"]); simulated=max(1,d["simulated"])
+        # Beta(1,1) posterior mean avoids presenting tiny samples as certainties.
+        strategy_rows.append({"strategy":arm, **{k:v for k,v in d.items() if not k.endswith("_sum") and k!="fitness_n"},
+            "acceptance_rate":round(d["accepted"]/n,4),
+            "acceptance_posterior_mean":round((d["accepted"]+1)/(d["proposals"]+2),4),
+            "simulation_rate":round(d["simulated"]/accepted,4),
+            "pass_rate":round(d["passed"]/simulated,4),
+            "pass_posterior_mean":round((d["passed"]+1)/(d["simulated"]+2),4),
+            "mean_fitness":round(d["fitness_sum"]/d["fitness_n"],4) if d["fitness_n"] else None})
+    strategy_rows.sort(key=lambda x:(x["pass_posterior_mean"],x["acceptance_posterior_mean"],x["proposals"]),reverse=True)
+
+    ev_by_kind=defaultdict(lambda:{"available":0,"unavailable":0,"other":0})
+    candidate_ev=defaultdict(set)
+    for e in evidence:
+        state = "available" if e.status == "available" else "unavailable" if e.status == "unavailable" else "other"
+        ev_by_kind[e.kind][state]+=1
+        if e.status == "available": candidate_ev[e.subject_fingerprint].add(e.kind)
+    expected={"baseline","ablation","settings_sensitivity","temporal_holdout","delay_transfer","region_transfer","correlation","pnl_statistics"}
+    debt=Counter()
+    for fp in trial_by_candidate:
+        have=candidate_ev.get(fp,set())
+        for kind in expected-have: debt[kind]+=1
+
+    lineage_ops=Counter(x.operation or x.strategy or "unknown" for x in lineages)
+    family_rows=[]
+    for fam,n in family_counts.most_common(40):
+        family_rows.append({"family":{"operator_count":fam[0],"field_tokens":fam[1],"ts":fam[2],"group":fam[3],"vector":fam[4]},
+                            "trials":n,"passed":family_pass[fam],"pass_posterior_mean":round((family_pass[fam]+1)/(n+2),4)})
+    return {
+        "completed_trials":completed,"cache_hits":cache_hits,
+        "cache_hit_rate":round(cache_hits/max(1,completed),4),"fresh_evaluation_cost":round(fresh_cost,3),
+        "unique_candidates":len(trial_by_candidate),"strategy_yield":strategy_rows,
+        "evidence":{k:v for k,v in sorted(ev_by_kind.items())},
+        "evidence_debt":[{"kind":k,"candidates_missing":v} for k,v in debt.most_common()],
+        "family_exposure":family_rows,"lineage_operations":[{"operation":k,"count":v} for k,v in lineage_ops.most_common(30)],
+        "contexts":[{"region":k[0],"delay":k[1],"universe":k[2],"trials":v} for k,v in context_counts.most_common(60)],
+        "note":"Associations and posterior summaries are descriptive research telemetry, not causal estimates."
+    }

@@ -1,12 +1,13 @@
-"""Minimal background-job registry so long tasks (LLM research, later generation and
-simulation) survive a page refresh. Tasks run on daemon threads; the UI polls status.
+"""Persistent local background job controller.
 
-A task callable receives (progress, should_cancel) where progress(message=…, log=…) reports
-status and should_cancel() -> bool lets it stop cooperatively.
+The worker still uses lightweight local daemon threads, but job identity, progress, events,
+heartbeats, results and failures are persisted in SQLite. A process restart therefore no longer
+erases research history; interrupted jobs are marked recoverable and feature-specific resume
+endpoints can restart them from their own checkpoints.
 """
-
 from __future__ import annotations
 
+import json
 import threading
 import time
 import traceback
@@ -15,106 +16,173 @@ import uuid
 
 class JobManager:
     def __init__(self) -> None:
-        self._jobs: dict = {}
-        self._cancels: dict = {}
-        self._lock = threading.Lock()
+        self._jobs: dict[str,dict] = {}; self._cancels: dict[str,threading.Event] = {}; self._lock=threading.Lock(); self._ready=False
 
-    def submit(self, kind: str, fn) -> str:
-        jid = uuid.uuid4().hex[:12]
-        ev = threading.Event()
-        job = {"id": jid, "kind": kind, "status": "running", "message": "",
-               "total": 0, "done": 0,
-               "result": None, "error": None, "trace": None, "created": time.time(), "log": []}
-        with self._lock:
-            self._jobs[jid] = job
-            self._cancels[jid] = ev
+    def _db_ready(self):
+        if self._ready:return
+        try:
+            from app.db.base import init_db, SessionLocal
+            from app.db import models as M
+            init_db()
+            now=time.time()
+            with SessionLocal() as db:
+                for row in db.query(M.JobRun).filter(M.JobRun.status.in_(["queued","running","cancelling"])).all():
+                    row.status="interrupted"; row.message="Backend restarted; this job can be resumed by its feature."; row.updated_at=now
+                    db.add(M.JobEvent(job_id=row.id,seq=self._next_seq(db,M,row.id),level="warning",event_type="interrupted",
+                                      payload_json=json.dumps({"reason":"process_restart"})))
+                db.commit()
+            self._ready=True
+        except Exception:
+            # Persistence must never prevent the application from starting.
+            pass
 
-        def progress(message=None, log=None, total=None, done=None, **details):
+    @staticmethod
+    def _next_seq(db,M,jid):
+        row=db.query(M.JobEvent).filter_by(job_id=jid).order_by(M.JobEvent.seq.desc()).first(); return int(row.seq+1 if row else 1)
+
+    def _persist(self,jid:str,*,event_type:str|None=None,level="info",payload:dict|None=None,**fields):
+        self._db_ready()
+        try:
+            from app.db.base import SessionLocal
+            from app.db import models as M
+            with SessionLocal() as db:
+                row=db.query(M.JobRun).filter_by(id=jid).one_or_none()
+                if row:
+                    for k,v in fields.items():
+                        if hasattr(row,k):setattr(row,k,v)
+                    row.updated_at=time.time();row.heartbeat_at=time.time()
+                if event_type:
+                    db.add(M.JobEvent(job_id=jid,seq=self._next_seq(db,M,jid),level=level,event_type=event_type,
+                                      payload_json=json.dumps(payload or {},default=str)))
+                db.commit()
+        except Exception:
+            pass
+
+    def submit(self, kind: str, fn, *, checkpoint:dict|None=None, trace_id:str|None=None) -> str:
+        self._db_ready(); jid=uuid.uuid4().hex[:12]; trace_id=trace_id or uuid.uuid4().hex[:16]; ev=threading.Event(); now=time.time()
+        job={"id":jid,"trace_id":trace_id,"kind":kind,"status":"running","message":"","total":0,"done":0,"result":None,"error":None,"trace":None,"created":now,"log":[]}
+        with self._lock:self._jobs[jid]=job;self._cancels[jid]=ev
+        try:
+            from app.db.base import SessionLocal
+            from app.db import models as M
+            with SessionLocal() as db:
+                db.add(M.JobRun(id=jid,trace_id=trace_id,kind=kind,status="running",checkpoint_json=json.dumps(checkpoint or {}),created_at=now,updated_at=now,heartbeat_at=now));db.commit()
+        except Exception:pass
+
+        last_persist=[0.0]
+        def progress(message=None, log=None, total=None, done=None, checkpoint=None, **details):
             with self._lock:
-                if message is not None:
-                    job["message"] = message
-                if total is not None:
-                    job["total"] = total
-                if done is not None:
-                    job["done"] = done
-                for key, value in details.items():
-                    if key in {"generation", "generation_total", "target_candidates", "generated_candidates",
-                               "rejected_candidates", "simulated_candidates", "accepted_candidates"}:
-                        job[key] = value
+                if message is not None:job["message"]=message
+                if total is not None:job["total"]=int(total)
+                if done is not None:job["done"]=int(done)
+                for key,value in details.items():
+                    if key in {"generation","generation_total","target_candidates","generated_candidates","rejected_candidates","simulated_candidates","accepted_candidates","strategy","phase","category",
+                                "batch_total","batch_complete","batch_active","batch_queued","batch_failed","longest_active_seconds",
+                                "inflight_configs","queued_configs","worker_total","worker_active","configs_succeeded","configs_failed","configs_retried","configs_recovered",
+                                "throughput_per_min","avg_batch_seconds","effective_batch_size","effective_concurrency","resource_profile","throttle_events","wave_count","retry_limit"}:job[key]=value
                 if log is not None:
-                    job["log"].append({"t": time.time(), "msg": str(log)[:500]})
-                    if len(job["log"]) > 200:
-                        del job["log"][:len(job["log"]) - 200]
+                    job["log"].append({"t":time.time(),"msg":str(log)[:500]});job["log"][:]=job["log"][-200:]
+            now2=time.time()
+            if log is not None or now2-last_persist[0]>=.5:
+                last_persist[0]=now2
+                fields={"message":job.get("message", ""),"total":job.get("total",0),"done":job.get("done",0),"status":job.get("status","running")}
+                if checkpoint is not None:fields["checkpoint_json"]=json.dumps(checkpoint,default=str)
+                self._persist(jid,event_type="progress",payload={"message":message,"log":str(log)[:500] if log is not None else None,"done":done,"total":total,**details},**fields)
 
         def run():
             try:
-                last_session_check = [0.0]
-                protected = kind in {"simulate", "batch-queue", "cross-region-sweep", "walk-forward", "evolution-study"}
+                # Propagate the durable job trace into every BRAIN call made on this worker thread.
+                try:
+                    from app.brain import engine as _brain_engine
+                    _brain_engine.set_trace_id(trace_id)
+                except Exception:
+                    pass
+                last_session_check=[0.0]; protected=kind in {"simulate","batch-queue","cross-region-sweep","walk-forward","evolution-study","robustness-plan","super-search","research-controller","catalog-sync","catalog-global-category"}
                 def guarded_cancel():
-                    if protected and not ev.is_set() and time.time() - last_session_check[0] >= 15:
-                        last_session_check[0] = time.time()
+                    if protected and not ev.is_set() and time.time()-last_session_check[0]>=15:
+                        last_session_check[0]=time.time()
                         try:
                             from app.brain.engine import session_status
-                            state = session_status()
-                            if not state.get("ok") or int(state.get("remaining") or 0) < 600:
-                                ev.set()
-                                progress(message="Stopped safely: renew your BRAIN session before continuing.",
-                                         log="session guard stopped this job below the 10-minute reserve")
-                        except Exception:
-                            pass
+                            state=session_status()
+                            if not state.get("ok") or int(state.get("remaining") or 0)<600:
+                                ev.set();progress(message="Stopped safely: renew your BRAIN session before continuing.",log="session guard stopped this job below the 10-minute reserve")
+                        except Exception:pass
                     return ev.is_set()
-                res = fn(progress, guarded_cancel)
-                with self._lock:
-                    job["status"] = "cancelled" if ev.is_set() else "done"
-                    job["result"] = res
-            except Exception as e:  # noqa: BLE001
-                with self._lock:
-                    job["status"] = "error"
-                    job["error"] = str(e) or e.__class__.__name__
-                    job["trace"] = traceback.format_exc()
+                res=fn(progress,guarded_cancel)
+                with self._lock:job["status"]="cancelled" if ev.is_set() else "done";job["result"]=res
+                self._persist(jid,event_type=job["status"],payload={"result":res},status=job["status"],result_json=json.dumps(res,default=str))
+            except Exception as e:
+                tr=traceback.format_exc()
+                with self._lock:job["status"]="error";job["error"]=str(e) or e.__class__.__name__;job["trace"]=tr
+                self._persist(jid,event_type="error",level="error",payload={"error":job["error"]},status="error",error=job["error"])
+            finally:
+                try:
+                    from app.brain import engine as _brain_engine
+                    _brain_engine.set_trace_id("")
+                except Exception:
+                    pass
+        threading.Thread(target=run,daemon=True,name=f"ace-job-{jid}").start();return jid
 
-        threading.Thread(target=run, daemon=True).start()
-        return jid
-
-    def get(self, jid: str) -> dict:
+    def get(self,jid:str)->dict:
         with self._lock:
-            j = self._jobs.get(jid)
-            if not j:
-                return {}
-            d = dict(j)
-            d["log"] = list(j.get("log", []))
-            return d
+            j=self._jobs.get(jid)
+            if j:
+                d=dict(j);d["log"]=list(j.get("log",[]));return d
+        self._db_ready()
+        try:
+            from app.db.base import SessionLocal
+            from app.db import models as M
+            with SessionLocal() as db:
+                row=db.query(M.JobRun).filter_by(id=jid).one_or_none()
+                if not row:return {}
+                events=db.query(M.JobEvent).filter_by(job_id=jid).order_by(M.JobEvent.seq.desc()).limit(200).all()[::-1]
+                try:result=json.loads(row.result_json or "null")
+                except Exception:result=None
+                return {"id":row.id,"trace_id":row.trace_id,"kind":row.kind,"status":row.status,"message":row.message,"total":row.total,"done":row.done,"result":result,"error":row.error or None,"created":row.created_at,"log":[{"t":e.created_at,"msg":(json.loads(e.payload_json or "{}").get("log") or json.loads(e.payload_json or "{}").get("message") or e.event_type)} for e in events]}
+        except Exception:return {}
 
-    def list_recent(self, limit: int = 40) -> list:
-        """Compact list of jobs (running first, then most recent) for the global job tray."""
-        with self._lock:
-            items = [{"id": j["id"], "kind": j["kind"], "status": j["status"],
-                      "message": j.get("message", ""), "total": j.get("total", 0),
-                      "done": j.get("done", 0), "created": j.get("created", 0)}
-                     for j in self._jobs.values()]
-        items.sort(key=lambda j: (j["status"] != "running", -j["created"]))
-        return items[:limit]
+    def events(self,jid:str,after:int=0,limit:int=200)->list[dict]:
+        self._db_ready()
+        try:
+            from app.db.base import SessionLocal
+            from app.db import models as M
+            with SessionLocal() as db:
+                rows=db.query(M.JobEvent).filter(M.JobEvent.job_id==jid,M.JobEvent.seq>after).order_by(M.JobEvent.seq.asc()).limit(limit).all()
+                out=[]
+                for e in rows:
+                    try:p=json.loads(e.payload_json or "{}")
+                    except Exception:p={}
+                    out.append({"seq":e.seq,"time":e.created_at,"level":e.level,"type":e.event_type,"payload":p})
+                return out
+        except Exception:return []
 
-    def cancel(self, jid: str) -> bool:
-        with self._lock:
-            ev = self._cancels.get(jid)
-            job = self._jobs.get(jid)
-            if not ev or not job or job["status"] != "running":
-                return False
-            ev.set()
-            job["message"] = "cancelling…"
-            return True
+    def list_recent(self,limit:int=40)->list:
+        self._db_ready(); items=[]
+        try:
+            from app.db.base import SessionLocal
+            from app.db import models as M
+            with SessionLocal() as db:
+                rows=db.query(M.JobRun).order_by(M.JobRun.created_at.desc()).limit(max(limit*2,80)).all()
+                items=[{"id":r.id,"trace_id":r.trace_id,"kind":r.kind,"status":r.status,"message":r.message,"total":r.total,"done":r.done,"created":r.created_at} for r in rows]
+        except Exception:
+            with self._lock:items=[{"id":j["id"],"kind":j["kind"],"status":j["status"],"message":j.get("message",""),"total":j.get("total",0),"done":j.get("done",0),"created":j.get("created",0)} for j in self._jobs.values()]
+        items.sort(key=lambda j:(j["status"] not in {"running","queued"},-j["created"]));return items[:limit]
 
-    def cancel_kinds(self, kinds: set[str], message: str) -> list[str]:
-        """Cooperatively stop every running job whose kind belongs to a protected family."""
-        cancelled = []
+    def cancel(self,jid:str)->bool:
         with self._lock:
-            for jid, job in self._jobs.items():
-                if job.get("status") == "running" and job.get("kind") in kinds:
-                    ev = self._cancels.get(jid)
-                    if ev:
-                        ev.set(); job["message"] = message; cancelled.append(jid)
+            ev=self._cancels.get(jid);job=self._jobs.get(jid)
+            if not ev or not job or job["status"]!="running":return False
+            ev.set();job["message"]="cancelling…";job["status"]="cancelling"
+        self._persist(jid,event_type="cancelling",status="cancelling",message="cancelling…");return True
+
+    def cancel_kinds(self,kinds:set[str],message:str)->list[str]:
+        cancelled=[]
+        with self._lock:
+            for jid,job in self._jobs.items():
+                if job.get("status")=="running" and job.get("kind") in kinds:
+                    ev=self._cancels.get(jid)
+                    if ev:ev.set();job["message"]=message;job["status"]="cancelling";cancelled.append(jid)
+        for jid in cancelled:self._persist(jid,event_type="cancelling",status="cancelling",message=message)
         return cancelled
 
-
-jobs = JobManager()
+jobs=JobManager()

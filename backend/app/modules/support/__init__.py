@@ -1,7 +1,7 @@
 """Support module — an in-app issue reporter that forwards to a collector the maintainer hosts.
 
-No secret is baked into the build: the collector URL lives in `support_url.txt` (and an optional
-shared nonce in `support_token.txt`) placed next to the exe (frozen) or at the repo root (source).
+No shared secret is distributed in the build. The collector URL lives in `support_url.txt`;
+reports are redacted locally and can be previewed before submission.
 Until that file exists the reporter reports itself as unconfigured, and the UI offers a copy-report
 fallback. The backend attaches app version / OS / (optional) recent log tail so reports are useful.
 """
@@ -16,6 +16,7 @@ from fastapi import APIRouter
 from pydantic import BaseModel
 
 from app.core.config import get_settings
+from app.core.redaction import redact_text, redact_value
 
 PREFIX = "/api/support"
 router = APIRouter()
@@ -64,7 +65,7 @@ def _log_tail(limit: int = 6000) -> str:
             try:
                 p = base / name
                 if p.exists():
-                    return p.read_text(encoding="utf-8", errors="replace")[-limit:]
+                    return redact_text(p.read_text(encoding="utf-8", errors="replace")[-limit:])
             except Exception:
                 pass
     return ""
@@ -83,6 +84,26 @@ class ReportReq(BaseModel):
     include_logs: bool = False
 
 
+def _payload(req: ReportReq) -> dict:
+    payload = {
+        "category": req.category, "message": redact_text(req.message.strip(), redact_email=False),
+        "email": req.email.strip(), "app": getattr(get_settings(), "app_name", "ACE Studio"),
+        "version": _version(), "os": f"{platform.system()} {platform.release()}",
+        "python": platform.python_version(),
+    }
+    if req.include_logs:
+        tail=_log_tail()
+        if tail: payload["logs"]=tail
+    return redact_value(payload) if not req.email.strip() else {**redact_value({k:v for k,v in payload.items() if k!="email"}),"email":req.email.strip()}
+
+
+@router.post("/preview")
+def preview(req: ReportReq):
+    if not (req.message or "").strip(): return {"ok":False,"error":"Write a short description first."}
+    return {"ok":True,"configured":bool(_cfg("support_url.txt")),"payload":_payload(req),
+            "note":"This is the exact redacted payload ACE will submit."}
+
+
 @router.post("/report")
 def report(req: ReportReq):
     if not (req.message or "").strip():
@@ -91,19 +112,8 @@ def report(req: ReportReq):
     if not url:
         return {"ok": False, "configured": False,
                 "error": "The issue reporter isn't set up yet — copy your report and send it to the maintainer."}
-    token = _cfg("support_token.txt")
-    payload = {
-        "category": req.category, "message": req.message.strip(), "email": req.email.strip(),
-        "app": getattr(get_settings(), "app_name", "ACE Studio"), "version": _version(),
-        "os": f"{platform.system()} {platform.release()}", "python": platform.python_version(),
-    }
-    if req.include_logs:
-        tail = _log_tail()
-        if tail:
-            payload["logs"] = tail
+    payload = _payload(req)
     headers = {"User-Agent": "ace-studio-support", "Content-Type": "application/json"}
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
     try:
         import requests
         r = requests.post(url, json=payload, headers=headers, timeout=15)

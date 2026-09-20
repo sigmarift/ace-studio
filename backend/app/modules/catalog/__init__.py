@@ -24,16 +24,47 @@ class PlanReq(BaseModel):
     request_budget: int = Field(0, ge=0, le=10000)  # retained for old clients; zero/unlimited is enforced
     refresh_mode: str = "all"       # all|missing|stale
     stale_days: int = Field(30, ge=0, le=3650)
+    sync_speed: str = "adaptive"     # safe|adaptive|fast
 
 
-class ImportReq(BaseModel):
+class CatalogImportReq(BaseModel):
     payload: dict
+
+
+class GlobalCategoryReq(BaseModel):
+    refresh_mode: str = "missing"       # all|missing|stale
+    stale_days: int = Field(30, ge=0, le=3650)
+    coverage_min: float = 0
+    value_min: float = 0
+    include_uncategorized: bool = True
+    categories: list[str] = []
+    discover_only: bool = False
+    sync_speed: str = "adaptive"     # safe|adaptive|fast
 
 
 @router.post("/plan")
 def plan(req: PlanReq):
     try: return service.plan(req.model_dump())
     except Exception as e: raise HTTPException(400, str(e))
+
+
+
+
+@router.get("/global-category/preview")
+def global_category_preview(refresh_mode: str = "missing", stale_days: int = 30):
+    try: return service.global_category_preview(refresh_mode, stale_days)
+    except Exception as e: raise HTTPException(400, str(e))
+
+
+@router.post("/global-category/start")
+def global_category_start(req: GlobalCategoryReq):
+    try:
+        plan = service.plan_global_category(req.model_dump())
+    except Exception as e:
+        raise HTTPException(400, str(e))
+    run_id = int(plan["run_id"])
+    def task(progress, should_cancel): return service.execute(run_id, progress, should_cancel)
+    return {**plan, "job_id": jobs.submit("catalog-global-category", task)}
 
 
 @router.post("/runs/{run_id}/start")
@@ -109,12 +140,23 @@ def match(q: str, instrument: str="EQUITY", region: str="USA", delay: int=1,
     return {"fields": service.match_hypothesis(q, instrument, region, delay, universe, limit)}
 
 
+@router.get("/semantic-fields")
+def semantic_fields(q: str, instrument: str="EQUITY", region: str="USA", delay: int=1,
+                    universe: str="TOP3000", limit: int=30):
+    return {"fields": service.semantic_fields(q, instrument, region, delay, universe, limit), "source":"local-semantic"}
+
+
+@router.get("/outcomes")
+def outcomes(region: str="", delay: int|None=None, universe: str="", limit: int=200):
+    return service.field_outcomes(region=region, delay=delay, universe=universe, limit=limit)
+
+
 @router.get("/export")
 def export(): return JSONResponse(service.export_catalog(), headers={"Content-Disposition": "attachment; filename=ace-catalog.json"})
 
 
 @router.post("/import")
-def import_backup(req: ImportReq):
+def import_backup(req: CatalogImportReq):
     try: return service.import_catalog(req.payload)
     except ValueError as e: raise HTTPException(400, str(e))
 

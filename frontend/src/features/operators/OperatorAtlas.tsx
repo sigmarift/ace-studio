@@ -6,6 +6,8 @@ import { useToast } from "../../lib/toast";
 interface Param { name: string; kind: string; required: boolean; default: string; }
 interface Op { name: string; scope: string; signature: string; params: Param[]; example: string; notes: string; user_edited: boolean; }
 interface Insight { operator: string; count: number; avg_fitness: number; }
+interface Effect { operator:string; matched_pairs:number; mean_fitness_delta:number; shrunken_fitness_delta:number; standard_error:number; pass_rate_delta:number|null; }
+interface Interaction { operator_a:string; operator_b:string; count:number; mean_fitness:number; shrunken_interaction_delta:number|null; standard_error:number; pass_posterior_mean:number; }
 
 // Operator Atlas / Operator Lab: every operator with its signature, a canonical CORRECT-usage
 // example, and notes — the single source of truth the LLM prompts read. Seeded from your
@@ -25,6 +27,9 @@ export function OperatorAtlas() {
   const [sandbox, setSandbox] = usePersistentState("ops:sandbox", "ts_rank(close, 20)");
   const [check, setCheck] = useState<{ ok: boolean; issues: { code: string; message: string }[] } | null>(null);
   const [checking, setChecking] = useState(false);
+  const [effects,setEffects]=useState<Effect[]>([]);
+  const [interactions,setInteractions]=useState<Interaction[]>([]);
+  const [evidenceNote,setEvidenceNote]=useState("");
 
   async function runCheck() {
     if (!sandbox.trim()) return;
@@ -43,6 +48,8 @@ export function OperatorAtlas() {
       (d.operator_insights || []).forEach((i) => { m[i.operator] = i; });
       setUse(m);
     });
+    api.get<any>("/operators/empirical-effects?min_pairs=3&limit=40").then((d)=>{ if(!d.error){setEffects(d.effects||[]);setEvidenceNote(d.warning||"")} });
+    api.get<any>("/operators/interactions?min_count=5&limit=40").then((d)=>{ if(!d.error)setInteractions(d.interactions||[]) });
   }, []);
 
   async function seed() {
@@ -107,6 +114,21 @@ export function OperatorAtlas() {
         {check ? <div style={{ fontSize: 12, marginTop: 6, color: check.ok ? "var(--ok)" : "var(--bad)" }}>
           {check.ok ? "✓ valid" : "✗ " + check.issues.map((i) => i.message || i.code).join("; ")}</div> : null}
       </div>
+
+      {(effects.length || interactions.length) ? <div className="panel" style={{padding:14}}>
+        <div className="dx-head"><b>Empirical research evidence</b><span className="mut">matched structural families · uncertainty-aware</span></div>
+        <div className="mut" style={{fontSize:11,marginBottom:8}}>{evidenceNote || "Associations are descriptive, not causal."}</div>
+        <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(320px,1fr))",gap:12}}>
+          <div><b style={{fontSize:12}}>Matched single-operator deltas</b><div style={{maxHeight:180,overflow:"auto",marginTop:6}}>
+            <table><thead><tr><th>operator</th><th>pairs</th><th>Δ fitness</th><th>SE</th></tr></thead><tbody>
+              {effects.slice(0,18).map(e=><tr key={e.operator}><td><code>{e.operator}</code></td><td>{e.matched_pairs}</td><td>{e.shrunken_fitness_delta>0?"+":""}{e.shrunken_fitness_delta.toFixed(3)}</td><td>{e.standard_error.toFixed(3)}</td></tr>)}
+            </tbody></table></div></div>
+          <div><b style={{fontSize:12}}>Operator-pair interactions</b><div style={{maxHeight:180,overflow:"auto",marginTop:6}}>
+            <table><thead><tr><th>pair</th><th>n</th><th>interaction Δ</th><th>pass post.</th></tr></thead><tbody>
+              {interactions.slice(0,18).map(e=><tr key={`${e.operator_a}:${e.operator_b}`}><td><code>{e.operator_a}</code> × <code>{e.operator_b}</code></td><td>{e.count}</td><td>{e.shrunken_interaction_delta==null?"—":`${e.shrunken_interaction_delta>0?"+":""}${e.shrunken_interaction_delta.toFixed(3)}`}</td><td>{(100*e.pass_posterior_mean).toFixed(1)}%</td></tr>)}
+            </tbody></table></div></div>
+        </div>
+      </div>:null}
 
       <div className="panel panel-scroll" style={{ padding: 14 }}>
         {!view.length ? <div className="empty">No operators match — rebuild from your account after logging in, or clear the filter.</div> :

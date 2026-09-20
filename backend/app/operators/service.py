@@ -46,6 +46,65 @@ KEYWORD_ONLY_PARAMS: dict[str, set[str]] = {
 }
 
 
+_WINDOW_PARAM_NAMES = {"d", "days", "window", "lookback", "period", "periods", "l", "length"}
+_GROUP_PARAM_NAMES = {"group", "g", "by"}
+_NUMERIC_PARAM_NAMES = {"lag", "rettype", "lambda", "constant", "std", "k", "threshold", "limit", "lower", "upper", "scale", "rate"}
+
+
+def _type_contract(name: str, params: list[dict]) -> dict:
+    """Return a conservative operator type contract derived from the live catalog signature.
+
+    BRAIN's operator endpoint does not expose a complete formal type system, so ACE only marks
+    argument types when the operator family/parameter role makes the contract unambiguous. Unknown
+    slots remain ANY and are never used as a hard rejection rule. This lets typed mutation become
+    stricter without inventing unsupported semantics.
+    """
+    low = str(name or "").lower()
+    return_type = "SCALAR"
+    confidence = "conservative"
+    if low in {"bucket", "densify", "group_cartesian_product"}:
+        return_type = "GROUP"
+    elif low in {"and", "or", "not", "equal", "not_equal", "greater", "greater_equal", "less", "less_equal"}:
+        return_type = "BOOL"
+
+    typed = []
+    positional_index = 0
+    for raw in params:
+        p = dict(raw)
+        n = str(p.get("name") or "").lower()
+        role = str(p.get("semantic_role") or "").lower()
+        accepted = ["ANY"]
+        if p.get("kind") == "positional":
+            if low.startswith("vec_") and positional_index == 0:
+                accepted = ["VECTOR"]
+            elif low == "densify" and positional_index == 0:
+                accepted = ["GROUP"]
+            elif low == "group_cartesian_product":
+                accepted = ["GROUP"]
+            elif role == "group" or n in _GROUP_PARAM_NAMES:
+                accepted = ["GROUP"]
+            elif role in {"window", "lag", "threshold", "regression setting"} or n in _WINDOW_PARAM_NAMES or n in _NUMERIC_PARAM_NAMES:
+                accepted = ["NUMBER"]
+            elif low in {"trade_when", "if_else"} and positional_index == 0:
+                accepted = ["BOOL"]
+            elif low in {"and", "or", "not"}:
+                accepted = ["BOOL"]
+            elif low == "bucket" and positional_index == 0:
+                accepted = ["SCALAR"]
+            elif low.startswith("group_") or low.startswith("ts_") or low in {
+                "rank", "zscore", "scale", "normalize", "quantile", "winsorize",
+                "truncate", "clamp", "tail", "left_tail", "right_tail",
+                "add", "subtract", "multiply", "divide", "power", "signed_power",
+                "max", "min", "equal", "not_equal", "greater", "greater_equal",
+                "less", "less_equal", "regression_neut", "regression_proj"
+            }:
+                accepted = ["SCALAR"]
+            positional_index += 1
+        p["accepted_types"] = accepted
+        typed.append(p)
+    return {"params": typed, "return_type": return_type, "type_confidence": confidence}
+
+
 def _parse_definition(defn: str) -> list:
     """Split a signature `op(a, b, kw=default)` into typed params."""
     m = re.match(r"\s*[A-Za-z_]\w*\s*\((.*)\)\s*$", (defn or "").strip(), re.S)
@@ -197,13 +256,17 @@ def list_ops(scope: str = "") -> list:
             semantic=[]
             for p in params:
                 n=str(p.get("name","")).lower()
-                role="window" if n in {"d","window","lookback","period"} else "group" if "group" in n else "lag" if n=="lag" else "threshold" if n in {"threshold","limit","lower","upper"} else "regression setting" if n in {"rettype","lambda"} else "input"
+                role="window" if n in _WINDOW_PARAM_NAMES else "group" if n in _GROUP_PARAM_NAMES or "group" in n else "lag" if n=="lag" else "threshold" if n in {"threshold","limit","lower","upper"} else "regression setting" if n in {"rettype","lambda"} else "input"
                 p["semantic_role"]=role
                 p["value_domain"]="positive integer" if role=="window" else "group identifier" if role=="group" else "declared by BRAIN signature"
                 semantic.append(role)
+            contract = _type_contract(r.name, params)
+            params = contract["params"]
             out.append({"name":r.name,"scope":r.scope,"signature":r.signature,"params":params,
                 "example":r.example,"notes":r.notes,"user_edited":r.user_edited,"input_type":input_type,
-                "output_type":output_type,"semantic_roles":sorted(set(semantic)),"evidence":usage.get(r.name,{}),
+                "output_type":contract["return_type"],"return_type":contract["return_type"],
+                "type_confidence":contract["type_confidence"],
+                "semantic_roles":sorted(set(semantic)),"evidence":usage.get(r.name,{}),
                 "common_invalid_usage":"VECTOR input requires vec_* reduction first" if input_type!="VECTOR" else "Do not pass MATRIX fields to vec_* operators"})
         return out
 
@@ -285,3 +348,97 @@ def reference_block(scope: str = "REGULAR", limit: int = 80) -> str:
             line += f"   # {r.notes}"
         lines.append(line)
     return "=== OPERATOR USAGE EXAMPLES (copy these correct forms exactly) ===\n" + "\n".join(lines) + "\n"
+
+# ── Context-conditioned empirical operator intelligence ─────────────────────────────
+
+def empirical_effects(min_pairs: int = 3, limit: int = 100) -> dict:
+    """Estimate within-neighbourhood operator associations instead of raw global means.
+
+    For each simulation, controls are selected from the same region/delay/universe and the
+    same detected field set with a similar operator count.  The reported delta is therefore
+    much less confounded than a global average, but remains observational/descriptive.
+    """
+    import re
+    from collections import defaultdict
+    from app.generation.service import _operators_in
+    from app.db import models as M
+    from app.db.base import SessionLocal
+    from sqlalchemy import select
+
+    def fields(expr: str, ops: set[str]) -> tuple[str,...]:
+        called=set(re.findall(r"\b([A-Za-z_]\w*)\s*\(",expr or ""))
+        ids=set(re.findall(r"\b[A-Za-z_]\w*\b",expr or ""))
+        reserved={"true","false","nan","inf","industry","sector","subindustry","market","country","exchange","currency","instrument"}
+        return tuple(sorted(x for x in ids if x not in called and x not in ops and x.lower() not in reserved and not x.isupper()))
+    with SessionLocal() as db:
+        rows=db.scalars(select(M.SimResult).where(M.SimResult.fitness.is_not(None))).all()
+    items=[]
+    for r in rows:
+        ops=set(_operators_in(r.expression or "")); f=fields(r.expression or "",ops)
+        items.append({"ops":ops,"fields":f,"fitness":float(r.fitness),"sharpe":float(r.sharpe or 0.0),
+                      "passed":bool(r.passed_gate),"ctx":(r.region,r.delay,r.universe),"n_ops":int(r.n_ops or len(ops))})
+    by_neighbour=defaultdict(list)
+    for i,x in enumerate(items):
+        by_neighbour[(x["ctx"],x["fields"])].append((i,x))
+    diffs=defaultdict(list); pass_diffs=defaultdict(list)
+    for i,x in enumerate(items):
+        peers=by_neighbour[(x["ctx"],x["fields"])]
+        for op in x["ops"]:
+            controls=[y for j,y in peers if j!=i and op not in y["ops"] and abs(y["n_ops"]-x["n_ops"])<=1]
+            if not controls: continue
+            # nearest complexity controls; averaging up to five avoids one arbitrary comparator.
+            controls=sorted(controls,key=lambda y:abs(y["n_ops"]-x["n_ops"]))[:5]
+            base=sum(y["fitness"] for y in controls)/len(controls)
+            base_pass=sum(int(y["passed"]) for y in controls)/len(controls)
+            diffs[op].append(x["fitness"]-base);pass_diffs[op].append(int(x["passed"])-base_pass)
+    out=[]
+    for op,ds in diffs.items():
+        if len(ds)<max(1,min_pairs):continue
+        mean=sum(ds)/len(ds); pd=pass_diffs[op]
+        # Empirical SE is useful uncertainty, without overclaiming a causal confidence interval.
+        var=sum((z-mean)**2 for z in ds)/max(1,len(ds)-1); se=(var/len(ds))**0.5
+        shrink=len(ds)/(len(ds)+8.0)
+        out.append({"operator":op,"matched_pairs":len(ds),"mean_fitness_delta":round(mean,4),
+                    "shrunken_fitness_delta":round(mean*shrink,4),"standard_error":round(se,4),
+                    "pass_rate_delta":round(sum(pd)/len(pd),4) if pd else None})
+    out.sort(key=lambda x:(abs(x["shrunken_fitness_delta"]),x["matched_pairs"]),reverse=True)
+    return {"effects":out[:max(1,limit)],"simulations":len(items),
+            "method":"same region/delay/universe + same detected field set + operator-count ±1 controls",
+            "warning":"Matched-family deltas are descriptive associations, not causal operator effects."}
+
+
+def empirical_interactions(min_count:int=5, limit:int=100)->dict:
+    """Context-aware operator partner telemetry with shrinkage and uncertainty.
+
+    Pairs are summarized within the same stored research population and compared with rows that
+    contain either member but not both. This is descriptive interaction evidence, not causality.
+    """
+    from collections import defaultdict
+    from itertools import combinations
+    from app.generation.service import _operators_in
+    with SessionLocal() as db:
+        rows=db.query(M.SimResult).filter(M.SimResult.fitness.is_not(None)).all()
+    pair_vals=defaultdict(list); single_vals=defaultdict(list);pair_pass=defaultdict(list)
+    for r in rows:
+        ops=sorted(set(_operators_in(r.expression or "")));fit=float(r.fitness);ctx=(r.region,r.delay,r.universe)
+        for op in ops:single_vals[(ctx,op)].append(fit)
+        for a,b in combinations(ops,2):pair_vals[(ctx,a,b)].append(fit);pair_pass[(ctx,a,b)].append(int(bool(r.passed_gate)))
+    agg=defaultdict(lambda:{"pair":[],"base":[],"pass":[]})
+    for (ctx,a,b),vals in pair_vals.items():
+        # Baseline uses either-operator context means, preventing global region/universe confounding.
+        av=single_vals.get((ctx,a),[]);bv=single_vals.get((ctx,b),[])
+        base=(sum(av)/len(av)+sum(bv)/len(bv))/2 if av and bv else None
+        key=(a,b);agg[key]["pair"].extend(vals);agg[key]["pass"].extend(pair_pass[(ctx,a,b)])
+        if base is not None:agg[key]["base"].extend([base]*len(vals))
+    out=[]
+    for (a,b),d in agg.items():
+        n=len(d["pair"]);
+        if n<max(1,min_count):continue
+        mean=sum(d["pair"])/n;base=sum(d["base"])/len(d["base"]) if d["base"] else None
+        delta=mean-base if base is not None else None;shrink=n/(n+10)
+        var=sum((x-mean)**2 for x in d["pair"])/max(1,n-1)
+        out.append({"operator_a":a,"operator_b":b,"count":n,"mean_fitness":round(mean,4),
+                    "shrunken_interaction_delta":round(delta*shrink,4) if delta is not None else None,
+                    "standard_error":round((var/n)**.5,4),"pass_posterior_mean":round((sum(d["pass"])+1)/(len(d["pass"])+2),4)})
+    out.sort(key=lambda x:(abs(x["shrunken_interaction_delta"] or 0),x["count"]),reverse=True)
+    return {"interactions":out[:max(1,limit)],"warning":"Operator-pair associations are descriptive and can still reflect structural selection effects."}

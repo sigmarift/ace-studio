@@ -2,24 +2,71 @@ import { useEffect, useState } from "react";
 import { api } from "../lib/api";
 import { useSession } from "../lib/session";
 import { useToast } from "../lib/toast";
+import { Wordmark } from "../lib/Logo";
 import "./login.css";
 
-// Global login prompt. A banner appears on every screen whenever no BRAIN session exists, and
-// opens a dialog that runs the two-step biometrics login from anywhere in the app. It NEVER
-// prompts or logs in while a session is present — that's the studio's core invariant.
-export function LoginGate() {
-  const { s, loading, loginOpen, closeLogin, refresh } = useSession();
-  // Show the prompt only once the first status has resolved and it's genuinely absent.
-  const needsLogin = !loading && !s.ok;
+type LoginFormProps = {
+  compact?: boolean;
+  onDone: (remaining?: number) => Promise<void>;
+  onClose?: () => void;
+  renewing?: boolean;
+};
 
+/** Full-screen auth surface. The research app is not mounted behind this page. */
+export function AuthLanding({ checking = false }: { checking?: boolean }) {
+  const { refresh } = useSession();
   return (
-    <>
-      {(needsLogin || loginOpen) ? <LoginModal blocking={needsLogin} renewing={!!s.ok&&s.remaining>0&&s.remaining<600} onClose={closeLogin} onDone={refresh} /> : null}
-    </>
+    <main className="auth-landing">
+      <div className="auth-ambient auth-ambient-a" />
+      <div className="auth-ambient auth-ambient-b" />
+      <section className="auth-copy">
+        <div className="auth-brand"><Wordmark markSize={38} fontSize={22} /></div>
+        <span className="auth-kicker">ALPHA RESEARCH OPERATING SYSTEM</span>
+        <h1>From research idea<br/>to measured alpha evidence.</h1>
+        <p>Explore BRAIN data, compose hypotheses, generate and simulate FastExpr alphas, evolve research families, and build diversified portfolios in one local workspace.</p>
+        <div className="auth-capabilities">
+          <span><i>01</i> Discover data</span>
+          <span><i>02</i> Build hypotheses</span>
+          <span><i>03</i> Simulate & evolve</span>
+          <span><i>04</i> Analyse & diversify</span>
+        </div>
+        <div className="auth-trust"><span>●</span> Your research workspace remains locked until a BRAIN session is active.</div>
+      </section>
+
+      <section className="auth-visual" aria-label="ACE Studio product preview">
+        <img src="/ace-studio-landing-visual.png" alt="ACE Studio research workspace preview" />
+        <div className="auth-visual-glass">
+          <span>Research OS</span><b>Data → Hypothesis → Evidence → Portfolio</b>
+          <small>Local-first workspace · BRAIN-authenticated research</small>
+        </div>
+      </section>
+
+      <aside className="auth-card">
+        <header><span>{checking ? "VERIFYING SESSION" : "SECURE WORKSPACE"}</span><h2>{checking ? "Checking your BRAIN session…" : "Sign in to continue"}</h2><p>{checking ? "ACE Studio is verifying the persisted session before loading any research data." : "Authenticate with WorldQuant BRAIN. If biometrics are required, ACE opens the verification page in your browser."}</p></header>
+        {checking ? <div className="auth-checking"><span className="spin"/><b>Verifying</b></div> : <BrainLoginForm onDone={refresh}/>} 
+        <footer><span>ACE Studio v2.3.3</span><span>Session-gated · Local research state</span></footer>
+      </aside>
+    </main>
   );
 }
 
-function LoginModal({ blocking, renewing, onClose, onDone }: { blocking: boolean; renewing:boolean; onClose: () => void; onDone: (remaining?:number) => Promise<void> }) {
+/** Renewal modal shown only while the authenticated workspace is mounted. */
+export function LoginGate() {
+  const { s, loginOpen, closeLogin, refresh } = useSession();
+  if (!loginOpen || !s.ok) return null;
+  return (
+    <div className="login-overlay" onClick={closeLogin} role="dialog" aria-modal="true">
+      <div className="login-box login-renew" onClick={(e) => e.stopPropagation()}>
+        <button className="close-x" onClick={closeLogin} aria-label="Close">×</button>
+        <h3>Renew your BRAIN session</h3>
+        <div className="sub">Running work was stopped safely because the session is close to expiry. Renew before continuing.</div>
+        <BrainLoginForm compact renewing onDone={async (remaining) => { await refresh(remaining); closeLogin(); }} onClose={closeLogin}/>
+      </div>
+    </div>
+  );
+}
+
+function BrainLoginForm({ onDone, compact = false, renewing = false }: LoginFormProps) {
   const { toast, toastErr } = useToast();
   const [email, setEmail] = useState("");
   const [pass, setPass] = useState("");
@@ -28,65 +75,59 @@ function LoginModal({ blocking, renewing, onClose, onDone }: { blocking: boolean
   const [busy, setBusy] = useState(false);
   const [saved, setSaved] = useState(false);
   const [changeCredentials, setChangeCredentials] = useState(false);
+
   useEffect(() => { api.get<any>("/settings/login/status").then(r => setSaved(!!r.credentials_saved)); }, []);
 
-  async function begin(force=false) {
-    setBusy(true); setMsg("Contacting BRAIN… (this can take 10–30s)"); setUrl("");
+  async function begin(force = false) {
+    setBusy(true); setMsg("Contacting BRAIN…"); setUrl("");
     const r = await api.post<any>("/settings/login/begin", { email: email || null, password: pass || null, force });
     setBusy(false);
-    if(r.job_running&&!force){if(window.confirm(`${r.error}\n\nThe session guard has requested cancellation. Continue with re-login?`))return begin(true)}
+    if (r.job_running && !force) {
+      if (window.confirm(`${r.error}\n\nContinue with re-login?`)) return begin(true);
+      return;
+    }
     if (r.error) { setMsg(""); return toastErr(r.error); }
-    if (r.state === "done") { setMsg("Logged in — session saved."); toast("Logged in."); await onDone(Number(r.remaining)||undefined); return void onClose(); }
+    if (r.state === "done") {
+      setMsg("Authenticated. Opening workspace…"); toast("Logged in.", "ok"); await onDone(Number(r.remaining) || undefined); return;
+    }
     if (r.state === "biometrics" && r.url) {
       setUrl(r.url);
-      setMsg("Biometrics required. Open the link below, complete it in your browser, then click Finish login.");
-      window.open(r.url, "_blank", "noopener");     // pop the biometrics page for them
+      setMsg("Complete biometrics in the browser, then return here and finish login.");
+      window.open(r.url, "_blank", "noopener");
       return;
     }
     setMsg(r.message || "Unexpected response. Try again.");
   }
 
   async function finish() {
-    setBusy(true); setMsg("Confirming…");
+    setBusy(true); setMsg("Confirming biometrics…");
     const r = await api.post<any>("/settings/login/complete");
     setBusy(false);
     if (r.error) { setMsg(""); return toastErr(r.error); }
-    if (r.state === "done") { toast("Logged in."); await onDone(Number(r.remaining)||undefined); return void onClose(); }
-    setMsg(r.message || "Biometrics not finished yet — complete it in the browser, then click Finish again.");
+    if (r.state === "done") { toast("Logged in.", "ok"); await onDone(Number(r.remaining) || undefined); return; }
+    setMsg(r.message || "Biometrics are not complete yet.");
   }
 
   return (
-    <div className="login-overlay" onClick={blocking ? undefined : onClose} role="dialog" aria-modal="true">
-      <div className="login-box" onClick={(e) => e.stopPropagation()}>
-        {!blocking ? <span className="close-x" onClick={onClose}>×</span> : null}
-        <h3>{renewing?"Renew your BRAIN session":"Sign in to WorldQuant BRAIN"}</h3>
-        <div className="sub">
-          {renewing?"Less than 10 minutes remain. Running simulations were stopped safely; renew before continuing.":"Your workspace is locked until a BRAIN session is active."} Enter your BRAIN email and
-          password, or leave them blank to reuse credentials saved on this machine. Complete
-          biometrics in your browser when requested, then finish the login here.
+    <div className={compact ? "auth-form compact" : "auth-form"}>
+      {saved && !changeCredentials ? (
+        <div className="auth-saved">
+          <span><b>Saved credentials are ready</b><small>ACE can reuse the locally stored BRAIN login.</small></span>
+          <button className="text-action" onClick={() => setChangeCredentials(true)}>Use different credentials</button>
         </div>
-        {saved && !changeCredentials ? <div className="saved-credentials"><b>Saved credentials ready</b><span>Your locally stored BRAIN login will be reused.</span><button className="text-action" onClick={()=>setChangeCredentials(true)}>Use different credentials</button></div> : <>
-          <label className="fld"><span>Email</span><input value={email} onChange={(e) => setEmail(e.target.value)} autoFocus /></label>
-          <label className="fld"><span>Password</span><input type="password" value={pass} onChange={(e) => setPass(e.target.value)} /></label>
-          {saved ? <button className="text-action credential-back" onClick={()=>{setChangeCredentials(false);setEmail("");setPass("")}}>Use saved credentials instead</button> : null}
-        </>}
-
-        <div className="steps">
-          <button className="btn" onClick={()=>begin()} disabled={busy}>
-            {busy ? <span className="spin" /> : null} Begin login
-          </button>
-          <button className="btn ghost" onClick={finish} disabled={busy}>Finish login</button>
+      ) : (
+        <div className="auth-fields">
+          <label className="fld"><span>Email</span><input value={email} onChange={(e) => setEmail(e.target.value)} autoFocus={!compact}/></label>
+          <label className="fld"><span>Password</span><input type="password" value={pass} onChange={(e) => setPass(e.target.value)}/></label>
+          {saved ? <button className="text-action" onClick={() => { setChangeCredentials(false); setEmail(""); setPass(""); }}>Use saved credentials instead</button> : null}
         </div>
-
-        {msg ? (
-          <div className="msg">
-            {msg}
-            {url ? <div style={{ marginTop: 8 }}>
-              <a href={url} target="_blank" rel="noopener">Open biometrics link ↗</a>
-            </div> : null}
-          </div>
-        ) : null}
+      )}
+      <div className="auth-actions">
+        <button className="btn auth-primary" onClick={() => begin()} disabled={busy}>{busy ? <span className="spin"/> : null}{renewing ? "Renew session" : "Sign in to BRAIN"}</button>
+        {url ? <button className="btn ghost" onClick={finish} disabled={busy}>Finish biometrics</button> : null}
       </div>
+      {url ? <a className="auth-bio-link" href={url} target="_blank" rel="noopener">Open biometrics page ↗</a> : null}
+      {msg ? <div className="auth-message">{msg}</div> : null}
     </div>
   );
 }

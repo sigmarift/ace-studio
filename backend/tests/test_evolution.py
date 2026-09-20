@@ -1,3 +1,4 @@
+import pytest
 from app.evolution import service
 
 
@@ -151,3 +152,275 @@ def test_settings_genes_are_reproducible_and_cover_each_dimension():
     assert {x["neutralization"] for x in rows} == {"INDUSTRY", "SECTOR"}
     assert {x["decay"] for x in rows} == {0, 4, 8}
     assert {x["truncation"] for x in rows} == {.03, .08}
+
+
+def test_preview_uses_advanced_structural_search_without_brain_simulation(monkeypatch):
+    monkeypatch.setattr(service.sim, "run_simulation", lambda **kwargs: (_ for _ in ()).throw(
+        AssertionError("advanced preview must remain simulation-free")))
+    protocol = {"preset": "balanced", "candidate_count": 30, "random_seed": 91,
+        "expressions": ["rank(ts_delta(field_a, 20))", "zscore(ts_mean(field_b, 60))"],
+        "fields": FIELDS, "categories": {x["id"]: x["category"] for x in FIELDS},
+        "direction": {"allowed_mutations": list(service.MUTATION_METHODS)},
+        "universes": ["TOP3000", "TOP1000"], "neutralizations": ["INDUSTRY", "SECTOR"]}
+    report = service.preview(protocol)
+    assert report["generated_count"] == 30
+    assert report["preview_intelligence"]["mode"] == "structural-no-simulation"
+    assert set(report["preview_intelligence"]["strategies"]) == {"typed_gp", "beam", "hill", "anneal", "tabu", "mcts"}
+    assert report["quality_diversity"]["occupied_niches"] >= 1
+    assert all("preview_score" in row and "settings" in row for row in report["generated_candidates"])
+
+
+def test_preview_120_candidates_has_bounded_hidden_compute(monkeypatch):
+    """A large Preview request must not silently turn into a deep live-search workload."""
+    def lightweight_validate(expressions, fields, max_operators, multi_field=True):
+        out=[]
+        for expr in expressions:
+            try: service.V.parse(expr); out.append({"expr":expr,"ok":True,"issues":[]})
+            except Exception as exc: out.append({"expr":expr,"ok":False,"issues":[str(exc)]})
+        return {"results":out}
+    monkeypatch.setattr(service.gen, "validate_expressions", lightweight_validate)
+    protocol = {"preset": "robust", "candidate_count": 120, "random_seed": 2026,
+        "expressions": ["rank(ts_delta(field_a, 20))"],
+        "fields": FIELDS, "categories": {x["id"]: x["category"] for x in FIELDS},
+        "direction": {"allowed_mutations": list(service.MUTATION_METHODS)},
+        "universes": ["TOP3000"], "neutralizations": ["INDUSTRY"]}
+    report = service.preview(protocol)
+    intel = report["preview_intelligence"]
+    assert report["generated_count"] == 120
+    assert intel["compute_profile"] == "bounded-preview"
+    assert 1 <= intel["waves"] <= 3
+    assert intel["proposal_attempts"] <= 120 * 8
+    assert intel["neighbor_expansions"] <= intel["proposal_attempts"] * 4 * 5
+
+
+def test_live_route_does_not_freeze_preview_population(monkeypatch):
+    """Live search validates seeds only; each generation must be generated from observed evidence."""
+    from app.modules import evolve as api
+    monkeypatch.setattr(api.engine, "require_session_window", lambda _seconds: None)
+    monkeypatch.setattr(api.service, "validate_seeds", lambda protocol: {
+        "valid": ["rank(field_a)"], "invalid": [], "preset": "quick", "expanded": service.PRESETS["quick"]})
+    captured = {}
+    monkeypatch.setattr(api.service, "create_run", lambda protocol: captured.setdefault("protocol", dict(protocol)) or 7)
+    # setdefault above returns a dict, so use an explicit helper for deterministic run id
+    def create_run(protocol): captured["protocol"] = dict(protocol); return 7
+    monkeypatch.setattr(api.service, "create_run", create_run)
+    monkeypatch.setattr(api, "_submit", lambda run_id, protocol: "job-live")
+    req = api.StudyReq(expressions=["rank(field_a)"], fields=[FIELDS[0]], candidate_count=24)
+    out = api.create(req)
+    assert out["run_id"] == 7 and out["job_id"] == "job-live"
+    assert out["validation"]["search_profile"] == "live-evidence-guided"
+    assert "planned_candidates" not in captured["protocol"]
+    assert captured["protocol"]["expressions"] == ["rank(field_a)"]
+
+
+def test_fast_live_settings_use_one_batch_group_and_rotate_neutralization_between_generations():
+    protocol = {"speed_profile": "fast", "universe": "TOP3000",
+        "universes": ["TOP3000", "TOP1000"], "neutralizations": ["INDUSTRY", "SECTOR", "NONE"],
+        "decay": 4, "truncation": .08,
+        "direction": {"decay_values": [0, 4, 8], "truncation_values": [.03, .08]}}
+    rows = service._live_settings_batch(protocol, {}, 12, 991)
+    next_rows = service._live_settings_batch(protocol, {}, 12, 991 + 1009)
+    groups = {(x["universe"], x["neutralization"], x["decay"], x["truncation"]) for x in rows}
+    assert len(rows) == 12
+    assert len(groups) == 1
+    assert {x["universe"] for x in rows} == {"TOP3000"}
+    assert "NONE" not in {x["neutralization"] for x in rows + next_rows}
+    assert {rows[0]["neutralization"], next_rows[0]["neutralization"]} == {"INDUSTRY", "SECTOR"}
+
+
+def test_balanced_live_settings_cap_fragmentation_to_two_groups_and_share_neutralizations_equally():
+    protocol = {"speed_profile": "balanced", "universe": "TOP3000",
+        "universes": ["TOP3000", "TOP1000"], "neutralizations": ["INDUSTRY", "SECTOR", "NONE"],
+        "decay": 4, "truncation": .08,
+        "direction": {"decay_values": [0, 1, 2, 4, 8], "truncation_values": [.01, .03, .05, .08]}}
+    rows = service._live_settings_batch(protocol, {}, 20, 992)
+    groups = {(x["universe"], x["neutralization"], x["decay"], x["truncation"]) for x in rows}
+    assert len(rows) == 20
+    assert 1 <= len(groups) <= 2
+    assert {x["universe"] for x in rows} == {"TOP3000"}
+    assert {x["neutralization"] for x in rows} == {"INDUSTRY", "SECTOR"}
+    counts = {n: sum(1 for x in rows if x["neutralization"] == n) for n in ("INDUSTRY", "SECTOR")}
+    assert abs(counts["INDUSTRY"] - counts["SECTOR"]) <= 1
+
+
+
+def test_preview_excludes_none_and_balances_remaining_neutralizations():
+    protocol = {"preset": "balanced", "candidate_count": 24, "random_seed": 17,
+        "expressions": ["rank(ts_delta(field_a, 20))"], "fields": FIELDS,
+        "categories": {x["id"]: x["category"] for x in FIELDS},
+        "direction": {"allowed_mutations": list(service.MUTATION_METHODS)},
+        "universes": ["TOP3000"], "neutralizations": ["NONE", "INDUSTRY", "SECTOR", "MARKET"]}
+    report = service.preview(protocol)
+    neuts = [row["settings"]["neutralization"] for row in report["generated_candidates"]]
+    assert "NONE" not in neuts
+    counts = {n: neuts.count(n) for n in ("INDUSTRY", "SECTOR", "MARKET")}
+    assert max(counts.values()) - min(counts.values()) <= 1
+    policy = report["preview_intelligence"]["neutralization_policy"]
+    assert policy["excluded"] == ["NONE"]
+    assert policy["selection"] == "equal-priority balanced rotation"
+
+
+def test_deep_live_neutralization_is_balanced_and_not_learned_by_tpe():
+    protocol = {"speed_profile": "deep", "universe": "TOP3000",
+        "universes": ["TOP3000", "TOP1000"],
+        "neutralizations": ["NONE", "INDUSTRY", "SECTOR", "MARKET"],
+        "decay": 4, "truncation": .08,
+        "direction": {"decay_values": [0, 1, 4, 8], "truncation_values": [.03, .08]}}
+    archive = {f"x{i}": {"settings": {"universe": "TOP3000", "neutralization": "INDUSTRY", "decay": 4, "truncation": .08}, "fitness": 2.0} for i in range(12)}
+    rows = service._live_settings_batch(protocol, archive, 31, 41)
+    neuts = [x["neutralization"] for x in rows]
+    assert "NONE" not in neuts
+    counts = [neuts.count(n) for n in ("INDUSTRY", "SECTOR", "MARKET")]
+    assert max(counts) - min(counts) <= 1
+
+def test_fast_protocol_raises_concurrency_and_caps_robustness():
+    from app.modules import evolve as api
+    req = api.StudyReq(expressions=["rank(field_a)"], fields=[FIELDS[0]], candidate_count=60,
+                       universes=["TOP3000", "TOP1000"], neutralizations=["INDUSTRY", "SECTOR"],
+                       speed_profile="fast")
+    protocol = api._protocol(req)
+    assert protocol["speed_profile"] == "fast"
+    assert protocol["concurrency"] == 4
+    assert protocol["robustness_config_limit"] == 1
+    assert protocol["direction"]["settings_group_limit"] == 1
+
+
+def test_evolution_market_space_filters_stale_cross_region_settings(monkeypatch):
+    from app.modules import evolve as api
+    monkeypatch.setattr(api.engine, "valid_universes", lambda instrument, region, delay: ["TOP1200", "TOP500"])
+    monkeypatch.setattr(api.engine, "valid_neutralizations", lambda instrument, region, delay=None: {"NONE", "INDUSTRY", "MARKET"})
+    req = api.StudyReq(
+        expressions=["rank(field_a)"], fields=[FIELDS[0]], instrument="EQUITY",
+        region="JPN", delay=1, universe="TOP3000",
+        universes=["TOP3000", "TOP500"], neutralizations=["COUNTRY", "INDUSTRY"],
+    )
+    protocol = api._protocol(req)
+    assert protocol["universes"] == ["TOP500"]
+    assert protocol["neutralizations"] == ["INDUSTRY"]
+    assert protocol["market_space"]["region"] == "JPN"
+    assert protocol["market_space"]["source"] == "brain-region-options"
+    assert "NONE" not in protocol["market_space"]["available_neutralizations"]
+    assert protocol["market_space"]["neutralization_selection"] == "equal-priority balanced rotation"
+
+
+def test_evolution_market_space_falls_back_to_region_pool_when_all_requested_are_stale(monkeypatch):
+    from app.modules import evolve as api
+    monkeypatch.setattr(api.engine, "valid_universes", lambda instrument, region, delay: ["TOP1200", "TOP500"])
+    monkeypatch.setattr(api.engine, "valid_neutralizations", lambda instrument, region, delay=None: {"NONE", "INDUSTRY", "MARKET"})
+    req = api.StudyReq(
+        expressions=["rank(field_a)"], fields=[FIELDS[0]], instrument="EQUITY",
+        region="JPN", delay=1, universe="TOP3000", universes=["TOP3000"],
+        neutralizations=["COUNTRY"],
+    )
+    protocol = api._protocol(req)
+    assert protocol["universes"] == ["TOP1200", "TOP500"]
+    assert set(protocol["neutralizations"]) == {"INDUSTRY", "MARKET"}
+
+
+
+def test_evolution_rejects_market_context_when_none_is_the_only_neutralization(monkeypatch):
+    from app.modules import evolve as api
+    monkeypatch.setattr(api.engine, "valid_universes", lambda instrument, region, delay: ["TOP3000"])
+    monkeypatch.setattr(api.engine, "valid_neutralizations", lambda instrument, region, delay=None: {"NONE"})
+    req = api.StudyReq(expressions=["rank(field_a)"], fields=[FIELDS[0]],
+                       instrument="EQUITY", region="USA", delay=1, universe="TOP3000",
+                       universes=["TOP3000"], neutralizations=["NONE"])
+    with pytest.raises(api.HTTPException) as exc:
+        api._protocol(req)
+    assert exc.value.status_code == 400
+    assert "No valid universe/neutralization" in str(exc.value.detail)
+
+def test_operator_shape_rejects_same_arity_but_different_type_contracts():
+    scalar = {"name": "rank", "return_type": "SCALAR", "params": [
+        {"name": "x", "kind": "positional", "required": True, "accepted_types": ["SCALAR"]}]}
+    vector = {"name": "vec_avg", "return_type": "SCALAR", "params": [
+        {"name": "x", "kind": "positional", "required": True, "accepted_types": ["VECTOR"]}]}
+    assert service._operator_shape(scalar) != service._operator_shape(vector)
+
+
+def test_protocol_carries_selectable_diversity_policy():
+    from app.modules import evolve as api
+    req = api.StudyReq(expressions=["rank(field_a)"], fields=[FIELDS[0]], candidate_count=24,
+                       diversity_policy="novelty", novelty_pressure=.7)
+    protocol = api._protocol(req)
+    assert protocol["diversity_policy"] == "novelty"
+    assert protocol["novelty_pressure"] == .7
+
+
+def test_parent_selection_uses_alpha_dna_diversity_when_requested():
+    rows = [
+        {"expression": "ts_rank(field_a, 20)", "pareto_rank": 0, "fitness": 1.3},
+        {"expression": "ts_rank(field_b, 60)", "pareto_rank": 0, "fitness": 1.25},
+        {"expression": "group_zscore(ts_mean(field_c, 20), industry)", "pareto_rank": 1, "fitness": 1.0},
+    ]
+    picked, meta = service._select_research_parents(rows, 2, {"diversity_policy": "novelty", "novelty_pressure": .8})
+    assert picked[0]["expression"] == rows[0]["expression"]
+    assert any("group_zscore" in x["expression"] for x in picked)
+    assert meta["policy"] == "novelty"
+    assert meta["effective_pressure"] >= .65
+
+
+def test_cancelled_live_generation_resumes_exact_pending_settings_group(monkeypatch, tmp_path):
+    import json
+    from sqlalchemy import create_engine
+    from sqlalchemy.pool import NullPool
+    from sqlalchemy.orm import sessionmaker
+    from app.db.base import Base
+    from app.db import models as M
+
+    eng = create_engine(f"sqlite:///{tmp_path / 'evo-resume.db'}", poolclass=NullPool)
+    Base.metadata.create_all(eng)
+    Session = sessionmaker(bind=eng, expire_on_commit=False)
+    monkeypatch.setattr(service, "SessionLocal", Session)
+    monkeypatch.setattr(service.gen, "validate_expressions", lambda expressions, fields, max_operators, multi_field=True: {
+        "results": [{"expr": e, "ok": True, "issues": []} for e in expressions]})
+    candidates = [
+        {"expression": "rank(field_a)", "parent": "rank(field_a)", "mutation": "seed-a", "strategy": "typed_gp", "birth_generation": 0},
+        {"expression": "zscore(field_b)", "parent": "rank(field_a)", "mutation": "seed-b", "strategy": "typed_gp", "birth_generation": 0},
+    ]
+    monkeypatch.setattr(service, "_adaptive_candidates", lambda *a, **k: [dict(x) for x in candidates])
+    monkeypatch.setattr(service, "_live_settings_batch", lambda protocol, archive, count, seed: [
+        {"universe": "TOP3000", "neutralization": "INDUSTRY", "decay": 1, "truncation": .05},
+        {"universe": "TOP3000", "neutralization": "INDUSTRY", "decay": 4, "truncation": .08},
+    ])
+    protocol = {
+        "expressions": ["rank(field_a)"], "fields": FIELDS[:2], "categories": {},
+        "population_size": 2, "elite_size": 1, "generations": 1, "max_operators": 6,
+        "candidate_count": 2, "max_evaluations": 4, "universes": ["TOP3000"],
+        "neutralizations": ["INDUSTRY"], "universe": "TOP3000", "decay": 4, "truncation": .08,
+        "instrument": "EQUITY", "region": "USA", "delay": 1, "concurrency": 1,
+        "preset": "quick", "speed_profile": "deep", "diversity_policy": "balanced", "novelty_pressure": .35,
+        "direction": {"max_fields_per_expression": 2}, "random_seed": 123,
+        "robustness_config_limit": 0, "correlation_checks": False, "final_walk_forward": False,
+    }
+    with Session() as db:
+        row = M.EvolutionRun(hypothesis="resume", protocol_json=json.dumps(protocol), status="queued")
+        db.add(row); db.commit(); db.refresh(row); run_id = row.id
+
+    state = {"cancel": False, "calls": []}
+    def sim_once(**kwargs):
+        state["calls"].append((kwargs["decay"], tuple(kwargs["expressions"])))
+        exprs = list(kwargs["expressions"])
+        rows = [{"expr": e, "sharpe": 1.2, "fitness": 1.0, "turnover": .2, "returns": .05,
+                 "margin": .01, "drawdown": .1, "passed": True, "alpha_id": f"a-{len(state['calls'])}"} for e in exprs]
+        if len(state["calls"]) == 1:
+            state["cancel"] = True
+        return {"results": rows, "fresh_calls": len(exprs), "configs": len(exprs)}
+    monkeypatch.setattr(service.sim, "run_simulation", sim_once)
+    progress = lambda **kwargs: None
+    first = service.run_evolution(run_id=run_id, protocol=protocol, progress=progress, should_cancel=lambda: state["cancel"])
+    assert first["cancelled"] is True
+    cp = first["checkpoint"]
+    assert cp["pending_generation"] == 0
+    assert cp["pending_group_index"] == 1
+    assert len(cp["pending_candidates"]) == 2
+    assert len(state["calls"]) == 1
+
+    state["cancel"] = False
+    before = len(state["calls"])
+    second = service.run_evolution(run_id=run_id, protocol=protocol, progress=progress, should_cancel=lambda: False)
+    assert second["cancelled"] is False
+    # Resume skips the already-completed first settings group and executes only the remaining one.
+    assert len(state["calls"]) == before + 1
+    assert state["calls"][-1][0] == 4
+    assert second["evaluated_expressions"] == 2

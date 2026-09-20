@@ -31,13 +31,13 @@ def expand(req: ExpandReq):
     return service.expand(req.templates, req.variables, req.paired, req.max_expressions)
 
 
-class ValidateReq(BaseModel):
+class SuperValidateReq(BaseModel):
     selections: list[str] = []
     combos: list[str] = []
 
 
 @router.post("/validate")
-def validate(req: ValidateReq):
+def validate(req: SuperValidateReq):
     return service.validate(req.selections, req.combos)
 
 
@@ -81,7 +81,7 @@ def suggest(req: SuggestReq):
     return {"job_id": jobs.submit("super_suggest", task)}
 
 
-class SimReq(BaseModel):
+class SuperSimulationReq(BaseModel):
     selections: list[str]
     combos: list[str] = ["1"]
     region: str = "USA"
@@ -111,7 +111,7 @@ class SimReq(BaseModel):
 
 
 @router.post("/simulate")
-def simulate(req: SimReq):
+def simulate(req: SuperSimulationReq):
     from app.simulation.service import gate_thresholds
     t = gate_thresholds(req.delay)
     ms = req.min_sharpe if req.min_sharpe is not None else t["sharpe"]
@@ -129,6 +129,33 @@ def simulate(req: SimReq):
             tag_winners_above=req.tag_winners_above, check_submission=req.check_submission,
             progress=progress, should_cancel=should_cancel)
     return {"job_id": jobs.submit("super", task)}
+
+
+class AdaptiveSearchReq(BaseModel):
+    selections: list[str]
+    combos: list[str] = ["1"]
+    region: str = "USA"
+    delay: int = 1
+    instrument: str = "EQUITY"
+    universes: list[str] = ["ILLIQUID_MINVOL1M"]
+    neutralizations: list[str] = ["FAST"]
+    decays: list[int] = [4, 10, 20]
+    truncations: list[float] = [0.04, 0.08, 0.12]
+    test_period: str = "P0Y"
+    budget: int = 24
+    selection_limit: int = 1000
+    selection_handling: str = "POSITIVE"
+    max_turnover: float = 0.70
+    max_corr: float = 0.70
+    check_submission: bool = False
+    random_seed: int = 0
+
+
+@router.post("/adaptive-search")
+def adaptive_search(req: AdaptiveSearchReq):
+    def task(progress, should_cancel):
+        return service.run_adaptive_search(**req.model_dump(),progress=progress,should_cancel=should_cancel)
+    return {"job_id":jobs.submit("super-adaptive",task)}
 
 
 @router.get("/jobs/{jid}")

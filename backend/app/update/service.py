@@ -13,6 +13,7 @@ Only meaningful in a frozen build; in dev it reports that updates apply to the p
 from __future__ import annotations
 
 import os
+import json
 import re
 import shutil
 import subprocess
@@ -36,6 +37,58 @@ def is_frozen() -> bool:
 def app_dir() -> Path | None:
     """The folder holding the .exe (and version.txt, data/, update_url.txt). None in dev."""
     return Path(sys.executable).resolve().parent if is_frozen() else None
+
+
+def _auth_token() -> str:
+    """Optional operator-supplied token for private release feeds; never read from packaged files."""
+    return os.environ.get("ACE_UPDATE_BEARER_TOKEN", "").strip()
+
+
+def _state_path() -> Path | None:
+    d=app_dir()
+    return (d / "data" / "update_state.json") if d else None
+
+
+def _load_state() -> dict:
+    p=_state_path()
+    if not p or not p.exists(): return {}
+    try:return json.loads(p.read_text(encoding="utf-8"))
+    except Exception:return {}
+
+
+def _save_state(value: dict) -> None:
+    p=_state_path()
+    if not p:return
+    p.parent.mkdir(parents=True,exist_ok=True);p.write_text(json.dumps(value,indent=2,sort_keys=True),encoding="utf-8")
+
+
+def _finalize_pending() -> dict:
+    st=_load_state();pending=st.get("pending") or {}
+    if pending and str(pending.get("version"))==current_version():
+        st["installed_sequence"]=max(int(st.get("installed_sequence",0) or 0),int(pending.get("sequence",0) or 0))
+        st["last_installed_version"]=current_version();st.pop("pending",None);_save_state(st)
+    return st
+
+
+def _safe_extract(z: zipfile.ZipFile, dest: Path) -> None:
+    root=dest.resolve()
+    for member in z.infolist():
+        target=(dest/member.filename).resolve()
+        if target!=root and root not in target.parents:raise RuntimeError("release zip contains a path traversal entry")
+    z.extractall(dest)
+
+
+def _snapshot_for_rollback(d: Path, label: str) -> Path:
+    base=d/".rollback";base.mkdir(exist_ok=True)
+    snap=base/label
+    if snap.exists():shutil.rmtree(snap,ignore_errors=True)
+    def ignore(path,names):
+        return {x for x in names if x in {"data",".update_staging",".rollback","apply_update.bat","apply_update.sh"}}
+    shutil.copytree(d,snap,ignore=ignore)
+    # keep at most 3 rollback snapshots
+    snaps=sorted((x for x in base.iterdir() if x.is_dir()),key=lambda x:x.stat().st_mtime,reverse=True)
+    for old in snaps[3:]:shutil.rmtree(old,ignore_errors=True)
+    return snap
 
 
 def current_version() -> str:
@@ -106,7 +159,12 @@ def check() -> dict:
         return {"frozen": False, "current": cur, "available": False,
                 "message": "Updates apply to the installed app; you're running from source."}
     url = _update_api_url()
-    tok = _cfg_text("update_token.txt", "")
+    tok = _auth_token()
+    trust = signing.trust_status()
+    if not trust.get("configured"):
+        return {"frozen": True, "current": cur, "available": False, "trust": trust,
+                "error": "Release trust is not configured after key rotation; pin a fresh public signing key first."}
+    _finalize_pending()
     try:
         rel = _latest(url, tok)
     except Exception as e:  # noqa: BLE001
@@ -123,7 +181,11 @@ def apply(progress) -> dict:
         return {"error": "Updates apply to the installed app; you're running from source."}
     d = app_dir()
     url = _update_api_url()
-    tok = _cfg_text("update_token.txt", "")
+    tok = _auth_token()
+    trust=signing.trust_status()
+    if not trust.get("configured"):
+        return {"error":"Release trust is not configured after key rotation; pin a fresh public signing key first.","trust":trust}
+    state=_finalize_pending()
     tmp = Path(tempfile.mkdtemp(prefix="ace_upd_"))
     try:
         progress(message="finding the latest release…")
@@ -142,7 +204,7 @@ def apply(progress) -> dict:
 
         progress(message="verifying signature…")
         with zipfile.ZipFile(zp) as z:
-            z.extractall(tmp / "x")
+            _safe_extract(z, tmp / "x")
         roots = [p.parent for p in (tmp / "x").rglob("MANIFEST.json")]
         if not roots:
             return {"error": "Downloaded build is not signed — rejected."}
@@ -150,7 +212,18 @@ def apply(progress) -> dict:
         ok, msg = signing.verify_release(newroot)
         if not ok:
             return {"error": f"Update rejected: {msg}"}
+        meta=signing.read_release_metadata(newroot);signed_version=str(meta.get("version") or "")
+        sequence=int(meta.get("sequence",0) or 0);installed_sequence=int(state.get("installed_sequence",0) or 0)
+        if _ver_tuple(signed_version) <= _ver_tuple(current_version()):
+            return {"error":f"Update rejected: signed version {signed_version} is not newer than installed {current_version()}."}
+        if latest and _ver_tuple(signed_version) != _ver_tuple(latest):
+            return {"error":f"Update rejected: feed says {latest} but the signed artifact says {signed_version}."}
+        if sequence <= installed_sequence:
+            return {"error":f"Update rejected: release sequence {sequence} is not newer than installed sequence {installed_sequence}."}
 
+        progress(message="creating rollback snapshot…")
+        snapshot=_snapshot_for_rollback(d,f"seq-{installed_sequence:08d}-v{current_version()}")
+        state["pending"]={"version":signed_version,"sequence":sequence,"rollback":str(snapshot.name)};_save_state(state)
         progress(message="staging update…")
         staging = d / ".update_staging"
         if staging.exists():
@@ -162,13 +235,41 @@ def apply(progress) -> dict:
         _launch_detached(swapper, d)
         # Give the response a beat to reach the browser, then exit so files unlock.
         threading.Thread(target=_delayed_exit, daemon=True).start()
-        return {"ok": True, "version": latest,
-                "message": f"Updating to {latest}. The app will close and reopen automatically."}
+        return {"ok": True, "version": signed_version, "sequence": sequence,
+                "rollback_snapshot": snapshot.name,
+                "message": f"Updating to {signed_version}. The app will close and reopen automatically."}
     except Exception as e:  # noqa: BLE001
         return {"error": f"Update failed: {str(e).splitlines()[0][:180]}"}
     finally:
         # tmp is best-effort; the extracted tree was moved out on success.
         pass
+
+
+def rollback_status() -> dict:
+    d=app_dir()
+    if not d:return {"frozen":False,"snapshots":[]}
+    base=d/".rollback";rows=[]
+    if base.exists():
+        for x in sorted((p for p in base.iterdir() if p.is_dir()),key=lambda p:p.stat().st_mtime,reverse=True):
+            version=(x/"version.txt").read_text(encoding="utf-8").strip() if (x/"version.txt").exists() else "unknown"
+            rows.append({"name":x.name,"version":version,"created_at":x.stat().st_mtime})
+    return {"frozen":True,"current":current_version(),"snapshots":rows,"state":_load_state()}
+
+
+def rollback(name: str="") -> dict:
+    d=app_dir()
+    if not d:return {"error":"Rollback applies only to the installed app."}
+    rows=rollback_status().get("snapshots",[])
+    if not rows:return {"error":"No rollback snapshot is available."}
+    chosen=next((x for x in rows if x["name"]==name),rows[0] if not name else None)
+    if not chosen:return {"error":"Unknown rollback snapshot."}
+    src=d/".rollback"/chosen["name"];staging=d/".update_staging"
+    if staging.exists():shutil.rmtree(staging,ignore_errors=True)
+    shutil.copytree(src,staging)
+    swapper=_write_swapper(d);_launch_detached(swapper,d)
+    st=_load_state();st.pop("pending",None);_save_state(st)
+    threading.Thread(target=_delayed_exit,daemon=True).start()
+    return {"ok":True,"version":chosen["version"],"message":"Rollback staged; the app will restart."}
 
 
 def _delayed_exit() -> None:

@@ -2,7 +2,22 @@
 
 ACE Studio is a local-first research workspace for WorldQuant BRAIN consultants. It connects data discovery, hypothesis formation, FastExpr generation, template reuse, BRAIN simulation, result review, and portfolio correlation around the user's own BRAIN account.
 
-This README is the developer handoff. Start here if you have never run or modified the project. For the product rationale, read [`docs/HOW_I_THINK_ABOUT_ACE_STUDIO.md`](docs/HOW_I_THINK_ABOUT_ACE_STUDIO.md). [`docs/ACE_STUDIO_V2_PLAN.md`](docs/ACE_STUDIO_V2_PLAN.md) is an older design plan; some names and ambitions there are historical. Running code and this README describe current behavior.
+This README is the developer handoff. Start here if you have never run or modified the project. The complete documentation hub is [`docs/INDEX.md`](docs/INDEX.md).
+
+### Documentation
+
+| Document | Use it for |
+|---|---|
+| [`docs/ACE_STUDIO_USER_GUIDE.md`](docs/ACE_STUDIO_USER_GUIDE.md) | First login, every major screen, and what to do next |
+| [`docs/ACE_STUDIO_RESEARCH_WORKFLOWS.md`](docs/ACE_STUDIO_RESEARCH_WORKFLOWS.md) | End-to-end research workflows |
+| [`docs/ACE_STUDIO_FEATURE_REFERENCE.md`](docs/ACE_STUDIO_FEATURE_REFERENCE.md) | Complete feature/subsystem reference |
+| [`docs/ACE_STUDIO_SECURITY_AND_SESSIONS.md`](docs/ACE_STUDIO_SECURITY_AND_SESSIONS.md) | Session gate, keys, local data, backup and privacy |
+| [`docs/ACE_STUDIO_UI_GUIDE.md`](docs/ACE_STUDIO_UI_GUIDE.md) | UI interaction and scrolling/loading conventions |
+| [`docs/ACE_STUDIO_RESEARCH_OS_BLUEPRINT.md`](docs/ACE_STUDIO_RESEARCH_OS_BLUEPRINT.md) | P0–P10 implementation acceptance specification |
+| [`docs/ACE_STUDIO_FINALIZATION_CHECKLIST.md`](docs/ACE_STUDIO_FINALIZATION_CHECKLIST.md) | Release-candidate certification gates |
+| [`docs/HOW_I_THINK_ABOUT_ACE_STUDIO.md`](docs/HOW_I_THINK_ABOUT_ACE_STUDIO.md) | Product philosophy and evidence boundaries |
+
+[`docs/ACE_STUDIO_V2_PLAN.md`](docs/ACE_STUDIO_V2_PLAN.md) is an older design plan; some names and ambitions there are historical. Running code and the current guides above describe current behavior.
 
 > ACE Studio assists research. Its internal validation and result gates do not guarantee that BRAIN will accept an alpha, and repeated in-sample search is not independent evidence.
 
@@ -65,12 +80,12 @@ frontend/
 support-worker/                Optional Cloudflare support collector
 build/ace-studio.ico           Windows executable icon
 data/                          Local runtime state; ignored except .gitignore
-docs/                          Product rationale and historical architecture plan
+docs/                          Product rationale, active Research OS blueprint, and historical plans
 run.bat / run.sh               Source-development launchers
 build_pyinstaller.py           Preferred signed executable build
 package.py                     Signing and legacy bytecode packaging
 package_for_sharing.bat        Clean source ZIP workflow
-_update.ps1                    Source-package updater outside Git checkouts
+_update.ps1                    Retired source-overlay updater stub (signed updates are frozen-build only)
 ```
 
 ## First development setup
@@ -333,7 +348,7 @@ There is currently no donation or entitlement feature in active code.
 
 ## Secrets and tracked files
 
-Never commit or distribute personal state:
+Never commit or distribute personal/runtime state:
 
 ```text
 ~/secrets/session.pkl
@@ -342,106 +357,85 @@ Never commit or distribute personal state:
 data/
 .env
 ace.log
-the private release-signing seed
+private Ed25519 signing seeds
+bearer-token files
 proprietary simulation exports, expressions or alpha IDs
 ```
 
-`update_token.txt` and `support_token.txt` are ignored local distribution credentials. `update_url.txt` and `support_url.txt` may be tracked. PyInstaller and source-sharing scripts include local tokens when present because private recipients need them. Anyone receiving the package can read them. Use narrowly scoped, revocable credentials and rotate them if necessary.
+The enhanced distribution model does **not** ship `update_token.txt`, `support_token.txt`, private signing material, databases, logs, sessions, caches or research runtime state. `update_url.txt` and `support_url.txt` may be public configuration. Recipients authenticate with their own BRAIN and LLM credentials.
 
-Signing proves origin and integrity; it does not hide ZIP or executable contents. Untracked environments, `node_modules`, generated ZIPs, build directories and the existing `ACE Studio.zip` are not source changes.
+Signing proves release origin and integrity; it does not encrypt release contents.
 
 ## Distribution
 
 ### Clean source ZIP
 
+Use the secure Python packager directly or the Windows wrapper:
+
 ```powershell
+python package.py source --out "ACE Studio Enhanced Source.zip"
+# or
 .\package_for_sharing.bat
 ```
 
-This creates `Desktop\ACE Studio.zip`. It excludes Git metadata, databases, sessions, logs, `.env`, environments, dependencies, built frontend files and caches. It includes source launchers and any local update/support credentials needed by the private distribution.
+The builder creates a clean staging tree, scans it, and refuses high-risk files/credential signatures. It excludes Git metadata, local `data/`, sessions, logs, `.env`, `node_modules`, virtual environments, frontend build output, databases/WAL/SHM, bytecode caches, bearer-token files, and private signing material.
 
-A source package without `.git` runs the source updater before setup. A developer Git checkout skips it because Git controls development changes. This overlay updater is separate from signed executable updates.
+### Preferred signed PyInstaller build
 
-### Preferred PyInstaller build
-
-Build the frontend, then supply an explicit version:
+A production frozen build requires a successful frontend build, the strict backend test suite, and a fresh independently pinned release key:
 
 ```powershell
 cd frontend
+npm ci
 npm run build
 cd ..
-.\backend\.venv\Scripts\python.exe build_pyinstaller.py --version 2.0.60
+python package.py build --version 3.0.0 --key-id <fresh-key-id> --sequence <monotonic-sequence>
 ```
 
-Outputs include:
-
-```text
-pyi_dist/ace-studio/
-ACE-Studio-pyi-win-x64.zip
-```
-
-The script embeds the frontend/backend/runtime, stamps the version and release API URL, copies optional update/support tokens, signs and verifies the manifest, and creates a ZIP rooted at `ACE Studio`. Build separately on every target operating system.
-
-Verify independently:
+Verify the resulting ZIP independently:
 
 ```powershell
-.\backend\.venv\Scripts\python.exe package.py verify .\ACE-Studio-pyi-win-x64.zip
+python package.py verify .\ACE-Studio-pyi-win-x64.zip
 ```
 
-Expected output is `OK: ok`.
+### Signing-key rotation
 
-### Signing key
-
-The Ed25519 private key is outside the repository under `~/.ace_studio_keys`. Generate a key only for a new trust chain:
+An early ACE Studio archive exposed a private signing seed. Treat that key as compromised and **do not restore it** for compatibility. Generate a fresh trust chain on the maintainer machine:
 
 ```powershell
-.\backend\.venv\Scripts\python.exe package.py keygen
+python package.py keygen --pin --label "post-rotation release key"
 ```
 
-Never replace the established maintainer key. Existing installations trust the public key hardcoded in `backend/app/update/signing.py` and reject another signer. Back up the original private seed securely.
+Private seeds live only under `~/.ace_studio_release_keys/`. `trusted_release_keys.json` contains public trust records, key IDs, status and sequence floors. Keys can be revoked with:
 
-`package.py build` is an older Python-minor-specific bytecode distribution. PyInstaller is preferred because it includes Python and dependencies.
+```powershell
+python package.py revoke <key-id>
+```
+
+See `docs/RELEASE_SECURITY.md` for the complete rotation, signing, downgrade/replay protection and rollback procedure.
 
 ## Executable updater
 
-Frozen builds query the GitHub releases API. The updater reads `version.txt`, downloads a platform ZIP, verifies its signature against the installed hardcoded public key, verifies all signed hashes, stages it, exits, preserves `data/`, swaps files and relaunches.
+The enhanced updater verifies a signed `RELEASE.json` + `MANIFEST.json` against an independently pinned active key. It verifies the manifest digest and every file hash, rejects revoked/untrusted keys, unsafe ZIP paths, runtime/private-state files, sequence replay and version downgrade, then creates a rollback snapshot before the installation swap.
 
-Unsigned builds, different keys, changed files and incomplete manifests are rejected. `update_url.txt` and `update_token.txt` are runtime configuration excluded from the signed manifest so they can be rotated.
+The updater does not trust a public key supplied by the downloaded release itself and does not require a long-lived repository bearer token to be embedded in every client.
 
 ## Publishing a release
 
-1. Run tests, typecheck and production frontend build.
-2. Commit and push the exact source state.
-3. Build with the intended semantic version.
-4. Verify the final ZIP.
-5. Calculate its SHA-256.
-6. Confirm full `HEAD` equals `origin/main`.
-7. Create the GitHub release targeting that full commit.
-8. Read the release back and compare GitHub's asset digest with the local hash.
-9. Record a rollback release/commit.
-
-Example after all gates pass:
-
-```powershell
-$commit = (git rev-parse HEAD).Trim()
-$hash = (Get-FileHash -Algorithm SHA256 .\ACE-Studio-pyi-win-x64.zip).Hash.ToLower()
-gh release create v2.0.60 .\ACE-Studio-pyi-win-x64.zip `
-  --repo ngari-qds/ace-studio `
-  --target $commit `
-  --title "ACE Studio 2.0.60" `
-  --notes-file .\release-notes.md `
-  --latest
-gh release view v2.0.60 --repo ngari-qds/ace-studio `
-  --json tagName,targetCommitish,assets,url
-```
-
-Do not infer a full commit hash from a short hash; resolve it with Git immediately before publishing.
+1. Run the strict backend test suite from the repository root.
+2. Regenerate OpenAPI TypeScript contracts with `python tools/generate_api_types.py` and ensure the contract-freshness test remains green.
+3. Run `npm ci` and `npm run build` for the frontend on a network-enabled build machine.
+4. Run `python package.py scan .` and build from a clean source state.
+5. Build/sign with the intended semantic version, fresh key ID and monotonic sequence.
+6. Verify the final ZIP with `python package.py verify <zip>`.
+7. Calculate and record the ZIP SHA-256 and release/commit identity.
+8. Publish only the verified artifact and preserve a known-good rollback release.
 
 ## Support collector
 
-`support-worker/` accepts an authenticated JSON report and forwards it to Telegram. The app reads `support_url.txt` and `support_token.txt`. The Worker stores `TG_TOKEN`, `TG_CHAT`, and `SHARED_SECRET`; the latter must equal the app token. See `support-worker/README.md` for deployment.
+The app submits support reports only after local redaction and exposes `/api/support/preview` so the exact payload can be reviewed before sending. No shared support bearer secret is distributed. The Cloudflare Worker stores only its Telegram credentials server-side and applies payload limits plus best-effort local rate limiting; configure Cloudflare account-level rate limiting/WAF for production abuse protection.
 
-Logs are included only when the user chooses. Never record credentials, cookies or raw proprietary data in logs.
+Logs are included only when the user chooses. Diagnostic bundles default to versions, metadata and redacted operational traces rather than alpha expressions, account secrets or raw research content.
 
 ## Adding a feature
 
@@ -481,7 +475,7 @@ Protect these invariants:
 
 ### Frontend cannot reach port 8766
 
-Start the backend first. Check its terminal, then visit `/api` directly.
+Start the backend first. Check its terminal, then visit `/api/healthz` for a session-independent liveness check. `/api` itself remains session-gated by design.
 
 ### An API group returns 404
 
@@ -507,9 +501,9 @@ Check expression capacity, deterministic validation, mutation space, cancellatio
 
 Confirm `type: VECTOR` survived the handoff and use an allowed `vec_*` scalarizer before scalar operators. Add a regression case.
 
-### Existing database lacks a column
+### Existing database needs a schema upgrade
 
-Add an idempotent upgrade in `backend/app/db/base.py::_ensure_columns()` or implement migrations. Do not delete user data.
+Do not patch columns manually. ACE uses Alembic as the authoritative schema-upgrade path; add a new idempotent migration revision and test both fresh-install and legacy-database upgrade paths. Do not delete user data.
 
 ### PyInstaller warns about optional transports or database drivers
 
@@ -517,16 +511,16 @@ Missing `aiohttp`, `MySQLdb`, `psycopg2`, or `pysqlite2` can be benign when ACE 
 
 ### Executable update is rejected
 
-Confirm the established signing seed was used, the hardcoded public key matches, the ZIP has one signed root, and no signed file changed afterward.
+Check the release `key_id`, public trust record, revocation status, minimum sequence, semantic version, manifest digest and signed file hashes. Never restore the compromised historical private key to make a release pass verification. Use `python package.py verify <zip>` for an independent check.
 
 ## Current limitations
 
-- Most background jobs do not resume after backend shutdown; persisted catalog plans do.
-- Knowledge matching is lightweight text similarity, not a full embedding database.
-- Schema upgrading is not yet a complete migration system.
-- Private distribution tokens are readable by recipients.
-- PyInstaller/bytecode packaging does not make local code secret.
-- Internal gate success does not guarantee BRAIN submission.
+- A successful internal gate or robustness score does not guarantee BRAIN submission or future performance.
+- Advanced statistical evidence is marked unavailable when ACE does not have the required return/time-series structure; it is never fabricated from scalar metrics.
+- The local semantic index is intentionally lightweight and privacy-preserving; very large multi-user deployments would need a more scalable vector/search service.
+- Persistent jobs preserve state, events and checkpoints across restarts, but feature-specific resumability still depends on that feature exposing a deterministic resume path.
+- PyInstaller/source packaging does not make local code secret; release signing provides integrity/authenticity, not confidentiality.
+- Frontend production compilation requires a complete Node dependency install; use `npm ci && npm run build` on a network-enabled build machine.
 
 ## Product intent
 
@@ -541,3 +535,34 @@ data availability
 ```
 
 The value is continuity. Preserve the provenance connecting these stages instead of turning ACE Studio into an ungrounded formula generator.
+
+
+### Data Catalog: account-wide category sync
+
+Data Catalog includes an account-wide category crawler with three modes. **Everything** discovers datasets across every account-valid region, delay and universe and then fetches every discovered category category-by-category across the whole account. **Selected** lets the researcher choose one or multiple known categories and fetch only those categories everywhere they exist. **Discover categories only** scans dataset metadata across all valid scopes without downloading datafields, which is useful on a fresh installation before choosing categories. ACE shows a preflight size warning because large catalogs can take a long time, and all modes are persistent/resumable with completed work skipped automatically under the default missing-only policy.
+
+
+## Finalization
+
+The Research-OS blueprint is code-complete. **v2.3.3** keeps the full v2.3.x research surface and makes Sign out & lock a true persisted-session teardown: neutralization `NONE` is excluded from Preview and Live Evolution, while every remaining region-valid neutralization receives equal-priority balanced exposure. Release-certification gates and their status are tracked in `docs/ACE_STUDIO_FINALIZATION_CHECKLIST.md`; current release notes are in [`docs/RELEASE_2.3.3.md`](docs/RELEASE_2.3.3.md). Historical release notes remain under `docs/` for migration/debugging context.
+
+
+
+
+## v2.3.3 — Destructive Sign Out & Lock
+
+The global **Sign out & lock** action now warns that a fresh BRAIN login will be required, safely stops BRAIN-dependent work, clears in-memory/pending authentication state, deletes the persisted `~/secrets/session.pkl`, removes non-secret session/profile caches and recognized legacy session copies, and returns ACE to the locked landing page. Research data, catalogs, templates, settings and API keys are preserved. The old `/api/session/restart` remains a soft diagnostic reset and is no longer the user-facing sign-out path. See [`docs/RELEASE_2.3.3.md`](docs/RELEASE_2.3.3.md) and [`docs/ACE_STUDIO_SECURITY_AND_SESSIONS.md`](docs/ACE_STUDIO_SECURITY_AND_SESSIONS.md).
+
+## v2.3.2 — Equal-priority Evolution neutralization
+
+Preview and Live Evolution never schedule `neutralization=NONE`. The remaining neutralizations advertised for the active instrument/region/delay are kept as an equal-priority pool: Preview distributes candidates with balanced rotation, Fast Live Evolution rotates the generation anchor, Balanced uses up to two equally exposed settings groups, and Deep balances neutralization candidate-by-candidate. TPE may still learn universe/decay/truncation, but it no longer learns a preferred neutralization. See [`docs/RELEASE_2.3.2.md`](docs/RELEASE_2.3.2.md).
+
+## v2.3.1 — Branding and My Alphas compatibility
+
+- Global **Selected categories** catalog runs now bootstrap the complete dataset index in every missing account-valid region/context, then restrict only field downloads to the chosen categories. A category fetch can therefore make a previously unsynchronized region immediately usable in Data Explorer.
+- **My Alphas** replaces the Research Footprint screen. It uses one all-history submitted-alpha ledger, supports full-history refresh beyond BRAIN's practical 1,000-offset boundary, regional filtering, and direct handoff to Simulation, Evolution and Portfolio Lab.
+- My Alphas → Simulation defaults reruns to a **2-year test period** and supports either one shared setting context or per-alpha original-setting groups.
+- Account activity/summary metrics now belong on System Overview.
+- Simulation now explains Resource Policy as execution geometry only (batching, concurrency and retry behavior), never an alpha-quality setting.
+
+v2.3.1 restores the original ACE image mark across favicon/sidebar/landing, adds Regular vs Super filtering in My Alphas, and prevents historic reruns from submitting retired universes by resolving them against current BRAIN options. See [`docs/RELEASE_2.3.1.md`](docs/RELEASE_2.3.1.md).

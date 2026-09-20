@@ -17,6 +17,18 @@ import keys as keymgr       # noqa: E402
 DELIM = "|||"
 
 
+def _attach_designs(items: list[dict], *, region: str, delay: int, instrument: str, universe: str = "") -> tuple[list[dict], str]:
+    from app.experiment_core.design import experiment_design
+    from app.experiment_core import repository as er
+    exp_id = er.create_experiment(kind="strategy", title="Strategy Lab",
+                                  context={"region":region,"delay":delay,"instrument":instrument,"universe":universe})
+    for item in items:
+        item["experiment_design"] = experiment_design(item, region=region, delay=delay,
+                                                       instrument=instrument, universe=universe)
+        er.audit("strategy.hypothesis", experiment_id=exp_id, payload={"hypothesis":item})
+    return items, exp_id
+
+
 def _op_ref() -> str:
     """Operator reference for the strategy prompt (best-effort — never block exploration)."""
     try:
@@ -120,8 +132,10 @@ def explore(category: str, region: str, delay: int, instrument: str, n: int, mod
                            "thesis": parts[1] if len(parts) > 1 else "",
                            "build": parts[2] if len(parts) > 2 else "",
                            "datasets": match_datasets(raw_ds) or match_datasets(parts[2] if len(parts) > 2 else "")})
+    strategies, exp_id = _attach_designs(strategies, region=region, delay=delay, instrument=instrument)
     return {"category": category, "region": region, "partner": partner, "strategies": strategies,
-            "datasets_explored": len(ds), "provider": res.provider, "model": res.model}
+            "datasets_explored": len(ds), "provider": res.provider, "model": res.model,
+            "experiment_id": exp_id}
 
 
 def _valid_operator_names() -> set:
@@ -212,5 +226,6 @@ def field_intel(*, fields, categories, region, delay, instrument, universe, mode
             "baseline": parts[11] if len(parts) > 11 else "",
             "alternative_explanation": parts[12] if len(parts) > 12 else "",
         })
+    items, exp_id = _attach_designs(items, region=region, delay=delay, instrument=instrument, universe=universe)
     return {"items": items, "operators": sorted(set(all_ops)),
-            "provider": res.provider, "model": res.model}
+            "provider": res.provider, "model": res.model, "experiment_id": exp_id}

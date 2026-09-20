@@ -26,6 +26,16 @@ def overview():
     return service.overview()
 
 
+@router.get("/research-graph")
+def research_graph(limit: int = 1000):
+    return service.research_graph(limit)
+
+
+@router.get("/transfer-priors")
+def transfer_priors(limit: int = 200):
+    return service.transfer_priors(limit)
+
+
 @router.get("/dataset/{dataset_id}/twins")
 def dataset_twins(dataset_id: str, region: str = "USA", delay: int = 1):
     return service.dataset_twins(dataset_id, region, delay)

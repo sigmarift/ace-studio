@@ -2,7 +2,7 @@ import { NavLink } from "react-router-dom";
 import { icon } from "../../lib/icons";
 import { useSession } from "../../lib/session";
 import { usePersistentState } from "../../lib/persist";
-import { Wordmark } from "../../lib/Logo";
+import { LogoMark, Wordmark } from "../../lib/Logo";
 import type { NavGroup } from "../types";
 
 // The sidebar collapses to an icon-only rail. The toggle sits at the TOP of the rail when
@@ -25,7 +25,7 @@ export function Sidebar({ nav }: { nav: NavGroup[] }) {
   return (
     <aside className={"sidebar" + (collapsed ? " collapsed" : "")}>
       <div className="sidebar-top">
-        {!collapsed ? <div className="sidebar-brand"><Wordmark /></div> : null}
+        {!collapsed ? <div className="sidebar-brand"><Wordmark markSize={27} fontSize={17} /></div> : <div className="sidebar-brand-mini" title="ACE Studio"><LogoMark size={27}/></div>}
         <Toggle />
       </div>
 

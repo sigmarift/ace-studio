@@ -179,6 +179,30 @@ class ResearchSession(Base):
     templates_json: Mapped[str] = mapped_column(Text, default="[]")
 
 
+class ResearchDocument(Base):
+    __tablename__ = "research_documents"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    created_at: Mapped[float] = mapped_column(Float, default=_now, index=True)
+    name: Mapped[str] = mapped_column(String, default="")
+    sha256: Mapped[str] = mapped_column(String, unique=True, index=True)
+    page_count: Mapped[int] = mapped_column(Integer, default=0)
+    selected_pages: Mapped[str] = mapped_column(String, default="")
+    chars: Mapped[int] = mapped_column(Integer, default=0)
+    metadata_json: Mapped[str] = mapped_column(Text, default="{}")
+
+
+class ResearchChunk(Base):
+    __tablename__ = "research_chunks"
+    __table_args__ = (UniqueConstraint("document_id", "page", "chunk_index", name="uq_research_chunk"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    document_id: Mapped[int] = mapped_column(Integer, index=True)
+    page: Mapped[int] = mapped_column(Integer, default=0, index=True)
+    chunk_index: Mapped[int] = mapped_column(Integer, default=0)
+    text: Mapped[str] = mapped_column(Text, default="")
+    token_json: Mapped[str] = mapped_column(Text, default="{}")
+    created_at: Mapped[float] = mapped_column(Float, default=_now, index=True)
+
+
 class SavedHypothesis(Base):
     """A reusable, deduplicated research thesis, independent of any one expression."""
     __tablename__ = "saved_hypotheses"
@@ -217,6 +241,94 @@ class EvolutionIndividual(Base):
     metrics_json: Mapped[str] = mapped_column(Text, default="{}")
     pareto_rank: Mapped[int] = mapped_column(Integer, default=999)
     survived: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
+
+
+class MarketRegimeSeries(Base):
+    __tablename__ = "market_regime_series"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    public_id: Mapped[str] = mapped_column(String, unique=True, index=True)
+    instrument: Mapped[str] = mapped_column(String, default="EQUITY", index=True)
+    region: Mapped[str] = mapped_column(String, index=True)
+    benchmark_id: Mapped[str] = mapped_column(String, index=True)
+    source_name: Mapped[str] = mapped_column(String, default="")
+    source_type: Mapped[str] = mapped_column(String, default="user_import", index=True)
+    status: Mapped[str] = mapped_column(String, default="ready", index=True)
+    methodology_version: Mapped[str] = mapped_column(String, default="independent-benchmark-v1", index=True)
+    methodology_json: Mapped[str] = mapped_column(Text, default="{}")
+    metadata_json: Mapped[str] = mapped_column(Text, default="{}")
+    fingerprint: Mapped[str] = mapped_column(String, unique=True, index=True)
+    active: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
+    point_count: Mapped[int] = mapped_column(Integer, default=0)
+    start_date: Mapped[str] = mapped_column(String, default="")
+    end_date: Mapped[str] = mapped_column(String, default="")
+    regime_counts_json: Mapped[str] = mapped_column(Text, default="{}")
+    created_at: Mapped[float] = mapped_column(Float, default=_now, index=True)
+    updated_at: Mapped[float] = mapped_column(Float, default=_now)
+
+
+class MarketRegimePoint(Base):
+    __tablename__ = "market_regime_points"
+    __table_args__ = (UniqueConstraint("series_id", "date", name="uq_market_regime_series_date"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    series_id: Mapped[int] = mapped_column(Integer, index=True)
+    date: Mapped[str] = mapped_column(String, index=True)
+    benchmark_return: Mapped[float | None] = mapped_column(Float, nullable=True)
+    benchmark_level: Mapped[float | None] = mapped_column(Float, nullable=True)
+    realized_volatility: Mapped[float | None] = mapped_column(Float, nullable=True)
+    trend_return: Mapped[float | None] = mapped_column(Float, nullable=True)
+    drawdown: Mapped[float | None] = mapped_column(Float, nullable=True)
+    liquidity_stress: Mapped[float | None] = mapped_column(Float, nullable=True)
+    trend_state: Mapped[str] = mapped_column(String, default="unclassified", index=True)
+    vol_state: Mapped[str] = mapped_column(String, default="unclassified", index=True)
+    liquidity_state: Mapped[str] = mapped_column(String, default="unclassified", index=True)
+    regime_label: Mapped[str] = mapped_column(String, default="unclassified", index=True)
+    raw_json: Mapped[str] = mapped_column(Text, default="{}")
+
+class PortfolioRun(Base):
+    __tablename__ = "portfolio_runs"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    public_id: Mapped[str] = mapped_column(String, unique=True, index=True)
+    kind: Mapped[str] = mapped_column(String, default="builder", index=True)
+    status: Mapped[str] = mapped_column(String, default="done", index=True)
+    settings_json: Mapped[str] = mapped_column(Text, default="{}")
+    source_alpha_ids_json: Mapped[str] = mapped_column(Text, default="[]")
+    correlation_json: Mapped[str] = mapped_column(Text, default="{}")
+    result_json: Mapped[str] = mapped_column(Text, default="{}")
+    created_at: Mapped[float] = mapped_column(Float, default=_now, index=True)
+    updated_at: Mapped[float] = mapped_column(Float, default=_now)
+
+
+class PortfolioGenome(Base):
+    __tablename__ = "portfolio_genomes"
+    __table_args__ = (UniqueConstraint("run_id", "genome_hash", name="uq_portfolio_run_genome"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    run_id: Mapped[int] = mapped_column(Integer, index=True)
+    generation: Mapped[int] = mapped_column(Integer, default=0, index=True)
+    genome_hash: Mapped[str] = mapped_column(String, index=True)
+    parent_genome_hash: Mapped[str] = mapped_column(String, default="", index=True)
+    operation: Mapped[str] = mapped_column(String, default="seed", index=True)
+    members_json: Mapped[str] = mapped_column(Text, default="[]")
+    weights_json: Mapped[str] = mapped_column(Text, default="[]")
+    objectives_json: Mapped[str] = mapped_column(Text, default="{}")
+    pareto_rank: Mapped[int] = mapped_column(Integer, default=999, index=True)
+    survived: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
+    created_at: Mapped[float] = mapped_column(Float, default=_now, index=True)
+
+
+class MetaAlphaProposal(Base):
+    __tablename__ = "meta_alpha_proposals"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    public_id: Mapped[str] = mapped_column(String, unique=True, index=True)
+    mode: Mapped[str] = mapped_column(String, default="rank_blend", index=True)
+    status: Mapped[str] = mapped_column(String, default="proposal", index=True)
+    expression: Mapped[str] = mapped_column(Text, default="")
+    source_alpha_ids_json: Mapped[str] = mapped_column(Text, default="[]")
+    dependencies_json: Mapped[str] = mapped_column(Text, default="[]")
+    type_contract_json: Mapped[str] = mapped_column(Text, default="{}")
+    created_at: Mapped[float] = mapped_column(Float, default=_now, index=True)
+    updated_at: Mapped[float] = mapped_column(Float, default=_now)
 
 
 class AccountAlphaSnapshot(Base):
@@ -427,3 +539,272 @@ class CatalogSnapshot(Base):
     created_at: Mapped[float] = mapped_column(Float, default=_now, index=True)
     name: Mapped[str] = mapped_column(String, default="")
     payload_json: Mapped[str] = mapped_column(Text, default="{}")
+
+# ── Normalized experiment intelligence kernel ──────────────────────────────────────
+
+class Experiment(Base):
+    __tablename__ = "experiments"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    public_id: Mapped[str] = mapped_column(String, unique=True, index=True)
+    kind: Mapped[str] = mapped_column(String, default="research", index=True)
+    status: Mapped[str] = mapped_column(String, default="active", index=True)
+    title: Mapped[str] = mapped_column(Text, default="")
+    goal: Mapped[str] = mapped_column(Text, default="")
+    policy: Mapped[str] = mapped_column(String, default="balanced", index=True)
+    budget_json: Mapped[str] = mapped_column(Text, default="{}")
+    context_json: Mapped[str] = mapped_column(Text, default="{}")
+    created_at: Mapped[float] = mapped_column(Float, default=_now, index=True)
+    updated_at: Mapped[float] = mapped_column(Float, default=_now)
+
+
+class Candidate(Base):
+    __tablename__ = "candidates"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    fingerprint: Mapped[str] = mapped_column(String, unique=True, index=True)
+    grammar: Mapped[str] = mapped_column(String, default="regular-v1", index=True)
+    canonical_expression: Mapped[str] = mapped_column(Text)
+    expression: Mapped[str] = mapped_column(Text)
+    semantic_json: Mapped[str] = mapped_column(Text, default="{}")
+    created_at: Mapped[float] = mapped_column(Float, default=_now, index=True)
+    last_seen: Mapped[float] = mapped_column(Float, default=_now)
+
+
+class CandidateLineage(Base):
+    __tablename__ = "candidate_lineage"
+    __table_args__ = (UniqueConstraint("parent_fingerprint", "child_fingerprint", "event_fingerprint", name="uq_candidate_lineage"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    experiment_id: Mapped[str] = mapped_column(String, default="", index=True)
+    parent_fingerprint: Mapped[str] = mapped_column(String, default="", index=True)
+    child_fingerprint: Mapped[str] = mapped_column(String, index=True)
+    strategy: Mapped[str] = mapped_column(String, default="", index=True)
+    operation: Mapped[str] = mapped_column(String, default="")
+    event_fingerprint: Mapped[str] = mapped_column(String, index=True)
+    payload_json: Mapped[str] = mapped_column(Text, default="{}")
+    created_at: Mapped[float] = mapped_column(Float, default=_now, index=True)
+
+
+class Configuration(Base):
+    __tablename__ = "configurations"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    fingerprint: Mapped[str] = mapped_column(String, unique=True, index=True)
+    payload_json: Mapped[str] = mapped_column(Text, default="{}")
+    created_at: Mapped[float] = mapped_column(Float, default=_now)
+
+
+class Trial(Base):
+    __tablename__ = "trials"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    fingerprint: Mapped[str] = mapped_column(String, unique=True, index=True)
+    experiment_id: Mapped[str] = mapped_column(String, default="", index=True)
+    candidate_fingerprint: Mapped[str] = mapped_column(String, index=True)
+    configuration_fingerprint: Mapped[str] = mapped_column(String, index=True)
+    status: Mapped[str] = mapped_column(String, default="pending", index=True)
+    alpha_id: Mapped[str] = mapped_column(String, default="", index=True)
+    source: Mapped[str] = mapped_column(String, default="brain")
+    cache_hit: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
+    cost: Mapped[float] = mapped_column(Float, default=0.0)
+    error_class: Mapped[str] = mapped_column(String, default="", index=True)
+    error: Mapped[str] = mapped_column(Text, default="")
+    result_json: Mapped[str] = mapped_column(Text, default="{}")
+    created_at: Mapped[float] = mapped_column(Float, default=_now, index=True)
+    updated_at: Mapped[float] = mapped_column(Float, default=_now)
+
+
+class Metric(Base):
+    __tablename__ = "trial_metrics"
+    __table_args__ = (UniqueConstraint("trial_fingerprint", "name", "source", name="uq_trial_metric"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    trial_fingerprint: Mapped[str] = mapped_column(String, index=True)
+    name: Mapped[str] = mapped_column(String, index=True)
+    value: Mapped[float] = mapped_column(Float, nullable=True)
+    source: Mapped[str] = mapped_column(String, default="brain")
+    version: Mapped[str] = mapped_column(String, default="")
+    created_at: Mapped[float] = mapped_column(Float, default=_now)
+
+
+class Evidence(Base):
+    __tablename__ = "evidence"
+    __table_args__ = (UniqueConstraint("subject_fingerprint", "kind", "context_fingerprint", name="uq_evidence_subject_kind_context"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    subject_fingerprint: Mapped[str] = mapped_column(String, index=True)
+    trial_fingerprint: Mapped[str] = mapped_column(String, default="", index=True)
+    kind: Mapped[str] = mapped_column(String, index=True)
+    status: Mapped[str] = mapped_column(String, default="available", index=True)
+    context_fingerprint: Mapped[str] = mapped_column(String, default="", index=True)
+    value_json: Mapped[str] = mapped_column(Text, default="{}")
+    assumptions_json: Mapped[str] = mapped_column(Text, default="{}")
+    uncertainty_json: Mapped[str] = mapped_column(Text, default="{}")
+    created_at: Mapped[float] = mapped_column(Float, default=_now, index=True)
+    updated_at: Mapped[float] = mapped_column(Float, default=_now)
+
+
+class OptimizerRun(Base):
+    __tablename__ = "optimizer_runs"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    public_id: Mapped[str] = mapped_column(String, unique=True, index=True)
+    experiment_id: Mapped[str] = mapped_column(String, default="", index=True)
+    strategy: Mapped[str] = mapped_column(String, index=True)
+    version: Mapped[str] = mapped_column(String, default="1")
+    seed: Mapped[int] = mapped_column(Integer, default=0)
+    budget: Mapped[int] = mapped_column(Integer, default=0)
+    spent: Mapped[int] = mapped_column(Integer, default=0)
+    status: Mapped[str] = mapped_column(String, default="running", index=True)
+    state_json: Mapped[str] = mapped_column(Text, default="{}")
+    created_at: Mapped[float] = mapped_column(Float, default=_now, index=True)
+    updated_at: Mapped[float] = mapped_column(Float, default=_now)
+
+
+class ProposalEvent(Base):
+    __tablename__ = "proposal_events"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    experiment_id: Mapped[str] = mapped_column(String, default="", index=True)
+    candidate_fingerprint: Mapped[str] = mapped_column(String, default="", index=True)
+    strategy: Mapped[str] = mapped_column(String, default="", index=True)
+    prompt_revision_id: Mapped[int] = mapped_column(Integer, default=0, index=True)
+    provider: Mapped[str] = mapped_column(String, default="")
+    model: Mapped[str] = mapped_column(String, default="")
+    accepted: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
+    reason: Mapped[str] = mapped_column(Text, default="")
+    payload_json: Mapped[str] = mapped_column(Text, default="{}")
+    created_at: Mapped[float] = mapped_column(Float, default=_now, index=True)
+
+
+class CandidateFeature(Base):
+    __tablename__ = "candidate_features"
+    __table_args__ = (UniqueConstraint("candidate_fingerprint", "version", name="uq_candidate_feature_version"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    candidate_fingerprint: Mapped[str] = mapped_column(String, index=True)
+    version: Mapped[str] = mapped_column(String, default="structural-v1")
+    payload_json: Mapped[str] = mapped_column(Text, default="{}")
+    vector_json: Mapped[str] = mapped_column(Text, default="[]")
+    created_at: Mapped[float] = mapped_column(Float, default=_now)
+
+
+class ModelRun(Base):
+    __tablename__ = "model_runs"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    public_id: Mapped[str] = mapped_column(String, unique=True, index=True)
+    kind: Mapped[str] = mapped_column(String, index=True)
+    version: Mapped[str] = mapped_column(String, default="1")
+    training_fingerprint: Mapped[str] = mapped_column(String, default="", index=True)
+    calibration_json: Mapped[str] = mapped_column(Text, default="{}")
+    state_json: Mapped[str] = mapped_column(Text, default="{}")
+    created_at: Mapped[float] = mapped_column(Float, default=_now, index=True)
+
+
+class BrainCall(Base):
+    """Privacy-preserving observability for external BRAIN operations.
+
+    Deliberately stores no request payload, expression, credentials, session material or
+    response body. It is operational provenance only: what category of call happened,
+    how many attempts it needed, how long it took, and how it failed.
+    """
+    __tablename__ = "brain_calls"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    call_id: Mapped[str] = mapped_column(String, unique=True, index=True)
+    trace_id: Mapped[str] = mapped_column(String, default="", index=True)
+    operation: Mapped[str] = mapped_column(String, default="", index=True)
+    status: Mapped[str] = mapped_column(String, default="running", index=True)
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    duration_ms: Mapped[float] = mapped_column(Float, default=0.0)
+    error_class: Mapped[str] = mapped_column(String, default="", index=True)
+    error_summary: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[float] = mapped_column(Float, default=_now, index=True)
+
+
+class AuditEvent(Base):
+    __tablename__ = "audit_events"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    event_id: Mapped[str] = mapped_column(String, unique=True, index=True)
+    trace_id: Mapped[str] = mapped_column(String, default="", index=True)
+    experiment_id: Mapped[str] = mapped_column(String, default="", index=True)
+    candidate_fingerprint: Mapped[str] = mapped_column(String, default="", index=True)
+    trial_fingerprint: Mapped[str] = mapped_column(String, default="", index=True)
+    actor: Mapped[str] = mapped_column(String, default="system")
+    event_type: Mapped[str] = mapped_column(String, index=True)
+    payload_json: Mapped[str] = mapped_column(Text, default="{}")
+    created_at: Mapped[float] = mapped_column(Float, default=_now, index=True)
+
+
+class JobRun(Base):
+    __tablename__ = "job_runs"
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    trace_id: Mapped[str] = mapped_column(String, default="", index=True)
+    kind: Mapped[str] = mapped_column(String, index=True)
+    status: Mapped[str] = mapped_column(String, default="queued", index=True)
+    message: Mapped[str] = mapped_column(Text, default="")
+    total: Mapped[int] = mapped_column(Integer, default=0)
+    done: Mapped[int] = mapped_column(Integer, default=0)
+    checkpoint_json: Mapped[str] = mapped_column(Text, default="{}")
+    result_json: Mapped[str] = mapped_column(Text, default="{}")
+    error: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[float] = mapped_column(Float, default=_now, index=True)
+    updated_at: Mapped[float] = mapped_column(Float, default=_now)
+    heartbeat_at: Mapped[float] = mapped_column(Float, default=_now, index=True)
+
+
+class JobEvent(Base):
+    __tablename__ = "job_events"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    job_id: Mapped[str] = mapped_column(String, index=True)
+    seq: Mapped[int] = mapped_column(Integer, default=0)
+    level: Mapped[str] = mapped_column(String, default="info")
+    event_type: Mapped[str] = mapped_column(String, default="progress", index=True)
+    payload_json: Mapped[str] = mapped_column(Text, default="{}")
+    created_at: Mapped[float] = mapped_column(Float, default=_now, index=True)
+
+
+class EvaluationLease(Base):
+    __tablename__ = "evaluation_leases"
+    fingerprint: Mapped[str] = mapped_column(String, primary_key=True)
+    owner_job_id: Mapped[str] = mapped_column(String, default="", index=True)
+    acquired_at: Mapped[float] = mapped_column(Float, default=_now)
+    expires_at: Mapped[float] = mapped_column(Float, index=True)
+
+# ── Research OS P5: revisioned hypotheses + notebook ───────────────────────────────
+
+class HypothesisRevision(Base):
+    """Immutable revision of a saved research hypothesis.
+
+    The payload is intentionally split into thesis/rationale/assumptions/falsification and
+    implementation-family JSON so speculative economic reasoning cannot be silently rewritten
+    as empirical evidence. Evidence summaries are descriptive links to measured trials only.
+    """
+    __tablename__ = "hypothesis_revisions"
+    __table_args__ = (UniqueConstraint("hypothesis_id", "revision", name="uq_hypothesis_revision"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    hypothesis_id: Mapped[int] = mapped_column(Integer, index=True)
+    revision: Mapped[int] = mapped_column(Integer, default=1, index=True)
+    created_at: Mapped[float] = mapped_column(Float, default=_now, index=True)
+    status: Mapped[str] = mapped_column(String, default="draft", index=True)
+    payload_json: Mapped[str] = mapped_column(Text, default="{}")
+    statement: Mapped[str] = mapped_column(Text, default="")
+    rationale: Mapped[str] = mapped_column(Text, default="")
+    falsification: Mapped[str] = mapped_column(Text, default="")
+    assumptions_json: Mapped[str] = mapped_column(Text, default="[]")
+    source_fields_json: Mapped[str] = mapped_column(Text, default="[]")
+    source_datasets_json: Mapped[str] = mapped_column(Text, default="[]")
+    context_json: Mapped[str] = mapped_column(Text, default="{}")
+    implementation_families_json: Mapped[str] = mapped_column(Text, default="[]")
+    evidence_json: Mapped[str] = mapped_column(Text, default="{}")
+    note: Mapped[str] = mapped_column(Text, default="")
+
+
+class NotebookEntry(Base):
+    """A durable research-journal timeline entry with optional links to ACE objects."""
+    __tablename__ = "notebook_entries"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    created_at: Mapped[float] = mapped_column(Float, default=_now, index=True)
+    updated_at: Mapped[float] = mapped_column(Float, default=_now)
+    kind: Mapped[str] = mapped_column(String, default="note", index=True)
+    title: Mapped[str] = mapped_column(Text, default="")
+    body: Mapped[str] = mapped_column(Text, default="")
+    hypothesis_id: Mapped[int] = mapped_column(Integer, default=0, index=True)
+    hypothesis_revision_id: Mapped[int] = mapped_column(Integer, default=0, index=True)
+    experiment_id: Mapped[str] = mapped_column(String, default="", index=True)
+    candidate_fingerprint: Mapped[str] = mapped_column(String, default="", index=True)
+    evolution_run_id: Mapped[int] = mapped_column(Integer, default=0, index=True)
+    tags_json: Mapped[str] = mapped_column(Text, default="[]")
+    context_json: Mapped[str] = mapped_column(Text, default="{}")

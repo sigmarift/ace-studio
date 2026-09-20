@@ -1,5 +1,6 @@
 import pandas as pd
 from sqlalchemy import create_engine
+from sqlalchemy.pool import NullPool
 from sqlalchemy.orm import sessionmaker
 from app.db.base import Base
 
@@ -31,7 +32,7 @@ def test_common_research_keeps_exact_dataset_and_field_intersection(monkeypatch)
 
 def test_study_and_context_checkpoints_persist(monkeypatch, tmp_path):
     from app.modules import regions
-    eng=create_engine(f"sqlite:///{tmp_path/'transfer.db'}")
+    eng=create_engine(f"sqlite:///{tmp_path/'transfer.db'}", poolclass=NullPool)
     Base.metadata.create_all(eng)
     monkeypatch.setattr(regions,"SessionLocal",sessionmaker(bind=eng,expire_on_commit=False))
     monkeypatch.setattr(regions.engine,"valid_combo",lambda instrument,region,delay,universe:(region,delay,universe))

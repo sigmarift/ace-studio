@@ -3,23 +3,22 @@ session_manager.py — Single source of truth for the WorldQuant BRAIN session.
 
 The rules enforced here (and nowhere else):
 
-  1. session.pkl is the ONE persisted session. It is loaded on startup and the
-     manager holds it in memory for the life of the process.
+  1. session.pkl is the ONE persisted session. A missing/unreadable file is a normal
+     signed-out state, never an exception and never a reason to auto-authenticate.
   2. The session is probed for validity with retries, so a transient network
      error is never mistaken for an expired token.
-  3. Login happens ONLY when the pkl is missing or the token is genuinely
-     expired. A valid (or merely unreachable) session is never re-logged-in.
-  4. An in-process single-flight lock + atomic pkl writes mean concurrent worker
-     threads can never trigger duplicate logins or corrupt the pkl.
+  3. Login is EXPLICIT-USER-ACTION ONLY through begin_login()/complete_login().
+     Startup, polling, workers, get_session(), and recovery paths NEVER log in.
+  4. An in-process single-flight lock + atomic pkl writes prevent duplicate user-initiated
+     logins or corrupted persistence.
   5. Workers call require_session(): it returns the current session and NEVER
      logs in. If the token has genuinely expired mid-run it raises
-     SessionExpired so the caller can pause and re-auth (biometrics needs a
-     human) — it does not silently start a new session.
+     SessionExpired so the caller can pause and ask the human to re-authenticate.
 
 Notebook usage (replaces the old try/except session block):
 
     import session_manager as sm
-    s = sm.get_session()          # loads pkl; logs in only if missing/expired
+    s = sm.get_session()          # reuses a persisted session; never starts login
     print(sm.status_line())
 
 Worker usage (never logs in):
@@ -72,7 +71,7 @@ class SessionExpired(Exception):
 
 
 _login_lock = threading.Lock()          # single-flight: only one login at a time
-_state = {"session": None}
+_state = {"session": None, "signed_out": False}
 
 
 def _adopt_session(s, remaining: int) -> None:
@@ -84,7 +83,7 @@ def _adopt_session(s, remaining: int) -> None:
     """
     now = time.time()
     remaining = max(0, int(remaining or 0))
-    _state.update(session=s, last_state=VALID, last_probe_ts=now,
+    _state.update(session=s, signed_out=False, last_state=VALID, last_probe_ts=now,
                   expiry_epoch=now + remaining, last_remaining=remaining)
 
 
@@ -171,13 +170,24 @@ def _cached_probe(s) -> tuple[str, int]:
 # ─────────────────────────────────────────────────────────────────────────────
 
 def _load_pkl():
-    if not os.path.exists(SESSION_FILE) or os.path.getsize(SESSION_FILE) == 0:
-        return None
+    """Load the persisted session without ever failing because the file disappeared.
+
+    Logout and status polling can run concurrently, so existence + size checks are deliberately
+    avoided. Opening the file is the single source of truth; any missing/empty/unreadable/corrupt
+    result is simply treated as signed out.
+    """
     try:
         with open(SESSION_FILE, "rb") as f:
+            if os.fstat(f.fileno()).st_size <= 0:
+                return None
             return pickle.load(f)
-    except Exception as e:  # noqa: BLE001
+    except FileNotFoundError:
+        return None
+    except (OSError, EOFError, pickle.PickleError) as e:
         logger.warning("Could not read %s (%s); treating as no session.", SESSION_FILE, e)
+        return None
+    except Exception as e:  # noqa: BLE001 - malformed third-party session objects are non-fatal
+        logger.warning("Could not deserialize %s (%s); treating as no session.", SESSION_FILE, e)
         return None
 
 
@@ -198,44 +208,37 @@ def _save_pkl(s) -> None:
 
 
 def _login_and_store():
-    """Perform an interactive login and persist it. Caller must hold _login_lock."""
-    logger.info("Starting a new BRAIN session (login).")
-    s = ace.start_session()
-    _save_pkl(s)
-    _state["session"] = s
-    logger.info("New session stored to %s.", SESSION_FILE)
-    return s
+    """Disabled legacy automatic-login hook.
+
+    Kept as a compatibility tripwire for old extensions: authentication is only allowed through
+    begin_login()/complete_login(), which are invoked by explicit user actions in the UI.
+    """
+    raise RuntimeError(
+        "Automatic BRAIN login is disabled. Use the user-initiated Sign in to BRAIN action."
+    )
 
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Public API
 # ─────────────────────────────────────────────────────────────────────────────
 
-def get_session(login: bool = True):
-    """
-    Return a usable session.
+def get_session(login: bool = False):
+    """Return a reusable existing BRAIN session; never initiate authentication.
 
-    - If a valid session already exists (in memory or in session.pkl), it is
-      returned as-is. A login is NEVER performed while a valid session exists.
-    - If the probe is UNKNOWN (network trouble), the existing session is reused
-      rather than risking a needless login.
-    - A login happens only when the session is missing or the token has
-      genuinely expired (server 401), and only when login=True. With login=False
-      an expired/missing session raises SessionExpired.
+    ``login`` is retained only for backwards compatibility with older callers.  It no longer
+    grants permission to authenticate.  The *only* authentication entry points are the explicit
+    UI-driven :func:`begin_login` and :func:`complete_login` functions.
+
+    VALID and UNKNOWN sessions are reused. Missing or genuinely expired sessions raise
+    :class:`SessionExpired` so the UI can remain locked until the user chooses Sign in.
     """
     with _login_lock:
-        s = _state["session"] or _load_pkl()
+        s = None if _state.get("signed_out") else (_state.get("session") or _load_pkl())
 
         if s is not None:
             state, remaining = _probe(s)
             if state == VALID:
                 _state["session"] = s
-                if login and remaining < MIN_REMAINING_SECONDS:
-                    logger.info(
-                        "Session valid but low (%s left); refreshing before work starts.",
-                        format_time(remaining),
-                    )
-                    return _login_and_store()
                 logger.info("Reusing existing session (%s remaining).", format_time(remaining))
                 return s
             if state == UNKNOWN:
@@ -244,13 +247,16 @@ def get_session(login: bool = True):
                 )
                 _state["session"] = s
                 return s
-            logger.info("Session token is genuinely expired.")
+            logger.info("Session token is genuinely expired; waiting for explicit user login.")
 
-        if not login:
-            raise SessionExpired(
-                "No valid session available and login is disabled on this path."
+        if login:
+            logger.warning(
+                "get_session(login=True) requested automatic authentication, but ACE disables "
+                "automatic login. Use the user-initiated login UI instead."
             )
-        return _login_and_store()
+        raise SessionExpired(
+            "No valid BRAIN session. Authentication must be initiated explicitly by the user."
+        )
 
 
 def require_session():
@@ -259,7 +265,7 @@ def require_session():
     Raises SessionExpired if the token is genuinely dead so the caller can pause
     the run and trigger a human re-auth instead of silently starting a session.
     """
-    s = _state["session"] or _load_pkl()
+    s = None if _state.get("signed_out") else (_state.get("session") or _load_pkl())
     if s is None:
         raise SessionExpired("No session loaded. Call get_session() first.")
     state, _ = _probe(s)
@@ -272,7 +278,7 @@ def require_session():
 
 def remaining_seconds() -> int:
     """Best-effort seconds remaining on the current session (0 if unknown/expired)."""
-    s = _state["session"] or _load_pkl()
+    s = None if _state.get("signed_out") else (_state.get("session") or _load_pkl())
     if s is None:
         return 0
     state, remaining = _probe(s)
@@ -280,7 +286,7 @@ def remaining_seconds() -> int:
 
 
 def status_line() -> str:
-    s = _state["session"] or _load_pkl()
+    s = None if _state.get("signed_out") else (_state.get("session") or _load_pkl())
     if s is None:
         return "Session: none (login required)"
     state, remaining = _cached_probe(s)
@@ -295,7 +301,7 @@ def ui_session() -> dict:
     """Lenient status for the UI: as long as the pkl holds a session that is not
     definitively expired (server 401), report it as present. Network blips
     (UNKNOWN) keep the last-known remaining time instead of dropping to 'none'."""
-    s = _state["session"] or _load_pkl()
+    s = None if _state.get("signed_out") else (_state.get("session") or _load_pkl())
     if s is None:
         return {"ok": False, "state": "none", "remaining": 0}
     state, remaining = _cached_probe(s)
@@ -327,7 +333,10 @@ _pending: dict = {"session": None, "location": None}
 def _have_credentials() -> bool:
     if os.environ.get("BRAIN_CREDENTIAL_EMAIL") and os.environ.get("BRAIN_CREDENTIAL_PASSWORD"):
         return True
-    return os.path.exists(_CRED_FILE) and os.path.getsize(_CRED_FILE) > 2
+    try:
+        return os.path.getsize(_CRED_FILE) > 2
+    except OSError:
+        return False
 
 
 def credentials_available() -> bool:
@@ -432,6 +441,69 @@ def soft_reset() -> dict:
         _pending["session"] = None
         _pending["location"] = None
         _state["session"] = None
+        _state["signed_out"] = False
         _state["session"] = _load_pkl()
     plog.info("session", "Soft restart — in-memory session cleared and reloaded from disk.")
     return ui_session()
+
+
+def hard_logout() -> dict:
+    """Permanently sign out of the current local ACE workspace.
+
+    This is intentionally different from :func:`soft_reset`.  It clears every
+    in-process session/login reference and removes the persisted ``session.pkl``
+    from disk.  It never starts a login or probes BRAIN.  Research data and saved
+    non-session credentials are untouched.
+
+    The delete is verified before returning success so the UI can truthfully warn
+    the user that the next ACE use requires a fresh BRAIN login.
+    """
+    import platform_log as plog
+
+    with _login_lock:
+        current = _state.get("session")
+        _pending["session"] = None
+        _pending["location"] = None
+        _state.clear()
+        _state["session"] = None
+        _state["signed_out"] = True
+
+        # Close the requests.Session when supported.  This is best-effort only;
+        # the important security boundary is clearing memory + deleting the pkl.
+        try:
+            if current is not None and hasattr(current, "close"):
+                current.close()
+        except Exception:
+            pass
+
+        deleted = False
+        try:
+            os.remove(SESSION_FILE)
+            deleted = True
+        except FileNotFoundError:
+            # Already absent is the desired signed-out state. This also handles a concurrent
+            # remover without turning a harmless filesystem race into a logout failure.
+            deleted = False
+        except OSError as exc:
+            plog.error("session", f"Could not remove persisted BRAIN session: {exc}")
+            return {
+                "ok": False,
+                "state": "error",
+                "message": "Could not remove the saved BRAIN session. ACE remains locked; close ACE and remove the session file manually before continuing.",
+            }
+
+        if os.path.exists(SESSION_FILE):
+            plog.error("session", "Persisted BRAIN session still exists after sign-out request.")
+            return {
+                "ok": False,
+                "state": "error",
+                "message": "Saved BRAIN session still exists after sign out.",
+            }
+
+    plog.info("session", "Signed out — in-memory BRAIN session cleared and persisted session.pkl removed.")
+    return {
+        "ok": True,
+        "state": "signed_out",
+        "deleted_session_file": deleted,
+        "message": "Signed out. A fresh BRAIN login is required before ACE Studio can be used again.",
+    }

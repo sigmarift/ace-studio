@@ -1,6 +1,6 @@
 """Cross-workspace research intelligence computed from the local evidence ledger."""
 from collections import defaultdict
-import hashlib, json
+import json
 from fastapi import APIRouter
 from pydantic import BaseModel
 from sqlalchemy import desc, func, select
@@ -16,11 +16,24 @@ def overview():
         result_count=db.scalar(select(func.count()).select_from(M.SimResult)) or 0
         expressions=db.scalar(select(func.count(func.distinct(M.SimResult.expression)))) or 0
         passed=db.scalar(select(func.count()).select_from(M.SimResult).where(M.SimResult.passed_gate.is_(True))) or 0
-        return {"funnel":{"fields":db.scalar(select(func.count()).select_from(M.FieldConcept)) or 0,
+        base={"funnel":{"fields":db.scalar(select(func.count()).select_from(M.FieldConcept)) or 0,
           "hypotheses":db.scalar(select(func.count()).select_from(M.SavedHypothesis)) or 0,
           "expressions":expressions,"simulations":result_count,"useful":passed},
-          "jobs":jobs.list_recent(80),"request_history":[{"id":x.id,"used":x.requests_used,"budget":x.request_budget,"status":x.status,"at":x.created_at} for x in db.scalars(select(M.CatalogSyncRun).order_by(desc(M.CatalogSyncRun.created_at)).limit(30)).all()],
-          "allocation":[{"stage":"data","share":20},{"stage":"hypothesis","share":15},{"stage":"pilot","share":25},{"stage":"robustness","share":30},{"stage":"review","share":10}]}
+          "jobs":jobs.list_recent(80),"request_history":[{"id":x.id,"used":x.requests_used,"budget":x.request_budget,"status":x.status,"at":x.created_at} for x in db.scalars(select(M.CatalogSyncRun).order_by(desc(M.CatalogSyncRun.created_at)).limit(30)).all()]}
+    from app.analytics import service as analytics_service
+    from app.experiment_core import planner as experiment_planner
+    intel=analytics_service.experiment_intelligence(3000)
+    debt={x["kind"]:int(x["candidates_missing"]) for x in intel.get("evidence_debt",[])}
+    # Allocation is descriptive: direct research attention toward measured debt rather than a hard-coded split.
+    raw={"proposal":max(1,len(intel.get("strategy_yield",[]))),
+         "pilot":max(1,int(intel.get("unique_candidates",0))//20),
+         "robustness":max(1,sum(debt.values())),
+         "transfer":max(1,debt.get("delay_transfer",0)+debt.get("region_transfer",0)),
+         "review":max(1,debt.get("correlation",0)+debt.get("pnl_statistics",0))}
+    total=sum(raw.values());allocation=[{"stage":k,"share":round(100*v/total,1),"basis":v} for k,v in raw.items()]
+    base.update({"allocation":allocation,"experiment_intelligence":intel,"next_actions":experiment_planner.next_best_actions(12),
+                 "allocation_note":"Allocation reflects current measured evidence/search debt; it is not a performance recommendation."})
+    return base
 
 @router.get("/fields")
 def field_insights(region:str="",delay:int|None=None,universe:str=""):
@@ -44,12 +57,19 @@ def field_insights(region:str="",delay:int|None=None,universe:str=""):
 @router.get("/results")
 def result_intelligence():
     with SessionLocal() as db: rows=db.scalars(select(M.SimResult).order_by(desc(M.SimResult.created_at))).all()
+    from app.experiment_core.identity import structural_family_fingerprint, structural_family_signature
     fam=defaultdict(list)
-    for x in rows: fam[hashlib.sha1(''.join(c for c in x.expression if not c.isdigit()).encode()).hexdigest()[:10]].append(x)
+    signatures={}
+    for x in rows:
+        try:
+            key=structural_family_fingerprint(x.expression)[:12];signatures[key]=structural_family_signature(x.expression)
+        except Exception:
+            key="unparsed:"+str(x.id)
+        fam[key].append(x)
     families=[]
     for key,xs in fam.items():
         sharpes=[x.sharpe for x in xs if x.sharpe is not None]; fits=[x.fitness for x in xs if x.fitness is not None]
-        families.append({"id":key,"trials":len(xs),"best_sharpe":max(sharpes or [None]),"best_fitness":max(fits or [None]),"expression":xs[0].expression})
+        families.append({"id":key,"signature":signatures.get(key,"unparsed"),"trials":len(xs),"best_sharpe":max(sharpes or [None]),"best_fitness":max(fits or [None]),"expression":xs[0].expression})
     warnings=[]
     if len(rows)>500: warnings.append(f"{len(rows)} simulations are stored; treat isolated winners as multiple-testing risks.")
     return {"families":sorted(families,key=lambda x:x["best_fitness"] or -99,reverse=True)[:100],"warnings":warnings,"trial_count":len(rows)}

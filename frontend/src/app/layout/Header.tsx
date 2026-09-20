@@ -11,7 +11,7 @@ import type { NavGroup } from "../types";
 export function Header({ nav }: { nav: NavGroup[] }) {
   const { pathname } = useLocation(), navigate = useNavigate();
   const { ctx, transferStudy, exitTransferStudy } = useResearch();
-  const { s: session, openLogin } = useSession();
+  const { s: session, openLogin, refresh } = useSession();
   const { theme, setTheme } = useTheme();
   const [supportOpen,setSupportOpen]=useState(false),[profileOpen,setProfileOpen]=useState(false);
   const [upd,setUpd]=useState<{available?:boolean;latest?:string}>({});
@@ -31,7 +31,20 @@ export function Header({ nav }: { nav: NavGroup[] }) {
     <SupportModal open={supportOpen} onClose={()=>setSupportOpen(false)}/>
     <div className="profile-menu">
       <button className={"profile-trigger"+(profileOpen?" active":"")} onClick={()=>setProfileOpen(v=>!v)} title={session.user_id||"Profile"}><span className={"dot "+(session.ok?"ok":"")}/><b>{session.user_id||"No Session"}</b><i>⌄</i></button>
-      {profileOpen?<div className="profile-popover"><header><span>BRAIN ACCOUNT</span><b>{session.display_name||session.user_id||"No active session"}</b>{session.user_id?<code>{session.user_id}</code>:null}</header><button onClick={()=>{setProfileOpen(false);navigate("/account-research")}}>My Research Footprint</button><button onClick={()=>{setProfileOpen(false);navigate("/settings")}}>Settings</button>{!session.ok?<button onClick={()=>{setProfileOpen(false);openLogin()}}>Log in</button>:null}</div>:null}
+      {profileOpen?<div className="profile-popover"><header><span>BRAIN ACCOUNT</span><b>{session.display_name||session.user_id||"No active session"}</b>{session.user_id?<code>{session.user_id}</code>:null}</header><button onClick={()=>{setProfileOpen(false);navigate("/my-alphas")}}>My Alphas</button><button onClick={()=>{setProfileOpen(false);navigate("/settings")}}>Settings</button>{session.ok?<button className="danger" onClick={async()=>{
+        setProfileOpen(false);
+        const confirmed=window.confirm(
+          "Sign out of ACE Studio?\n\nThis will delete the saved BRAIN session from this computer and lock the workspace. You will have to log in to BRAIN again before using ACE Studio.\n\nYour research database, catalogs, templates, settings, and API keys will not be deleted."
+        );
+        if(!confirmed)return;
+        const out=await api.post<any>("/session/logout");
+        if(!out?.ok){
+          window.alert(out?.message||"ACE could not remove the saved BRAIN session. Sign out was not completed.");
+          return;
+        }
+        await refresh();
+        window.location.assign("/");
+      }}>Sign out & lock</button>:<button onClick={()=>{setProfileOpen(false);openLogin()}}>Log in</button>}</div>:null}
     </div>
   </header>;
 }

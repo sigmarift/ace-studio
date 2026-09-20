@@ -13,6 +13,15 @@ from app.db import models as M
 from app.db.base import SessionLocal
 from app.generation import service as gen
 from app.simulation import service as sim
+from app.experiment_core.algorithms import (nsga2_select, nsga3_select, MapElites, ThompsonBandit, TPEOptimizer, EnsembleSurrogate,
+    beam_search, hill_climb, simulated_annealing, tabu_search, monte_carlo_tree_search, age_layered, island_migrate)
+from app.experiment_core import repository as xrepo
+from app.experiment_core import typed_ir
+from app.experiment_core import diversity as dna_diversity
+from app.experiment_core import memory as research_memory
+from app.experiment_core import regimes as market_regimes
+from app.experiment_core.dna import build_alpha_dna
+from app.experiment_core.identity import candidate_fingerprint as core_candidate_fingerprint
 import validator as V
 
 
@@ -30,6 +39,28 @@ OP_ALTERNATIVES = {
     "vec_avg": ["vec_sum", "vec_norm", "vec_max", "vec_min"],
     "vec_sum": ["vec_avg", "vec_norm"], "vec_max": ["vec_avg", "vec_min"], "vec_min": ["vec_avg", "vec_max"],
 }
+
+
+def _json_safe(value):
+    """Recursively normalize non-finite floats before API responses or JSON persistence.
+
+    Older v2.0.87 evolution runs may already contain `Infinity` because Python's json encoder accepts
+    it by default. Starlette intentionally rejects that value in HTTP JSON, so read paths also pass
+    through this sanitizer to make existing run history viewable without deleting the database.
+    """
+    if isinstance(value, float):
+        if math.isnan(value):
+            return 0.0
+        if math.isinf(value):
+            return 1e9 if value > 0 else -1e9
+        return value
+    if isinstance(value, dict):
+        return {k: _json_safe(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_json_safe(v) for v in value]
+    if isinstance(value, tuple):
+        return [_json_safe(v) for v in value]
+    return value
 
 
 def _serialize(node) -> str:
@@ -63,6 +94,62 @@ PRESETS = {
                "mutation_rate": .90, "robustness": "full"},
 }
 MUTATION_GRAMMAR_VERSION = "manual-ast-1"
+
+
+def _clean_evolution_neutralizations(values) -> list[str]:
+    """Return unique usable Evolution neutralizations.
+
+    ``NONE`` is deliberately excluded from Evolution because live/preview research should
+    compare explicit neutralization choices.  The returned order is stable so balanced
+    rotation can give every remaining neutralization equal exposure.
+    """
+    out: list[str] = []
+    for raw in values or []:
+        value = str(raw or "").strip()
+        if not value or value.upper() == "NONE":
+            continue
+        if value not in out:
+            out.append(value)
+    return out
+
+
+def _evolution_neutralizations(protocol: dict) -> list[str]:
+    """Resolve the safe neutralization pool for Preview/Live Evolution.
+
+    New runs are already region-scoped by the API layer.  This additional resolver protects
+    resumed/older stored runs too: if BRAIN currently advertises a regional pool, only values
+    still present in that pool are retained and ``NONE`` is never reintroduced.
+    """
+    requested = _clean_evolution_neutralizations(protocol.get("neutralizations") or [])
+    valid: list[str] = []
+    instrument = str(protocol.get("instrument") or "")
+    region = str(protocol.get("region") or "")
+    delay = protocol.get("delay")
+    if instrument and region and delay is not None:
+        try:
+            raw_valid = sorted(engine.valid_neutralizations(instrument, region, int(delay)))
+            valid = _clean_evolution_neutralizations(raw_valid)
+            if raw_valid and not valid:
+                return []  # BRAIN explicitly exposes only NONE/no usable Evolution neutralization.
+        except Exception:
+            valid = []
+    if valid:
+        chosen = [x for x in requested if x in valid]
+        return chosen or valid
+    return requested
+
+
+def _balanced_neutralization(pool: list[str], ordinal: int, seed: int = 0) -> str:
+    """Deterministic equal-priority rotation across neutralizations.
+
+    Rotation is used instead of a learned/fitness-weighted categorical choice.  Across a
+    sequence of candidates/settings groups, exposure counts differ by at most one.
+    """
+    clean = _clean_evolution_neutralizations(pool)
+    if not clean:
+        raise RuntimeError("Evolution requires at least one neutralization other than NONE.")
+    return clean[(int(seed) + int(ordinal)) % len(clean)]
+
 MUTATION_METHODS = {
     "horizon": "Change lookback windows while preserving the operator structure.",
     "field": "Replace a field inside the chosen dataset/category boundary.",
@@ -113,24 +200,45 @@ def operator_atlas_catalog() -> list[dict]:
     out = []
     for row in rows:
         params = [{"name": str(p.get("name") or "").strip(), "kind": p.get("kind", "positional"),
-                   "required": bool(p.get("required", False)), "default": str(p.get("default") or "")}
+                   "required": bool(p.get("required", False)), "default": str(p.get("default") or ""),
+                   "semantic_role": str(p.get("semantic_role") or ""),
+                   "accepted_types": list(p.get("accepted_types") or ["ANY"])}
                   for p in row.get("params", []) if str(p.get("name") or "").strip()]
         out.append({"name": row["name"], "family": _operator_family(row["name"]),
                     "signature": row.get("signature", ""), "params": params,
+                    "return_type": str(row.get("return_type") or row.get("output_type") or "SCALAR"),
+                    "type_confidence": str(row.get("type_confidence") or "unknown"),
                     "user_edited": bool(row.get("user_edited"))})
     return out
 
 
 def _operator_shape(op: dict) -> tuple:
+    """Compatibility signature for operator substitution.
+
+    Arity/required keywords are always compared. When the Atlas exposes conservative type
+    contracts, required positional argument types and return type are compared too. This prevents
+    an arity-compatible but type-incompatible mutation (for example SCALAR→VECTOR) from being
+    proposed merely because both operators take one argument.
+    """
     positional = [p for p in op.get("params", []) if p.get("kind") == "positional" and p.get("required", True)]
     required_keywords = sorted(p.get("name", "").lower() for p in op.get("params", [])
                                if p.get("kind") == "keyword" and p.get("required"))
-    return len(positional), tuple(required_keywords)
+    positional_types = tuple(tuple(sorted(str(t).upper() for t in (p.get("accepted_types") or ["ANY"])))
+                             for p in positional)
+    return (len(positional), tuple(required_keywords), positional_types,
+            str(op.get("return_type") or "SCALAR").upper())
 
 
 def _vector_reducers(atlas: list[dict]) -> list[str]:
     """Vector operators that safely reduce one VECTOR input to a scalar series."""
-    return [op["name"] for op in atlas if op.get("family") == "vector" and _operator_shape(op) == (1, ())]
+    out = []
+    for op in atlas:
+        if op.get("family") != "vector":
+            continue
+        shape = _operator_shape(op)
+        if shape[0] == 1 and shape[1] == ():
+            out.append(op["name"])
+    return out
 
 
 def _atlas_variants(expressions: list[str], atlas: list[dict], windows: list[int], limit: int) -> list[dict]:
@@ -218,7 +326,8 @@ def _parameter_variants(expressions: list[str], atlas: list[dict], limit: int) -
     return out
 
 
-def preview(protocol: dict) -> dict:
+def validate_seeds(protocol: dict) -> dict:
+    """Lightweight seed validation shared by Preview and Live Evolution start-up."""
     preset_name = str(protocol.get("preset", "balanced")).lower()
     preset = dict(PRESETS.get(preset_name, PRESETS["balanced"]))
     fields = protocol.get("fields") or []
@@ -231,11 +340,26 @@ def preview(protocol: dict) -> dict:
         if verdict["ok"] and (not used or len(used) > max_fields):
             verdict["ok"] = False
             verdict["issues"].append(f"field count {len(used)} exceeds mode limit {max_fields}")
-    valid = [canonical(x["expr"]) for x in checked["results"] if x["ok"]]
-    invalid = [{"expression": x["expr"], "issues": x["issues"]} for x in checked["results"] if not x["ok"]]
+    return {
+        "preset": preset_name, "expanded": preset,
+        "valid": [canonical(x["expr"]) for x in checked["results"] if x["ok"]],
+        "invalid": [{"expression": x["expr"], "issues": x["issues"]} for x in checked["results"] if not x["ok"]],
+    }
+
+
+def preview(protocol: dict) -> dict:
+    validation = validate_seeds(protocol)
+    preset_name = validation["preset"]
+    preset = validation["expanded"]
+    fields = protocol.get("fields") or []
+    valid = validation["valid"]
+    invalid = validation["invalid"]
     candidate_count = max(4, min(int(protocol.get("candidate_count", 30)), 400))
     universes = protocol.get("universes") or [protocol.get("universe", "TOP3000")]
-    neutralizations = protocol.get("neutralizations") or ["INDUSTRY"]
+    neutralizations = _evolution_neutralizations(protocol)
+    if not neutralizations:
+        raise RuntimeError("Evolution requires at least one neutralization other than NONE.")
+    protocol = dict(protocol); protocol["neutralizations"] = neutralizations
     configs = max(1, len(universes) * len(neutralizations))
     promoted = 0
     if preset["robustness"] == "promote" and configs > 1:
@@ -263,21 +387,49 @@ def preview(protocol: dict) -> dict:
     generated_ids: set[str] = set()
     parents = valid
     rng = random.Random(int(protocol.get("random_seed", 1)))
+    preview_arms = ["typed_gp", "beam", "hill", "anneal", "tabu", "mcts"]
+    preview_bandit = ThompsonBandit(preview_arms, seed=int(protocol.get("random_seed", 1)))
+    preview_archive: dict[str, dict] = {}
+    preview_telemetry = {"proposal_attempts": 0, "neighbor_expansions": 0, "strategy_attempts": {},
+                         "accepted": 0, "fallback_accepted": 0}
+    qd = MapElites(bins=(8, 8))
     if valid:
-        planned = min(50, max(preset["generations"], math.ceil(candidate_count / preset["population_size"])))
+        # Preview is a researcher-facing local generator, not a hidden deep optimization run.
+        # Use at most three evolutionary waves so one seed can still develop lineage without
+        # repeating expensive setup dozens of times for a large requested population.
+        planned = min(3, max(1, math.ceil(candidate_count / max(40, preset["population_size"] * 2))))
         for generation in range(planned):
-            wanted = min(preset["population_size"], candidate_count - len(generated))
+            remaining = candidate_count - len(generated)
+            wanted = math.ceil(remaining / max(1, planned - generation))
             if wanted <= 0: break
-            batch = _build_unique_population(parents, fields, wanted, generation * preset["population_size"],
-                generated_ids, preset["max_operators"], protocol.get("categories") or {},
-                protocol.get("direction") or {}, rng)
+            # Preview uses the same advanced proposal portfolio as live Evolution, but it never
+            # contacts BRAIN.  With no performance labels yet, the surrogate acquisition falls
+            # back to structural novelty + parsimony.  Users can inspect these descendants and
+            # choose exactly which ones to send to Simulation.
+            batch = _adaptive_candidates(parents, fields, wanted, generated_ids,
+                preset["max_operators"], protocol.get("categories") or {},
+                protocol.get("direction") or {}, preview_archive, rng, preview_bandit, generation,
+                search_profile="preview", telemetry=preview_telemetry)
+            enriched_batch = []
             for row in batch:
                 row = dict(row); row["generation"] = generation + 1; row["status"] = "generated"
                 row["expression_hash"] = expression_hash(row["expression"])
                 row["complexity"] = _complexity(row["expression"])
-                generated.append(row); generated_ids.add(row["expression"])
-            if not batch: break
-            parents = [x["expression"] for x in batch]
+                novelty = _novelty(row["expression"], list(preview_archive.values())) if preview_archive else 1.0
+                quality = max(0.0, min(1.0, .72 * novelty + .28 / (1.0 + row["complexity"] / 8.0)))
+                row["novelty"] = novelty; row["preview_score"] = quality
+                feat, vec = xrepo.structural_features(row["expression"])
+                descriptor = [min(.999999, float(feat.get("operator_count", 0)) / 12.0),
+                              min(.999999, float(feat.get("field_tokens", 0)) / 5.0)]
+                qd.add({"item": row}, descriptor, quality)
+                preview_bandit.update(str(row.get("strategy") or "typed_gp"), quality)
+                generated.append(row); enriched_batch.append(row); generated_ids.add(row["expression"])
+                preview_archive[row["expression"]] = row
+            if not enriched_batch: break
+            # Retain structural diversity between preview generations rather than blindly using
+            # every prior descendant as a parent.  This is a no-simulation analogue of ALPS/QD.
+            ranked = sorted(enriched_batch, key=lambda x: (-float(x.get("preview_score", 0.0)), x["expression"]))
+            parents = [x["expression"] for x in ranked[:max(2, min(len(ranked), preset["elite_size"] * 2))]]
     atlas = protocol.get("direction", {}).get("operator_atlas") or []
     family_by_name = {x["name"]: x["family"] for x in atlas}
     operators_used = sorted({op for row in generated for op in gen._operators_in(row["expression"])})
@@ -306,10 +458,32 @@ def preview(protocol: dict) -> dict:
             "max_configurations": max_configurations,
             "configurations_per_promoted_candidate": 1 + robustness_configs,
             "scope": protocol.get("scope", "selected"),
-            "diversity": ["field exposure", "operator family", "horizon", "structure"]}
+            "diversity": ["field exposure", "operator family", "horizon", "structure"],
+            "preview_intelligence": {"mode": "structural-no-simulation",
+                "strategies": preview_arms, "allocation_state": preview_bandit.snapshot(),
+                "selection": "typed validity + novelty + parsimony + quality-diversity",
+                "settings_optimizer": "TPE for universe/decay/truncation + equal-priority neutralization rotation", "population_model": "typed portfolio + QD",
+                "neutralization_policy": {"excluded": ["NONE"], "eligible": neutralizations,
+                    "selection": "equal-priority balanced rotation"},
+                "waves": planned if valid else 0, "compute_profile": "bounded-preview",
+                "proposal_attempts": preview_telemetry["proposal_attempts"],
+                "neighbor_expansions": preview_telemetry["neighbor_expansions"],
+                "strategy_attempts": preview_telemetry["strategy_attempts"],
+                "fallback_accepted": preview_telemetry["fallback_accepted"]},
+            "quality_diversity": {"occupied_niches": len(qd.archive),
+                "elites": [{"item": x.get("item", {}), "score": x.get("quality"), "cell": x.get("cell")} for x in qd.elites()]}}
 
 
 def create_run(protocol: dict) -> int:
+    if not protocol.get("experiment_id"):
+        try:
+            protocol["experiment_id"] = xrepo.create_experiment(
+                kind="evolution", title="Evolution study", goal=protocol.get("hypothesis", ""),
+                policy=protocol.get("preset", "balanced"),
+                budget={"evaluations": protocol.get("max_evaluations", protocol.get("candidate_count", 0))},
+                context={k: protocol.get(k) for k in ("instrument","region","delay","universes","neutralizations")})
+        except Exception:
+            protocol["experiment_id"] = ""
     with SessionLocal() as db:
         row = M.EvolutionRun(hypothesis=protocol.get("hypothesis", ""),
                              protocol_json=json.dumps(protocol), status="queued")
@@ -324,7 +498,7 @@ def _checkpoint(run_id: int, payload: dict) -> None:
     with SessionLocal() as db:
         row = db.get(M.EvolutionRun, run_id)
         if row:
-            row.result_json = json.dumps({"checkpoint": payload})
+            row.result_json = json.dumps(_json_safe({"checkpoint": payload}), allow_nan=False)
             row.updated_at = time.time(); db.commit()
 
 
@@ -333,31 +507,18 @@ def _replace_word(expr: str, old: str, new: str) -> str:
 
 
 def _typed_subtrees(expression: str, fields: list[dict]) -> list[tuple[str, str]]:
-    """Collect replaceable expression subtrees with a coarse semantic datatype."""
-    types={str(f.get("id")):str(f.get("type") or "MATRIX").upper() for f in fields}
-    groups=set(GROUPS); out=[]
-    try: stack=[V.parse(expression)]
-    except Exception: return out
-    while stack:
-        node=stack.pop(); text=_serialize(node)
-        if isinstance(node,V.Ident): kind="group" if node.name in groups else "vector" if types.get(node.name)=="VECTOR" else "scalar"
-        elif isinstance(node,V.Call): kind="group" if node.name in {"bucket","densify"} else "scalar"
-        else: kind="scalar"
-        if text and len(text)<len(expression): out.append((text,kind))
-        if isinstance(node,V.Call): stack.extend(node.args)
-        elif isinstance(node,V.KwArg): stack.append(node.value)
-        elif isinstance(node,V.Unary): stack.append(node.operand)
-        elif isinstance(node,V.BinOp): stack.extend([node.left,node.right])
-    return out
+    try:
+        rows=typed_ir.collect(expression,fields,GROUPS)
+        kind={typed_ir.GROUP:"group",typed_ir.VECTOR:"vector",typed_ir.SCALAR:"scalar",typed_ir.BOOL:"bool"}
+        return [(x["text"],kind.get(x["type"],"scalar")) for x in rows if x["path"]]
+    except Exception:
+        return []
 
 
-def _typed_crossover(left: str, right: str, fields: list[dict], rng: random.Random) -> tuple[str,str]:
-    """Exchange a datatype-compatible subtree, preserving the receiving parent's structure."""
-    a=_typed_subtrees(left,fields); b=_typed_subtrees(right,fields)
-    pairs=[(x,y,k) for x,k in a for y,j in b if k==j and x!=y]
-    if not pairs: return left,"typed crossover unavailable"
-    old,new,kind=rng.choice(pairs)
-    return left.replace(old,new,1),f"typed crossover ({kind}) {old}→{new}"
+def _typed_crossover(left: str, right: str, fields: list[dict], rng: random.Random, direction: dict | None = None) -> tuple[str,str]:
+    contracts={str(x.get("name") or "").lower():x for x in ((direction or {}).get("operator_atlas") or []) if x.get("name")}
+    try:return typed_ir.typed_crossover(left,right,fields,rng,GROUPS,contracts)
+    except Exception:return left,"typed crossover unavailable"
 
 
 def _mutate(expr: str, fields: list, rng: random.Random, mate: str = "", direction: dict | None = None) -> tuple[str, str]:
@@ -367,6 +528,12 @@ def _mutate(expr: str, fields: list, rng: random.Random, mate: str = "", directi
     if mate and mate != expr and "crossover" in requested: choices.append("crossover")
     if not choices: return expr, "no permitted mutation available"
     kind = rng.choice(choices)
+    if kind not in {"atlas","parameter","crossover"}:
+        typed_expr, typed_desc, handled = typed_ir.mutate(expr, fields, kind, rng, groups=GROUPS,
+            windows=[int(x) for x in direction.get("windows", WINDOWS) if 1 <= int(x) <= 1000] or WINDOWS,
+            direction=direction, operator_alternatives=OP_ALTERNATIVES, operator_shape=_operator_shape)
+        if handled:
+            return typed_expr, typed_desc
     out = expr
     if kind == "horizon":
         nums = list(re.finditer(r"(?<![\w.])(?:2|3|4|5|10|20|40|60|90|120|180|252)(?![\w.])", expr))
@@ -436,7 +603,7 @@ def _mutate(expr: str, fields: list, rng: random.Random, mate: str = "", directi
                 if positional: return _serialize(positional[0]), f"simplify by removing {root.name}"
         except Exception: pass
     elif kind == "crossover":
-        return _typed_crossover(expr,mate,fields,rng)
+        return _typed_crossover(expr,mate,fields,rng,direction)
     if direction:
         return expr, "no permitted mutation available"
     return f"rank({expr})", "cross-sectional normalization"
@@ -612,7 +779,7 @@ def _build_unique_population(parents: list[str], fields: list[dict], size: int, 
         for i, left in enumerate(parents):
             for right in parents[i + 1:]:
                 for seed in range(3):
-                    child,mutation=_typed_crossover(left,right,fields,random.Random(offset+i*31+seed))
+                    child,mutation=_typed_crossover(left,right,fields,random.Random(offset+i*31+seed),direction)
                     if child!=left: systematic.append({"expression":child,"parent":left,"mutation":mutation})
     # Interleave method families. A large selected field pool must not crowd every
     # structural method out of the candidate target.
@@ -745,11 +912,175 @@ def _aggregate(rows: list[dict], expr: str, parent: str, mutation: str) -> dict:
 
 
 def _novelty(expr: str, population: list[dict]) -> float:
-    a = set(gen._operators_in(expr) + gen._leaf_idents(expr))
-    others = [set(gen._operators_in(x["expression"]) + gen._leaf_idents(x["expression"])) for x in population if x["expression"] != expr]
-    if not others: return 1.0
-    sims = [len(a & b) / max(1, len(a | b)) for b in others]
-    return 1.0 - max(sims)
+    """Alpha-DNA novelty, normalized to [0, 1) for multi-objective selection.
+
+    Earlier builds compared only operator/identifier sets, which treated very different AST topology
+    as identical. DNA distance preserves topology plus concrete operator/field identity while staying
+    separate from measured fitness.
+    """
+    try:
+        vector = build_alpha_dna(expr)[1]
+        refs = [build_alpha_dna(x["expression"])[1] for x in population if x.get("expression") != expr]
+        raw = dna_diversity.novelty_score(vector, refs, k=5)
+        if raw is None:
+            return 1.0
+        return float(raw) / (1.0 + float(raw))
+    except Exception:
+        a = set(gen._operators_in(expr) + gen._leaf_idents(expr))
+        others = [set(gen._operators_in(x["expression"]) + gen._leaf_idents(x["expression"])) for x in population if x.get("expression") != expr]
+        if not others: return 1.0
+        sims = [len(a & b) / max(1, len(a | b)) for b in others]
+        return 1.0 - max(sims)
+
+
+def _attach_regime_evidence(item: dict, protocol: dict, source: dict | None = None) -> dict:
+    """Attach existing independent-regime evidence without making any BRAIN/PnL call."""
+    policy = str(protocol.get("regime_policy") or "observe").lower()
+    region = str(protocol.get("region") or "")
+    if policy == "off" or not region:
+        return item
+    if source is None:
+        try:
+            source = market_regimes.active_series(region=region, instrument=str(protocol.get("instrument") or "EQUITY"))
+        except Exception:
+            source = None
+    if not source:
+        item["market_regime_evidence"] = {"status": "unavailable", "reason": "no active independent benchmark source"}
+        return item
+    try:
+        fp = core_candidate_fingerprint(str(item.get("expression") or ""))
+        evidence = market_regimes.candidate_profile(fp, region=str(protocol.get("region") or ""),
+                                                    instrument=str(protocol.get("instrument") or "EQUITY"), source=source)
+    except Exception as exc:
+        evidence = {"status": "unknown", "reason": str(exc), "source": source}
+    item["market_regime_evidence"] = {k:v for k,v in evidence.items() if k not in {"value"}}
+    item["market_regime_profile"] = dict(evidence.get("profile") or {}) if evidence.get("status") == "available" else {}
+    return item
+
+
+def _regime_pair_complementarity(a: dict, b: dict) -> float | None:
+    if not a or not b:
+        return None
+    out = market_regimes.regime_complementarity({"a": a, "b": b})
+    if not out.get("available"):
+        return None
+    return float(out.get("mean_regime_complementarity"))
+
+
+def _regime_preserving_selection(prepared: list[dict], base: list[dict], n: int, protocol: dict, source: dict | None) -> tuple[list[dict], dict]:
+    """Preserve already-measured regime-complementary parents without inventing missing evidence.
+
+    This layer never triggers new PnL calls.  Unknown candidates remain eligible through the base
+    quality/DNA selector; only candidates with evidence from the active independent benchmark can
+    receive a regime-complementarity preservation slot.
+    """
+    policy = str(protocol.get("regime_policy") or "observe").lower()
+    if policy not in {"off", "observe", "balanced", "complementary"}:
+        policy = "observe"
+    requested = max(0.0, min(1.0, float(protocol.get("regime_pressure", 0.30) or 0.0)))
+    effective = 0.0 if policy in {"off", "observe"} else (max(0.60, requested) if policy == "complementary" else min(0.60, requested))
+    measured = [x for x in prepared if (x.get("market_regime_profile") or {})]
+    labels = sorted({k for x in measured for k in (x.get("market_regime_profile") or {})})
+    meta = {"policy": policy, "requested_pressure": requested, "effective_pressure": effective,
+            "active_source": source or {"status": "unavailable"}, "measured_candidates": len(measured),
+            "unknown_candidates": max(0, len(prepared)-len(measured)), "regime_labels": labels,
+            "regime_preserved": 0, "note": "Regime preservation uses only previously measured independent-benchmark evidence; unknown evidence is never treated as poor performance."}
+    if effective <= 0 or len(measured) < 2 or n <= 1:
+        return base[:n], meta
+    slots = min(len(measured), n, max(1, int(round(n * effective))))
+    qualities = [float(x.get("_research_quality", 0.0) or 0.0) for x in measured]
+    qmin, qmax = min(qualities), max(qualities)
+    def qnorm(x):
+        q = float(x.get("_research_quality", 0.0) or 0.0)
+        return 1.0 if qmax <= qmin else (q-qmin)/(qmax-qmin)
+    denom = max(1, len(labels))
+    chosen: list[dict] = []
+    remaining = list(measured)
+    while remaining and len(chosen) < slots:
+        best = None; best_score = -1e18
+        for item in remaining:
+            profile = item.get("market_regime_profile") or {}
+            coverage = len(profile)/denom
+            if not chosen:
+                comp = 0.5
+            else:
+                vals = [_regime_pair_complementarity(profile, x.get("market_regime_profile") or {}) for x in chosen]
+                vals = [v for v in vals if v is not None]
+                comp = (sum(vals)/len(vals)) if vals else 0.5
+            regime_term = 0.70*comp + 0.30*coverage
+            score = (1.0-effective)*qnorm(item) + effective*regime_term
+            if score > best_score or (score == best_score and str(item.get("expression")) < str((best or {}).get("expression"))):
+                best, best_score = item, score
+        chosen.append(best); remaining.remove(best)
+    out=[]; seen=set()
+    for item in chosen + base:
+        expr=item.get("expression")
+        if expr in seen: continue
+        seen.add(expr); out.append(item)
+        if len(out) >= n: break
+    meta["regime_preserved"] = len(chosen)
+    meta["selected_with_regime_evidence"] = sum(1 for x in out if x.get("market_regime_profile"))
+    return out, meta
+
+
+def _diversity_policy(protocol: dict, population: list[dict]) -> tuple[str, float, dict]:
+    policy = str(protocol.get("diversity_policy") or "balanced").lower()
+    if policy not in {"performance", "balanced", "novelty"}:
+        policy = "balanced"
+    requested = max(0.0, min(1.0, float(protocol.get("novelty_pressure", 0.35) or 0.0)))
+    try:
+        report = dna_diversity.diversity_report([x["expression"] for x in population])
+    except Exception:
+        report = {"count": len(population), "family_concentration": 0.0, "unique_families": 0}
+    concentration = float(report.get("family_concentration", 0.0) or 0.0)
+    if policy == "performance":
+        effective = 0.0
+    elif policy == "novelty":
+        effective = max(0.65, requested)
+    else:
+        # Increase exploration only when one structural family is taking over. This is deliberately
+        # bounded: diversity preserves options; it never replaces evidence as the objective.
+        effective = min(0.75, max(requested, requested + max(0.0, concentration - 0.45) * 0.8))
+    return policy, effective, report
+
+
+def _select_research_parents(rows: list[dict], n: int, protocol: dict) -> tuple[list[dict], dict]:
+    if not rows or n <= 0:
+        return [], {"policy": str(protocol.get("diversity_policy") or "balanced"), "effective_pressure": 0.0}
+    policy, pressure, report = _diversity_policy(protocol, rows)
+    regime_source = None
+    regime_region = str(protocol.get("region") or "")
+    if regime_region and str(protocol.get("regime_policy") or "observe").lower() != "off":
+        try:
+            regime_source = market_regimes.active_series(region=regime_region,
+                                                         instrument=str(protocol.get("instrument") or "EQUITY"))
+        except Exception:
+            regime_source = None
+    prepared = []
+    for row in rows:
+        item = dict(row)
+        try:
+            item["_dna_vector"] = build_alpha_dna(item["expression"])[1]
+        except Exception:
+            item["_dna_vector"] = xrepo.structural_features(item["expression"])[1]
+        rank = max(0, int(item.get("pareto_rank", 999)))
+        fit = float(item.get("fitness", 0.0) or 0.0)
+        risk = float((item.get("memory") or {}).get("risk", 0.0) or 0.0)
+        memory_mode = str(protocol.get("memory_policy") or "adaptive").lower()
+        risk_penalty = 0.0 if memory_mode == "observe" else 0.25 * risk
+        item["_research_quality"] = 1.0 / (1.0 + rank) + 0.05 * fit - risk_penalty
+        _attach_regime_evidence(item, protocol, regime_source)
+        prepared.append(item)
+    base = dna_diversity.select_hybrid(prepared, min(n, len(prepared)),
+        score_key="_research_quality", vector_key="_dna_vector", diversity_weight=pressure)
+    picked, regime_meta = _regime_preserving_selection(prepared, base, min(n, len(prepared)), protocol, regime_source)
+    for item in picked:
+        item.pop("_dna_vector", None); item.pop("_research_quality", None)
+    meta = {"policy": policy, "requested_pressure": float(protocol.get("novelty_pressure", 0.35) or 0.0),
+            "effective_pressure": pressure, "family_concentration": report.get("family_concentration", 0.0),
+            "unique_families": report.get("unique_families", 0), "population": report.get("count", len(rows)),
+            "regime": regime_meta}
+    return picked, meta
 
 
 def _dominates(a: dict, b: dict) -> bool:
@@ -761,20 +1092,30 @@ def _dominates(a: dict, b: dict) -> bool:
 
 
 def _pareto(pop: list[dict]) -> list[dict]:
-    remaining = list(pop); ranked = []; rank = 0
-    while remaining:
-        front = [x for x in remaining if not any(_dominates(y, x) for y in remaining if y is not x)]
-        for x in front: x["pareto_rank"] = rank
-        ranked.extend(front); remaining = [x for x in remaining if x not in front]; rank += 1
-    keys = ("fitness", "sharpe", "stability", "novelty", "turnover", "drawdown", "correlation", "complexity")
-    bounds = {k: (min(float(x.get(k, 0)) for x in ranked), max(float(x.get(k, 0)) for x in ranked)) for k in keys}
-    def norm(x, k):
-        lo, hi = bounds[k]
-        return 0.5 if hi == lo else (float(x.get(k, 0)) - lo) / (hi - lo)
-    for x in ranked:
-        x["selection_score"] = (2 * norm(x, "fitness") + norm(x, "sharpe") + norm(x, "stability") + norm(x, "novelty")
-                                - norm(x, "turnover") - norm(x, "drawdown") - norm(x, "correlation") - norm(x, "complexity"))
-    return sorted(ranked, key=lambda x: (x["pareto_rank"], -x["selection_score"]))
+    """True Pareto sorting with diversity-preserving NSGA selection.
+
+    NSGA-II crowding is used for ordinary objectives; NSGA-III reference-point niching is
+    used when the archive is large enough for many-objective selection.  `selection_score`
+    remains for backwards-compatible UI sorting but is now a transparent diversity score.
+    """
+    if not pop: return []
+    objectives = [("fitness", True), ("sharpe", True), ("stability", True), ("novelty", True),
+                  ("turnover", False), ("drawdown", False), ("correlation", False), ("complexity", False)]
+    ranked = nsga3_select(pop, len(pop), objectives, divisions=3) if len(pop) >= 24 else nsga2_select(pop, len(pop), objectives)
+    for row in ranked:
+        cd = row.get("crowding_distance", 0.0)
+        # NSGA-II uses +inf internally for boundary points. FastAPI/Starlette correctly rejects
+        # non-finite JSON numbers, so normalize the API/checkpoint representation while preserving
+        # boundary priority through the same large finite sentinel used by selection_score.
+        try:
+            finite_cd = float(cd or 0.0)
+        except (TypeError, ValueError):
+            finite_cd = 0.0
+        if not math.isfinite(finite_cd):
+            finite_cd = 1e9
+        row["crowding_distance"] = finite_cd
+        row["selection_score"] = finite_cd
+    return sorted(ranked, key=lambda x: (x.get("pareto_rank", 999), -x.get("selection_score", 0.0), -float(x.get("fitness", 0.0))))
 
 
 def _save_generation(run_id: int, generation: int, pop: list[dict], survivors: set[str]):
@@ -785,7 +1126,7 @@ def _save_generation(run_id: int, generation: int, pop: list[dict], survivors: s
         for x in pop:
             db.add(M.EvolutionIndividual(run_id=run_id, generation=generation, expression=x["expression"],
                     parent_expression=x.get("parent", ""), mutation=x.get("mutation", ""),
-                    metrics_json=json.dumps(x), pareto_rank=x.get("pareto_rank", 999),
+                    metrics_json=json.dumps(_json_safe(x), allow_nan=False), pareto_rank=x.get("pareto_rank", 999),
                     survived=x["expression"] in survivors))
         db.commit()
 
@@ -799,12 +1140,16 @@ def _genetic_settings(candidate: dict, protocol: dict, lineage: dict, ordinal: i
     """
     direction = protocol.get("direction") or {}
     universes = list(protocol.get("universes") or [protocol.get("universe", "TOP3000")])
-    neutralizations = list(protocol.get("neutralizations") or ["INDUSTRY"])
+    neutralizations = _evolution_neutralizations(protocol)
+    if not neutralizations:
+        raise RuntimeError("Evolution requires at least one neutralization other than NONE.")
     decays = list(direction.get("decay_values") or [protocol.get("decay", 4)])
     truncations = list(direction.get("truncation_values") or [protocol.get("truncation", .08)])
     parent = lineage.get(candidate.get("parent") or "", {}).get("settings")
     if parent:
         settings = dict(parent)
+        if str(settings.get("neutralization") or "").upper() == "NONE" or settings.get("neutralization") not in neutralizations:
+            settings["neutralization"] = _balanced_neutralization(neutralizations, ordinal, int(protocol.get("random_seed", 0) or 0))
         gene = ordinal % 4
         pools = [universes, neutralizations, decays, truncations]
         names = ["universe", "neutralization", "decay", "truncation"]
@@ -814,13 +1159,185 @@ def _genetic_settings(candidate: dict, protocol: dict, lineage: dict, ordinal: i
         if choices: settings[names[gene]] = choices[(ordinal // 4) % len(choices)]
         return settings
     return {"universe": universes[ordinal % len(universes)],
-            "neutralization": neutralizations[(ordinal * 2 + ordinal // 3) % len(neutralizations)],
+            "neutralization": _balanced_neutralization(neutralizations, ordinal, int(protocol.get("random_seed", 0) or 0)),
             "decay": decays[(ordinal * 3 + ordinal // 5) % len(decays)],
             "truncation": truncations[(ordinal * 5 + ordinal // 7) % len(truncations)]}
 
 
+
+def _adaptive_candidates(parents: list[str], fields: list[dict], wanted: int, evaluated: set[str],
+                         max_ops: int, categories: dict, direction: dict, archive: dict[str,dict],
+                         rng: random.Random, bandit: ThompsonBandit, generation: int, *,
+                         search_profile: str = "live", telemetry: dict | None = None) -> list[dict]:
+    """Portfolio-search proposal layer.
+
+    ``preview`` is deliberately bounded: it has no observed performance evidence yet, so deep
+    local search is wasted CPU and can make a request for 120 visible candidates imply thousands
+    of hidden mutations. ``live`` keeps the deeper settings because real BRAIN fitness can justify
+    exploitation.  ``telemetry`` exposes the hidden proposal work to the UI/tests.
+    """
+    if wanted <= 0:return []
+    profile=str(search_profile or "live").lower()
+    preview_mode=profile=="preview"
+    fast_live=profile in {"fast", "live_fast"}
+    balanced_live=profile in {"balanced", "live_balanced"}
+    stats=telemetry if telemetry is not None else {}
+    stats.setdefault("proposal_attempts",0);stats.setdefault("neighbor_expansions",0)
+    stats.setdefault("strategy_attempts",{});stats.setdefault("accepted",0);stats.setdefault("fallback_accepted",0)
+    # Fit a conservative surrogate only on actually observed fitness.
+    model=EnsembleSurrogate(members=3 if preview_mode else (5 if fast_live else 7),
+                            k=3 if preview_mode or fast_live else 5,seed=rng.randrange(1_000_000))
+    train=[]
+    for expr,row in archive.items():
+        if row.get("fitness") is not None:
+            train.append((xrepo.structural_features(expr)[1],float(row.get("fitness") or 0.0)))
+    if train:model.fit([x for x,_ in train],[y for _,y in train])
+    archive_rows=list(archive.values())
+    score_cache:dict[str,float]={}
+    def score_expr(expr:str)->float:
+        key=expression_hash(expr)
+        if key in score_cache:return score_cache[key]
+        vec=xrepo.structural_features(expr)[1]
+        if train:score=model.ucb(vec,beta=1.25)
+        else:score=_novelty(expr,archive_rows) - .02*_complexity(expr) if archive_rows else -.02*_complexity(expr)
+        score_cache[key]=float(score);return float(score)
+    neighbor_cache:dict[str,list[str]]={}
+    neighbor_width=4 if preview_mode else (5 if fast_live else (6 if balanced_live else 8))
+    def neighbors(expr:str):
+        key=expression_hash(expr)
+        if key in neighbor_cache:return neighbor_cache[key]
+        out=[]
+        for _ in range(neighbor_width):
+            stats["neighbor_expansions"]+=1
+            mate=rng.choice(parents) if parents else expr
+            child,_mutation=_mutate(expr,fields,rng,mate,direction)
+            if child!=expr:out.append(child)
+        rows=list(dict.fromkeys(out));neighbor_cache[key]=rows;return rows
+    arms=["typed_gp","beam","hill","anneal","tabu","mcts"]
+    rows=[];seen={expression_hash(x) for x in evaluated}
+    # Preview gets a hard hidden-work ceiling.  Live search intentionally gets a larger budget.
+    max_attempts=max(wanted, wanted*(8 if preview_mode else (10 if fast_live else (14 if balanced_live else 20))))
+    attempts=0
+    while len(rows)<wanted and attempts<max_attempts:
+        attempts+=1;stats["proposal_attempts"]+=1;arm=bandit.choose();parent=rng.choice(parents)
+        stats["strategy_attempts"][arm]=int(stats["strategy_attempts"].get(arm,0))+1
+        try:
+            if arm=="typed_gp":
+                child,mutation=_mutate(parent,fields,rng,rng.choice(parents),direction)
+            elif arm=="beam":
+                width = 2 if preview_mode else (3 if fast_live else 4)
+                depth = 1 if preview_mode or fast_live else 2
+                opts=beam_search(parent,neighbors,score_expr,width=width,depth=depth)
+                child=max(opts,key=score_expr) if opts else parent;mutation="beam search"
+            elif arm=="hill":
+                steps = 2 if preview_mode else (3 if fast_live else (4 if balanced_live else 6))
+                child=hill_climb(parent,neighbors,score_expr,steps=steps);mutation="hill climb"
+            elif arm=="anneal":
+                steps = 4 if preview_mode else (8 if fast_live else (11 if balanced_live else 15))
+                child=simulated_annealing(parent,neighbors,score_expr,steps=steps,
+                                          temp=.55 if preview_mode else .7,cooling=.82 if preview_mode else .9,rng=rng)
+                mutation="simulated annealing"
+            elif arm=="tabu":
+                steps = 3 if preview_mode else (5 if fast_live else (7 if balanced_live else 10))
+                tenure = 2 if preview_mode else (3 if fast_live else 5)
+                child=tabu_search(parent,neighbors,score_expr,steps=steps,tenure=tenure);mutation="tabu search"
+            else:
+                iterations = 5 if preview_mode else (8 if fast_live else (12 if balanced_live else 18))
+                max_depth = 4 if preview_mode else (8 if fast_live else (12 if balanced_live else 16))
+                child=monte_carlo_tree_search(parent,neighbors,score_expr,iterations=iterations,
+                    exploration=1.0 if preview_mode else 1.1,rng=rng,max_depth=max_depth);mutation="MCTS"
+            child=canonical(child);key=expression_hash(child)
+        except Exception:
+            continue
+        if child==parent or key in seen:continue
+        detail=candidate_diagnostics([{"expression":child,"parent":parent,"mutation":mutation,"strategy":arm,
+                                       "birth_generation":generation}],fields,max_ops,categories,direction)
+        direction.setdefault("rejection_ledger",[]).extend(detail["rejected"])
+        if detail["accepted"]:
+            row=detail["accepted"][0];row["strategy"]=arm;row["birth_generation"]=generation
+            rows.append(row);seen.add(key);stats["accepted"]+=1
+    # Deterministic systematic GP fills holes. Preview limits fallback construction to the exact
+    # missing count and therefore never expands another deep local-search tree just to fill output.
+    if len(rows)<wanted:
+        missing=wanted-len(rows)
+        fallback=_build_unique_population(parents,fields,missing,generation*max(1,wanted),
+                                          evaluated | set(r["expression"] for r in rows),
+                                          max_ops,categories,direction,rng)
+        for r in fallback:
+            r["strategy"]="typed_gp";r["birth_generation"]=generation;rows.append(r)
+            stats["fallback_accepted"]+=1
+    return rows[:wanted]
+
+def _tpe_settings(protocol:dict, archive:dict[str,dict], count:int, seed:int)->list[dict]:
+    direction=protocol.get("direction") or {}
+    # Neutralization is intentionally excluded from TPE.  Evolution treats every usable
+    # neutralization with equal prior importance and assigns it via balanced rotation below.
+    space={"universe":list(protocol.get("universes") or [protocol.get("universe","TOP3000")]),
+           "decay":list(direction.get("decay_values") or [protocol.get("decay",4)]),
+           "truncation":list(direction.get("truncation_values") or [protocol.get("truncation",.08)])}
+    tpe=TPEOptimizer(space,seed=seed)
+    for row in archive.values():
+        st=row.get("settings") or {}
+        if st and row.get("fitness") is not None:tpe.observe(st,float(row.get("fitness") or 0.0))
+    return [tpe.suggest() for _ in range(max(0,count))]
+
+def _live_settings_batch(protocol: dict, archive: dict[str, dict], count: int, seed: int) -> list[dict]:
+    """Choose live settings while giving every non-NONE neutralization equal importance.
+
+    TPE may optimize universe/decay/truncation, but neutralization is assigned separately with a
+    deterministic round-robin schedule.  Fast uses one neutralization/settings group per generation;
+    Balanced uses up to two; Deep balances neutralization across individual candidates.  Because the
+    caller advances ``seed`` each generation, Fast/Balance rotate through the entire neutralization
+    pool instead of permanently privileging the first regional option.
+    """
+    if count <= 0:
+        return []
+    profile = str(protocol.get("speed_profile") or (protocol.get("direction") or {}).get("live_search_profile") or "fast").lower()
+    neutralizations = _evolution_neutralizations(protocol)
+    if not neutralizations:
+        raise RuntimeError("Evolution requires at least one neutralization other than NONE.")
+    raw = _tpe_settings(protocol, archive, max(count, 2), seed)
+    offset = int(seed) % len(neutralizations)
+    if profile == "deep":
+        rows: list[dict] = []
+        for i in range(count):
+            row = dict(raw[i % len(raw)]) if raw else {
+                "universe": (protocol.get("universes") or [protocol.get("universe", "TOP3000")])[0],
+                "decay": int(protocol.get("decay", 4)),
+                "truncation": float(protocol.get("truncation", .08)),
+            }
+            row["neutralization"] = neutralizations[(offset + i) % len(neutralizations)]
+            rows.append(row)
+        return rows
+    universes = list(protocol.get("universes") or [protocol.get("universe", "TOP3000")])
+    pilot_u = universes[0]
+    group_limit = 1 if profile == "fast" else min(2, len(neutralizations), count)
+    anchors: list[dict] = []
+    seen: set[tuple] = set()
+    for suggestion in raw:
+        row = dict(suggestion); row["universe"] = pilot_u
+        key = (int(row.get("decay", protocol.get("decay", 4))),
+               float(row.get("truncation", protocol.get("truncation", .08))))
+        if key in seen:
+            continue
+        seen.add(key); anchors.append(row)
+        if len(anchors) >= group_limit:
+            break
+    while len(anchors) < group_limit:
+        anchors.append({"universe": pilot_u,
+                        "decay": int(protocol.get("decay", 4)),
+                        "truncation": float(protocol.get("truncation", .08))})
+    for i, row in enumerate(anchors):
+        row["neutralization"] = neutralizations[(offset + i) % len(neutralizations)]
+    return [dict(anchors[i % len(anchors)]) for i in range(count)]
+
+
 def run_evolution(*, run_id: int, protocol: dict, progress, should_cancel) -> dict:
     """Run a deterministic search with pilot evaluation and preset-based promotion."""
+    protocol = dict(protocol)
+    protocol["neutralizations"] = _evolution_neutralizations(protocol)
+    if not protocol["neutralizations"]:
+        raise RuntimeError("Evolution requires at least one neutralization other than NONE.")
     random_seed = int(protocol.get("random_seed", run_id))
     rng = random.Random(random_seed)
     saved: dict = {}
@@ -846,6 +1363,12 @@ def run_evolution(*, run_id: int, protocol: dict, progress, should_cancel) -> di
     categories = dict(protocol.get("categories") or {})
     categories.update({f["id"]: f.get("category", "") for f in fields if f.get("category")})
     protocol["categories"] = categories; protocol["effective_field_count"] = len(fields)
+    memory_policy = str(protocol.get("memory_policy") or "adaptive").lower()
+    if memory_policy not in {"observe", "adaptive", "avoid_failed"}: memory_policy = "adaptive"
+    memory_min_evidence = max(1, int(protocol.get("memory_min_evidence", 3) or 3))
+    memory_fail_threshold = max(0.0, min(1.0, float(protocol.get("memory_fail_threshold", .80) or .80)))
+    memory_index = research_memory.failure_index(region=protocol.get("region", ""), delay=protocol.get("delay"),
+        min_evidence=memory_min_evidence, fail_threshold=memory_fail_threshold)
     seeds = list(dict.fromkeys(e.strip() for e in protocol["expressions"] if e.strip()))
     checked = gen.validate_expressions(seeds, fields, max_ops, multi_field=True)
     max_fields = int((protocol.get("direction") or {}).get("max_fields_per_expression", 2))
@@ -867,11 +1390,42 @@ def run_evolution(*, run_id: int, protocol: dict, progress, should_cancel) -> di
     start_generation = int(saved.get("next_generation", 0))
     if saved.get("rng_state"):
         rng.setstate(_tuple_tree(saved["rng_state"]))
+    search_arms=["typed_gp","beam","hill","anneal","tabu","mcts"]
+    bandit=ThompsonBandit(search_arms,state=saved.get("strategy_state") or {},seed=random_seed + 17)
+    last_pilot_checkpoint: dict = {}
+
+    def save_pilot_checkpoint(next_generation: int, *, pending_generation: int | None = None,
+                              pending_candidates: list[dict] | None = None,
+                              pending_group_index: int = 0, pending_rows: list[dict] | None = None) -> None:
+        payload = {"phase": "pilot", "next_generation": next_generation,
+            "evaluated": sorted(evaluated), "parents": parents, "used_budget": used_budget,
+            "history": history, "archive": archive, "evidence": evidence, "lineage": lineage,
+            "final": final, "strategy_state": bandit.snapshot(), "rng_state": rng.getstate()}
+        if pending_generation is not None:
+            payload.update({"pending_generation": int(pending_generation),
+                "pending_candidates": pending_candidates or [],
+                "pending_group_index": int(pending_group_index),
+                "pending_rows": pending_rows or []})
+        last_pilot_checkpoint.clear(); last_pilot_checkpoint.update(_json_safe(payload))
+        _checkpoint(run_id, payload)
 
     def simulate(expressions: list[str], universe: str, neutralization: str,
-                 decay: int | None = None, truncation: float | None = None) -> list[dict]:
+                 decay: int | None = None, truncation: float | None = None,
+                 status_prefix: str = "BRAIN evaluation") -> list[dict]:
         nonlocal used_budget
         if not expressions: return []
+        base_budget = used_budget
+        def nested_progress(**kw):
+            details = {k: kw[k] for k in ("batch_total", "batch_complete", "batch_active",
+                       "batch_queued", "batch_failed", "longest_active_seconds",
+                       "inflight_configs", "queued_configs", "worker_total", "worker_active",
+                       "configs_succeeded", "configs_failed", "configs_retried", "configs_recovered",
+                       "throughput_per_min", "avg_batch_seconds", "effective_batch_size",
+                       "effective_concurrency", "resource_profile", "throttle_events", "wave_count") if k in kw}
+            inner = str(kw.get("message") or "").strip()
+            msg = status_prefix + (f" · {inner}" if inner else "")
+            progress(total=budget, done=base_budget, message=msg,
+                     phase=kw.get("phase") or "brain_poll", **details)
         result = sim.run_simulation(expressions=expressions, region=protocol["region"],
             delay=protocol["delay"], instrument=protocol["instrument"], universes=[universe],
             neutralizations=[neutralization], decay=protocol["decay"] if decay is None else decay,
@@ -882,8 +1436,8 @@ def run_evolution(*, run_id: int, protocol: dict, progress, should_cancel) -> di
             min_fitness=sim.gate_thresholds(protocol["delay"])["fitness"], max_corr=.70, tag="",
             winner_tag="", winner_color="GREEN", tag_winners_above=1.0,
             check_submission=protocol.get("correlation_checks", False), get_pnl=False, get_stats=False,
-            progress=lambda **k: None, should_cancel=should_cancel)
-        used_budget += int(result.get("configs", len(expressions)))
+            reuse_cache=True, progress=nested_progress, should_cancel=should_cancel)
+        used_budget += int(result.get("fresh_calls", result.get("configs", len(expressions))))
         return result.get("results", [])
 
     try:
@@ -892,16 +1446,30 @@ def run_evolution(*, run_id: int, protocol: dict, progress, should_cancel) -> di
         for generation in range(start_generation, planned_generations):
             if should_cancel() or len(evaluated) >= candidate_target: break
             wanted = min(pop_size, candidate_target - len(evaluated))
-            if planned_population:
-                candidates = [dict(x) for x in planned_population
-                    if int(x.get("generation", 1)) == generation + 1 and x["expression"] not in evaluated][:wanted]
+            resuming_pending = int(saved.get("pending_generation", -1)) == generation and bool(saved.get("pending_candidates"))
+            memory_meta = {"policy": memory_policy, "considered": 0, "selected": 0, "known": 0, "flagged": 0, "avoided": 0}
+            if resuming_pending:
+                candidates = [dict(x) for x in saved.get("pending_candidates", [])
+                              if x.get("expression") not in evaluated][:wanted]
+                memory_meta.update({"considered": len(candidates), "selected": len(candidates), "resumed": True})
+            elif planned_population:
+                pool = [dict(x) for x in planned_population
+                    if int(x.get("generation", 1)) == generation + 1 and x["expression"] not in evaluated]
+                candidates, memory_meta = research_memory.select_with_failure_memory(pool, wanted, index=memory_index, policy=memory_policy)
             else:
-                candidates = _build_unique_population(parents, fields, wanted, generation * pop_size,
-                    evaluated, max_ops, categories, protocol.get("direction") or {}, rng)
+                live_profile = str(protocol.get("speed_profile") or (protocol.get("direction") or {}).get("live_search_profile") or "fast")
+                proposal_wanted = wanted if memory_policy == "observe" or not memory_index else min(max(wanted * 2, wanted + 8), max(wanted, pop_size * 3))
+                pool = _adaptive_candidates(parents, fields, proposal_wanted, evaluated, max_ops, categories,
+                    protocol.get("direction") or {}, archive, rng, bandit, generation, search_profile=live_profile)
+                pool = [c for c in pool if c["expression"] not in evaluated]
+                candidates, memory_meta = research_memory.select_with_failure_memory(pool, wanted, index=memory_index, policy=memory_policy)
             candidates = [c for c in candidates if c["expression"] not in evaluated][:wanted]
             if not candidates: break
-            for index, candidate in enumerate(candidates):
-                candidate["settings"] = _genetic_settings(candidate, protocol, lineage, len(evaluated) + index)
+            # TPE learns useful settings jointly with expression search. Before enough history exists it explores uniformly.
+            if not resuming_pending:
+                settings_batch=_live_settings_batch(protocol,archive,len(candidates),random_seed + generation*1009)
+                for index, candidate in enumerate(candidates):
+                    candidate["settings"] = settings_batch[index] if index < len(settings_batch) else _genetic_settings(candidate, protocol, lineage, len(evaluated) + index)
             rejected_total = len((protocol.get("direction") or {}).get("rejection_ledger") or [])
             progress(total=budget, done=used_budget,
                 message=f"Generation {generation + 1}/{planned_generations}: simulating {len(candidates)} accepted candidates",
@@ -909,31 +1477,81 @@ def run_evolution(*, run_id: int, protocol: dict, progress, should_cancel) -> di
                 target_candidates=candidate_target, generated_candidates=len(evaluated) + len(candidates),
                 accepted_candidates=len(candidates), rejected_candidates=rejected_total,
                 simulated_candidates=len(evaluated))
-            rows = []
+            rows = list(saved.get("pending_rows", [])) if resuming_pending else []
             setting_groups: dict[tuple, list[str]] = {}
             for candidate in candidates:
                 settings = candidate["settings"]
                 key = (settings["universe"], settings["neutralization"], int(settings["decay"]), float(settings["truncation"]))
                 setting_groups.setdefault(key, []).append(candidate["expression"])
-            for (universe, neutralization, decay, truncation), expressions in setting_groups.items():
-                rows.extend(simulate(expressions, universe, neutralization, decay, truncation))
+            resume_group_index = int(saved.get("pending_group_index", 0)) if resuming_pending else 0
+            # Persist the exact generated candidates/settings before the first external BRAIN call.
+            # A restart therefore resumes this generation rather than regenerating a different one.
+            save_pilot_checkpoint(generation, pending_generation=generation, pending_candidates=candidates,
+                                  pending_group_index=resume_group_index, pending_rows=rows)
+            completed_groups = resume_group_index
+            for group_zero, ((universe, neutralization, decay, truncation), expressions) in enumerate(setting_groups.items()):
+                if group_zero < resume_group_index:
+                    continue
+                group_index = group_zero + 1
+                rows.extend(simulate(expressions, universe, neutralization, decay, truncation,
+                    status_prefix=f"Generation {generation + 1}/{planned_generations} · settings group {group_index}/{len(setting_groups)}"))
+                completed_groups = group_index
+                save_pilot_checkpoint(generation, pending_generation=generation, pending_candidates=candidates,
+                                      pending_group_index=completed_groups, pending_rows=rows)
+                if should_cancel() and completed_groups < len(setting_groups):
+                    break
+            if should_cancel() and completed_groups < len(setting_groups):
+                break
             for candidate in candidates:
                 expr = candidate["expression"]
                 evaluated.add(expr); evidence.setdefault(expr, []).extend([r for r in rows if r.get("expr") == expr])
                 lineage[expr] = candidate
                 archive[expr] = _aggregate(evidence[expr], expr, candidate["parent"], candidate["mutation"])
                 archive[expr]["settings"] = candidate["settings"]
+                archive[expr]["strategy"] = candidate.get("strategy", "typed_gp")
+                archive[expr]["memory"] = candidate.get("memory", {})
+                archive[expr]["birth_generation"] = int(candidate.get("birth_generation", generation))
+                archive[expr]["age"] = max(0,generation-archive[expr]["birth_generation"])
+                # Bandit reward is bounded and derived only from observed outcomes.
+                fit=float(archive[expr].get("fitness") or 0.0);passed=float(archive[expr].get("passed_configs") or 0)>0
+                reward=max(0.0,min(1.0,(fit+1.0)/4.0 + (0.25 if passed else 0.0)))
+                bandit.update(candidate.get("strategy","typed_gp"),reward)
+                try:
+                    xrepo.lineage(expr, candidate.get("parent", ""), experiment_id=protocol.get("experiment_id", ""),
+                                  strategy=candidate.get("strategy","typed_gp"), operation=candidate.get("mutation", ""),
+                                  payload={"generation": generation, "settings": candidate.get("settings", {})})
+                except Exception:
+                    pass
             combined = list(archive.values())
-            for item in combined: item["novelty"] = _novelty(item["expression"], combined)
-            final = _pareto(combined); parents = [x["expression"] for x in final[:elite_n]]
+            for item in combined:
+                item["novelty"] = _novelty(item["expression"], combined)
+                item["age"] = max(0,generation-int(item.get("birth_generation",generation)))
+            final = _pareto(combined)
+            # Age layers plus ring-island migration keep one early family from taking over the whole search.
+            age_pool=age_layered(final,max(elite_n,min(len(final),elite_n*2)),score_key="fitness")
+            islands=[[],[],[]]
+            for item in age_pool:islands[int(expression_hash(item["expression"]),16)%3].append(item)
+            migrated=island_migrate(islands,migrants=1,score_key="fitness")
+            parent_rows=[];seen_parent=set()
+            for island in migrated:
+                for item in island:
+                    if item["expression"] not in seen_parent:parent_rows.append(item);seen_parent.add(item["expression"])
+            parent_rows=sorted(parent_rows,key=lambda x:(x.get("pareto_rank",999),-float(x.get("fitness",0) or 0)))
+            selected_parents, diversity_meta = _select_research_parents(parent_rows or final, elite_n, protocol)
+            parents=[x["expression"] for x in (selected_parents or final[:elite_n])]
             scored = [archive[c["expression"]] for c in candidates]
             _save_generation(run_id, generation, scored, set(parents))
             history.append({"generation": generation + 1, "stage": "pilot", "evaluated": len(scored),
-                            "survivors": final[:elite_n]})
-            _checkpoint(run_id, {"phase": "pilot", "next_generation": generation + 1,
-                "evaluated": sorted(evaluated), "parents": parents, "used_budget": used_budget,
-                "history": history, "archive": archive, "evidence": evidence, "lineage": lineage,
-                "final": final, "rng_state": rng.getstate()})
+                            "survivors": final[:elite_n], "parent_selection": diversity_meta,
+                            "memory_selection": memory_meta})
+            # Simulations above have now written normalized trials. Refresh the failure index so a
+            # family repeatedly failing in this run can influence later proposal waves as measured evidence.
+            memory_index = research_memory.failure_index(region=protocol.get("region", ""), delay=protocol.get("delay"),
+                min_evidence=memory_min_evidence, fail_threshold=memory_fail_threshold)
+            save_pilot_checkpoint(generation + 1)
+            # Only the checkpoint persisted above is authoritative after a completed generation.
+            # Clear the in-memory resume marker so later generations cannot reuse stale pending rows.
+            saved = {}
             progress(total=budget, done=used_budget,
                 log=f"generation {generation + 1}: {len(scored)} new; {len(evaluated)}/{candidate_target} unique candidates",
                 generation=generation + 1, generation_total=planned_generations,
@@ -950,7 +1568,16 @@ def run_evolution(*, run_id: int, protocol: dict, progress, should_cancel) -> di
             promote_n = max(elite_n, math.ceil(len(evaluated) / 3))
         elif remaining_configs and preset["robustness"] == "full":
             promote_n = max(elite_n, math.ceil(len(evaluated) / 2))
-        promoted = [x["expression"] for x in final[:min(len(final), promote_n)]]
+        # Explicit racing step: pilot survivors are promoted through successive halving rather
+        # than an arbitrary slice. Pareto rank remains primary; selection_score/fitness break ties.
+        if promote_n and final:
+            from app.experiment_core.algorithms import successive_halving
+            racing=list(final)
+            while len(racing)>promote_n:
+                racing=successive_halving(racing,lambda x: -1000*float(x.get("pareto_rank",999)) + float(x.get("selection_score",x.get("fitness",0))),eta=2,min_keep=promote_n)
+            promoted=[x["expression"] for x in racing[:promote_n]]
+        else:
+            promoted=[]
         robustness_start = int(saved.get("robustness_index", 0)) if saved.get("phase") == "robustness" else 0
         robustness_done = robustness_start
         for index, (universe, neutralization) in enumerate(remaining_configs):
@@ -964,8 +1591,9 @@ def run_evolution(*, run_id: int, protocol: dict, progress, should_cancel) -> di
                 inherited = lineage.get(expr, {}).get("settings") or {}
                 key = (int(inherited.get("decay", protocol["decay"])), float(inherited.get("truncation", protocol["truncation"])))
                 promoted_groups.setdefault(key, []).append(expr)
-            for (decay, truncation), expressions in promoted_groups.items():
-                rows.extend(simulate(expressions, universe, neutralization, decay, truncation))
+            for group_index, ((decay, truncation), expressions) in enumerate(promoted_groups.items(), 1):
+                rows.extend(simulate(expressions, universe, neutralization, decay, truncation,
+                    status_prefix=f"Robustness {index + 1}/{len(remaining_configs)} · settings group {group_index}/{len(promoted_groups)}"))
             for expr in promoted:
                 evidence.setdefault(expr, []).extend([r for r in rows if r.get("expr") == expr])
                 meta = lineage[expr]
@@ -974,11 +1602,20 @@ def run_evolution(*, run_id: int, protocol: dict, progress, should_cancel) -> di
             _checkpoint(run_id, {"phase": "robustness", "next_generation": planned_generations,
                 "robustness_index": index + 1, "evaluated": sorted(evaluated), "parents": parents,
                 "used_budget": used_budget, "history": history, "archive": archive,
-                "evidence": evidence, "lineage": lineage, "final": final, "rng_state": rng.getstate()})
+                "evidence": evidence, "lineage": lineage, "final": final, "strategy_state": bandit.snapshot(), "rng_state": rng.getstate()})
             robustness_done = index + 1
 
         combined = list(archive.values())
-        for item in combined: item["novelty"] = _novelty(item["expression"], combined)
+        final_regime_source = None
+        if str(protocol.get("region") or "") and str(protocol.get("regime_policy") or "observe").lower() != "off":
+            try:
+                final_regime_source = market_regimes.active_series(region=str(protocol.get("region") or ""),
+                                                                   instrument=str(protocol.get("instrument") or "EQUITY"))
+            except Exception:
+                final_regime_source = None
+        for item in combined:
+            item["novelty"] = _novelty(item["expression"], combined)
+            _attach_regime_evidence(item, protocol, final_regime_source)
         final = _pareto(combined) if combined else []
         robustness = None
         if protocol.get("final_walk_forward") and final:
@@ -1013,29 +1650,69 @@ def run_evolution(*, run_id: int, protocol: dict, progress, should_cancel) -> di
         rejections = list((protocol.get("direction") or {}).get("rejection_ledger") or [])
         rejection_counts: dict[str, int] = {}
         for item in rejections: rejection_counts[item.get("reason", "validation")] = rejection_counts.get(item.get("reason", "validation"), 0) + 1
-        out = {"run_id": run_id, "hypothesis": protocol.get("hypothesis", ""), "evaluations": used_budget,
+        qd = MapElites((8, 8))
+        for item in evolved:
+            qd.add(item, [min(0.999, item.get("complexity",0)/12), min(0.999, item.get("turnover",0))], float(item.get("fitness",0)))
+        default_checkpoint = {"phase": "robustness" if should_cancel() and len(evaluated) >= candidate_target else ("pilot" if should_cancel() else "complete"),
+                   "next_generation": planned_generations if len(evaluated) >= candidate_target else len(history),
+                   "robustness_index": robustness_done, "evaluated": sorted(evaluated), "parents": parents,
+                   "used_budget": used_budget, "history": history, "archive": archive,
+                   "evidence": evidence, "lineage": lineage, "final": final, "strategy_state": bandit.snapshot(), "rng_state": rng.getstate()}
+        resume_checkpoint = (last_pilot_checkpoint if should_cancel() and last_pilot_checkpoint.get("pending_generation") is not None
+                             else default_checkpoint)
+        regime_source = final_regime_source if 'final_regime_source' in locals() else None
+        if regime_source is None and str(protocol.get("region") or ""):
+            try:
+                regime_source = market_regimes.active_series(region=str(protocol.get("region") or ""),instrument=str(protocol.get("instrument") or "EQUITY"))
+            except Exception:
+                regime_source = None
+        survivor_regime = [x for x in final[:elite_n] if x.get("market_regime_profile")]
+        evolved_regime = [x for x in evolved if x.get("market_regime_profile")]
+        regime_awareness = {"policy": str(protocol.get("regime_policy") or "observe"),
+                            "requested_pressure": float(protocol.get("regime_pressure", 0.30) or 0.0),
+                            "source": regime_source or {"status":"unavailable"},
+                            "measured_evolved_candidates": len(evolved_regime),
+                            "measured_pareto_survivors": len(survivor_regime),
+                            "pareto_survivor_profiles": [{"expression_hash": expression_hash(x["expression"]),
+                                                          "regimes": sorted((x.get("market_regime_profile") or {}).keys())}
+                                                         for x in survivor_regime],
+                            "note": "Regime-aware preservation uses only previously acquired independent-benchmark evidence and never triggers hidden PnL calls during Evolution."}
+        out = {"run_id": run_id, "experiment_id": protocol.get("experiment_id", ""), "hypothesis": protocol.get("hypothesis", ""), "evaluations": used_budget,
                "evaluated_expressions": len(evaluated), "target_expressions": candidate_target,
                "budget": budget, "generations": history, "pareto_survivors": final[:elite_n],
                "evolved_expressions": evolved, "search_exhausted": len(evaluated) < candidate_target and not should_cancel(),
                "promotion": {"pilot": len(evaluated), "promoted": len(promoted),
                              "additional_configurations": len(remaining_configs)},
                "coverage": {"fields": field_coverage, "operators": operator_coverage},
+               "quality_diversity": {"occupied_niches": len(qd.archive), "elites": qd.elites()},
+               "selection_method": "NSGA-III" if len(evolved) >= 24 else "NSGA-II",
+               "search_portfolio": {"arms": search_arms, "allocation_state": bandit.snapshot(),
+                                    "settings_optimizer": ("TPE · 1 batch/generation" if str(protocol.get("speed_profile","fast")) == "fast" else
+                                                           "TPE · ≤2 batches/generation" if str(protocol.get("speed_profile","fast")) == "balanced" else "TPE · deep per-candidate"),
+                                    "speed_profile": str(protocol.get("speed_profile", "fast")),
+                                    "population_model": "age-layered islands",
+                                    "diversity_policy": str(protocol.get("diversity_policy", "balanced")),
+                                    "novelty_pressure": float(protocol.get("novelty_pressure", 0.35) or 0.0),
+                                    "memory_policy": memory_policy,
+                                    "memory_failure_families": sum(1 for x in memory_index.values() if x.get("avoid")),
+                                    "latest_memory_selection": history[-1].get("memory_selection", {}) if history else {},
+                                    "latest_parent_selection": history[-1].get("parent_selection", {}) if history else {},
+                                    "regime_policy": str(protocol.get("regime_policy", "observe")),
+                                    "regime_pressure": float(protocol.get("regime_pressure", 0.30) or 0.0),
+                                    "market_regime_source": regime_source or {"status":"unavailable"},
+                                    "regime_awareness": regime_awareness},
                "rejections": {"total": len(rejections), "counts": rejection_counts,
                               "items": rejections[:500]},
                "robustness": robustness, "cancelled": should_cancel(), "random_seed": random_seed,
-               "checkpoint": {"phase": "robustness" if should_cancel() and len(evaluated) >= candidate_target else ("pilot" if should_cancel() else "complete"),
-                   "next_generation": planned_generations if len(evaluated) >= candidate_target else len(history),
-                   "robustness_index": robustness_done, "evaluated": sorted(evaluated), "parents": parents,
-                   "used_budget": used_budget, "history": history, "archive": archive,
-                   "evidence": evidence, "lineage": lineage, "final": final, "rng_state": rng.getstate()},
+               "checkpoint": resume_checkpoint,
                "reproducibility": {"random_seed": random_seed,
                    "seed_hashes": [expression_hash(x) for x in seeds], "fields": fields,
                    "operator_reference": "runtime", "protocol": protocol}}
         with SessionLocal() as db:
             row = db.get(M.EvolutionRun, run_id)
             row.status = "cancelled" if should_cancel() else "done"; row.updated_at = time.time()
-            row.result_json = json.dumps(out); db.commit()
-        return out
+            row.result_json = json.dumps(_json_safe(out), allow_nan=False); db.commit()
+        return _json_safe(out)
     except Exception:
         with SessionLocal() as db:
             row = db.get(M.EvolutionRun, run_id)
@@ -1046,7 +1723,7 @@ def list_runs(limit=30) -> list:
     with SessionLocal() as db:
         rows = db.scalars(select(M.EvolutionRun).order_by(desc(M.EvolutionRun.created_at)).limit(limit)).all()
         return [{"id": r.id, "created_at": r.created_at, "status": r.status, "hypothesis": r.hypothesis,
-                 "protocol": json.loads(r.protocol_json or "{}"), "result": json.loads(r.result_json or "{}")} for r in rows]
+                 "protocol": _json_safe(json.loads(r.protocol_json or "{}")), "result": _json_safe(json.loads(r.result_json or "{}"))} for r in rows]
 
 
 def get_run(run_id: int) -> dict | None:
@@ -1056,7 +1733,117 @@ def get_run(run_id: int) -> dict | None:
         inds = db.scalars(select(M.EvolutionIndividual).where(M.EvolutionIndividual.run_id == run_id)
                           .order_by(M.EvolutionIndividual.generation, M.EvolutionIndividual.pareto_rank)).all()
         return {"id": run.id, "status": run.status, "hypothesis": run.hypothesis,
-                "protocol": json.loads(run.protocol_json or "{}"), "result": json.loads(run.result_json or "{}"),
+                "protocol": _json_safe(json.loads(run.protocol_json or "{}")), "result": _json_safe(json.loads(run.result_json or "{}")),
                 "individuals": [{"generation": x.generation, "expression": x.expression,
                     "parent": x.parent_expression, "mutation": x.mutation, "pareto_rank": x.pareto_rank,
-                    "survived": x.survived, "metrics": json.loads(x.metrics_json or "{}")} for x in inds]}
+                    "survived": x.survived, "metrics": _json_safe(json.loads(x.metrics_json or "{}"))} for x in inds]}
+
+
+def replay_run(run_id: int) -> dict | None:
+    """Build a generation-by-generation replay from immutable persisted individuals/results."""
+    detail = get_run(run_id)
+    if not detail:
+        return None
+    grouped: dict[int, list[dict]] = {}
+    for row in detail.get("individuals", []):
+        grouped.setdefault(int(row.get("generation", 0)), []).append(row)
+    generations = []
+    for generation in sorted(grouped):
+        rows = grouped[generation]
+        survivors = [x for x in rows if x.get("survived")]
+        expressions = [x.get("expression", "") for x in rows if x.get("expression")]
+        try:
+            diversity = dna_diversity.diversity_report(expressions)
+            diversity = {k: v for k, v in diversity.items() if k != "rows"}
+        except Exception:
+            diversity = {"count": len(expressions)}
+        mutations: dict[str, int] = {}
+        strategies: dict[str, int] = {}
+        edges = []
+        for row in rows:
+            mutation = str(row.get("mutation") or "seed")
+            mutations[mutation] = mutations.get(mutation, 0) + 1
+            strategy = str((row.get("metrics") or {}).get("strategy") or mutation or "unknown")
+            strategies[strategy] = strategies.get(strategy, 0) + 1
+            if row.get("parent"):
+                edges.append({"parent": row["parent"], "child": row["expression"], "mutation": mutation})
+        generations.append({
+            "generation": generation + 1,
+            "evaluated": len(rows),
+            "survivors": len(survivors),
+            "survivor_expressions": [x["expression"] for x in survivors],
+            "mutations": mutations,
+            "strategies": strategies,
+            "diversity": diversity,
+            "edges": edges,
+            "individuals": rows,
+        })
+    result = detail.get("result") or {}
+    return {
+        "run_id": run_id, "status": detail.get("status"), "hypothesis": detail.get("hypothesis", ""),
+        "branchable_generations": [x["generation"] for x in generations if x.get("survivors")],
+        "generations": generations,
+        "checkpoint": result.get("checkpoint", {}),
+        "reproducibility": result.get("reproducibility", {}),
+        "branch_parent": (detail.get("protocol") or {}).get("branch_parent"),
+    }
+
+
+def branch_protocol(run_id: int, *, generation: int = 0, overrides: dict | None = None) -> tuple[dict, dict] | None:
+    """Create an immutable child protocol from survivors of a persisted parent generation.
+
+    ``generation`` is 1-based for the API/UI; 0 means the latest branchable generation.
+    The parent run is never modified. A branch starts a new experiment and gets a fresh deterministic
+    seed recorded in the child protocol.
+    """
+    detail = get_run(run_id)
+    if not detail:
+        return None
+    grouped: dict[int, list[dict]] = {}
+    for row in detail.get("individuals", []):
+        grouped.setdefault(int(row.get("generation", 0)) + 1, []).append(row)
+    branchable = [g for g, rows in grouped.items() if any(x.get("survived") for x in rows)]
+    if not branchable:
+        return None
+    chosen_generation = int(generation or max(branchable))
+    if chosen_generation not in grouped:
+        raise ValueError(f"Generation {chosen_generation} is not available in run {run_id}.")
+    rows = grouped[chosen_generation]
+    survivors = [x for x in rows if x.get("survived")]
+    if not survivors:
+        survivors = sorted(rows, key=lambda x: (int(x.get("pareto_rank", 999)), -float((x.get("metrics") or {}).get("fitness") or 0)))[:3]
+    seeds = list(dict.fromkeys(x["expression"] for x in survivors if x.get("expression")))
+    if not seeds:
+        raise ValueError("The selected generation has no branchable expressions.")
+    protocol = json.loads(json.dumps(detail.get("protocol") or {}))
+    parent_experiment = protocol.pop("experiment_id", "")
+    protocol.pop("planned_candidates", None)
+    protocol["expressions"] = seeds
+    protocol["random_seed"] = random.SystemRandom().randrange(2**31)
+    protocol["branch_parent"] = {
+        "run_id": int(run_id), "generation": chosen_generation,
+        "experiment_id": parent_experiment, "seed_hashes": [expression_hash(x) for x in seeds],
+    }
+    opts = dict(overrides or {})
+    for key in ("candidate_count", "speed_profile", "diversity_policy", "novelty_pressure",
+                "memory_policy", "memory_min_evidence", "memory_fail_threshold",
+                "regime_policy", "regime_pressure", "hypothesis"):
+        if opts.get(key) is not None:
+            protocol[key] = opts[key]
+    # Recompute the evaluation ceiling consistently with the chosen branch target while preserving
+    # the parent's market/configuration shape. The route-level protocol builder is intentionally not
+    # called because branching must preserve the exact historical research context.
+    candidate_count = max(4, min(400, int(protocol.get("candidate_count", len(seeds) * 10) or 30)))
+    protocol["candidate_count"] = candidate_count
+    preset = "quick" if candidate_count <= 20 else "balanced" if candidate_count <= 100 else "robust"
+    protocol["preset"] = preset
+    expanded = PRESETS[preset]
+    protocol.update({k: expanded[k] for k in ("population_size", "elite_size", "generations", "max_operators", "robustness") if k in expanded})
+    configs = max(1, len(protocol.get("universes") or [])) * max(1, len(protocol.get("neutralizations") or []))
+    base_limit = 0 if preset == "quick" else 2 if preset == "balanced" else 4
+    speed = str(protocol.get("speed_profile") or "fast")
+    robustness_limit = min(base_limit, 1 if preset == "balanced" else 2) if speed == "fast" else base_limit
+    protocol["robustness_config_limit"] = robustness_limit
+    promoted = 0 if preset == "quick" else max(int(protocol.get("elite_size", 1)), math.ceil(candidate_count / (3 if preset == "balanced" else 2)))
+    protocol["max_evaluations"] = candidate_count + min(candidate_count, promoted) * min(max(0, configs - 1), robustness_limit)
+    return protocol, {"parent_run_id": run_id, "generation": chosen_generation, "seed_count": len(seeds), "seed_expressions": seeds}

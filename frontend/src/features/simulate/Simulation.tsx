@@ -27,10 +27,15 @@ export function Simulation() {
   const [trunc, setTrunc] = usePersistentState("sim:trunc", 0.08);
   const [conc, setConc] = usePersistentState("sim:conc", 3);
   const [multi, setMulti] = usePersistentState("sim:multi", 10);
+  const [resourceProfile, setResourceProfile] = usePersistentState<"custom"|"economy"|"balanced"|"aggressive">("sim:resource-profile", "custom");
+  const [adaptiveOrchestration, setAdaptiveOrchestration] = usePersistentState("sim:adaptive-orchestration", true);
   const [testPeriod, setTestPeriod] = usePersistentState("sim:testperiod", "P0Y0M0D");
   const [gate, setGate] = usePersistentState("sim:gate", { sharpe: 1.58, fitness: 1.0, max_turnover: 0.7, max_corr: 0.7 });
   const [winAbove, setWinAbove] = usePersistentState("sim:winabove", 2.0);
   const [checkSub, setCheckSub] = usePersistentState("sim:checksub", false);
+  // Exact simulation-cache policy is explicit: fresh BRAIN work, reuse exact hits + simulate misses,
+  // or cache-only inspection with zero BRAIN calls.
+  const [cachePolicy, setCachePolicy] = usePersistentState<"fresh"|"prefer_cache"|"cache_only">("sim:cache-policy", "fresh");
   const [rangeFrom, setRangeFrom] = usePersistentState("sim:rangefrom-zero-based", 0);
   const [rangeTo, setRangeTo] = usePersistentState("sim:rangeto", 0);   // 0 = to the end
   const [rnd, setRnd] = usePersistentState("sim:rnd", false);           // randomize configs before range
@@ -47,7 +52,7 @@ export function Simulation() {
   useEffect(() => { localStorage.setItem("ace2-winnertag", winnerTag); }, [winnerTag]);
 
   const [busy, setBusy] = useState(false);
-  const [prog, setProg] = useState<{ done: number; total: number; msg: string } | null>(null);
+  const [prog, setProg] = useState<{ done: number; total: number; msg: string; batchTotal?:number; batchComplete?:number; batchActive?:number; batchQueued?:number; batchFailed?:number; longestActive?:number; inflightConfigs?:number; queuedConfigs?:number; workerTotal?:number; workerActive?:number; configsSucceeded?:number; configsFailed?:number; configsRetried?:number; configsRecovered?:number; throughput?:number; avgBatchSeconds?:number; effectiveBatchSize?:number; effectiveConcurrency?:number; resourceProfile?:string; throttleEvents?:number; waveCount?:number } | null>(null);
   const [res, setRes] = usePersistentState<any | null>("sim:res", null);
   const [jobId, setJobId] = usePersistentState<string>("sim:job", "");
   const [estimate,setEstimate]=useState<any>(null);
@@ -58,16 +63,16 @@ export function Simulation() {
   const jobRef = useRef<string>(jobId);
   jobRef.current = jobId;
 
-  const universes = R.universes(R.ctx.instrument, R.ctx.region, R.ctx.delay);
-  const neutOpts = useMemo(() => {
+  const universes: string[] = R.universes(R.ctx.instrument, R.ctx.region, R.ctx.delay) as string[];
+  const neutOpts = useMemo<string[]>(() => {
     const recs = (R.options || []).filter((o) => o.instrument === R.ctx.instrument && o.region === R.ctx.region);
-    return [...new Set(recs.flatMap((o) => o.neutralizations))];
+    return [...new Set<string>(recs.flatMap((o) => (o.neutralizations || []).map(String)))];
   }, [R.options, R.ctx]);
   useEffect(()=>{if(transferStudy)api.get<any>("/regions/info").then(d=>setTransferOptions(d.options||[]))},[transferStudy?.id]);
   const optionRecords=useMemo(()=>{const merged=new Map<string,any>();for(const raw of [...R.options,...transferOptions]){const instrument=String(raw.instrument||"").trim().toUpperCase(),region=String(raw.region||"").trim().toUpperCase(),delay=Number(raw.delay),key=`${instrument}|${region}|${delay}`,old=merged.get(key)||{instrument,region,delay,universes:[],neutralizations:[]};merged.set(key,{...old,universes:[...new Set([...(old.universes||[]),...(raw.universes||[])])],neutralizations:[...new Set([...(old.neutralizations||[]),...(raw.neutralizations||[])])]})}return[...merged.values()]},[R.options,transferOptions]);
   const transferKey=(region:string,delay:number)=>`${region}|${delay}`;
-  const contextUniverses=(region:string,delay:number)=>[...new Set(optionRecords.filter(o=>o.instrument===String(transferStudy?.instrument||R.ctx.instrument).trim().toUpperCase()&&o.region===String(region).trim().toUpperCase()&&Number(o.delay)===delay).flatMap(o=>o.universes||[]))];
-  const contextNeuts=(region:string,delay:number)=>[...new Set(optionRecords.filter(o=>o.instrument===String(transferStudy?.instrument||R.ctx.instrument).trim().toUpperCase()&&o.region===String(region).trim().toUpperCase()&&Number(o.delay)===delay).flatMap(o=>o.neutralizations||[]))];
+  const contextUniverses=(region:string,delay:number):string[]=>[...new Set<string>(optionRecords.filter(o=>o.instrument===String(transferStudy?.instrument||R.ctx.instrument).trim().toUpperCase()&&o.region===String(region).trim().toUpperCase()&&Number(o.delay)===delay).flatMap(o=>(o.universes||[]).map(String)))];
+  const contextNeuts=(region:string,delay:number):string[]=>[...new Set<string>(optionRecords.filter(o=>o.instrument===String(transferStudy?.instrument||R.ctx.instrument).trim().toUpperCase()&&o.region===String(region).trim().toUpperCase()&&Number(o.delay)===delay).flatMap(o=>(o.neutralizations||[]).map(String)))];
   useEffect(()=>{if(!transferStudy||!optionRecords.length)return;let stored:Record<string,TransferConfig>={};try{stored=JSON.parse(localStorage.getItem(`ace2-transfer-sim:${transferStudy.id}`)||"{}")}catch{}const next:Record<string,TransferConfig>={};for(const ctx of transferStudy.contexts){const key=transferKey(ctx.region,ctx.delay),availableU=contextUniverses(ctx.region,ctx.delay),availableN=contextNeuts(ctx.region,ctx.delay),old=stored[key];const universes=(old?.universes||[ctx.universe]).filter(x=>availableU.includes(x));const neutralizations=(old?.neutralizations||ctx.neutralizations||[]).filter(x=>availableN.includes(x));next[key]={universes:universes.length?universes:[availableU.includes(ctx.universe)?ctx.universe:availableU[0]].filter(Boolean),neutralizations:neutralizations.length?neutralizations:[availableN.includes("INDUSTRY")?"INDUSTRY":availableN[0]].filter(Boolean)}}setTransferChoices(next)},[transferStudy?.id,optionRecords.length]);
   useEffect(()=>{if(transferStudy&&Object.keys(transferChoices).length)localStorage.setItem(`ace2-transfer-sim:${transferStudy.id}`,JSON.stringify(transferChoices))},[transferStudy?.id,transferChoices]);
   const toggleTransfer=(ctxKey:string,kind:keyof TransferConfig,value:string)=>setTransferChoices(prev=>{const row=prev[ctxKey]||{universes:[],neutralizations:[]},current=row[kind],next=current.includes(value)?current.filter(x=>x!==value):[...current,value];return{...prev,[ctxKey]:{...row,[kind]:next}}});
@@ -133,7 +138,17 @@ export function Simulation() {
     for (; ;) {
       s = await api.get(`/simulate/jobs/${id}`);
       if (s.error && s.status === undefined) break;   // job gone (e.g. backend restarted)
-      if (s.total || s.done) setProg({ done: s.done || 0, total: s.total || 0, msg: s.message || "" });
+      if (s.total || s.done || s.message) setProg({
+        done: s.done || 0, total: s.total || 0, msg: s.message || "working…",
+        batchTotal:s.batch_total, batchComplete:s.batch_complete, batchActive:s.batch_active,
+        batchQueued:s.batch_queued, batchFailed:s.batch_failed, longestActive:s.longest_active_seconds,
+        inflightConfigs:s.inflight_configs, queuedConfigs:s.queued_configs,
+        workerTotal:s.worker_total, workerActive:s.worker_active, configsSucceeded:s.configs_succeeded,
+        configsFailed:s.configs_failed, configsRetried:s.configs_retried, configsRecovered:s.configs_recovered,
+        throughput:s.throughput_per_min, avgBatchSeconds:s.avg_batch_seconds,
+        effectiveBatchSize:s.effective_batch_size, effectiveConcurrency:s.effective_concurrency,
+        resourceProfile:s.resource_profile, throttleEvents:s.throttle_events, waveCount:s.wave_count,
+      });
       if (s.status !== "running") break;
       await new Promise((r) => setTimeout(r, 1400));
     }
@@ -141,8 +156,10 @@ export function Simulation() {
     if (s.status === "error") return toastErr(s.error);
     if (!s.result) return;   // job vanished; nothing to show
     setRes(s.result);
-    if (s.result.passed) toast(`${s.result.passed} of ${s.result.simulated} passed the gate · ${s.result.tagged || 0} tagged.`, "ok");
-    else toast(`${s.result.simulated} simulated · none passed the gate yet.`, "warn");
+    const fresh=Number(s.result.fresh_simulated ?? s.result.simulated ?? 0), reused=Number(s.result.reused ?? 0), coalesced=Number(s.result.coalesced ?? 0), misses=Number(s.result.cache_misses ?? 0);
+    const detail=`${fresh} fresh BRAIN simulation${fresh===1?"":"s"}${reused?` · ${reused} reused`:""}${coalesced?` · ${coalesced} joined`:""}${misses?` · ${misses} cache miss${misses===1?"":"es"}`:""}`;
+    if (s.result.passed) toast(`${s.result.passed} passed · ${detail}.`, "ok");
+    else toast(`${detail} · none passed the gate yet.`, "warn");
   }
 
   function retryFailed() {
@@ -151,7 +168,7 @@ export function Simulation() {
     setExpr(failed.join("\n"));
     run(failed);
   }
-  async function estimateRun(){if(!exprs.length)return toast("Add expressions first.","warn");if(transferStudy&&transferSettings.some(x=>!x.universes.length||!x.neutralizations.length))return toast("Select at least one universe and neutralization for every transfer context.","warn");const path=transferStudy?"/simulate/transfer/estimate":"/simulate/estimate";const payload=transferStudy?{study_id:transferStudy.id,expressions:exprs,context_settings:transferSettings,neutralizations:neuts,decay,truncation:trunc,test_period:testPeriod,concurrency:conc,limit_of_multi:multi}:{expressions:exprs,region:R.ctx.region,delay:R.ctx.delay,instrument:R.ctx.instrument,universes:unis,neutralizations:neuts,decay,truncation:trunc,test_period:testPeriod,concurrency:conc,limit_of_multi:multi};const d=await api.post<any>(path,payload);if(d.error)return toastErr(d.error);setEstimate(d)}
+  async function estimateRun(){if(!exprs.length)return toast("Add expressions first.","warn");if(transferStudy&&transferSettings.some(x=>!x.universes.length||!x.neutralizations.length))return toast("Select at least one universe and neutralization for every transfer context.","warn");const path=transferStudy?"/simulate/transfer/estimate":"/simulate/estimate";const payload=transferStudy?{study_id:transferStudy.id,expressions:exprs,context_settings:transferSettings,neutralizations:neuts,decay,truncation:trunc,test_period:testPeriod,concurrency:conc,limit_of_multi:multi}:{expressions:exprs,region:R.ctx.region,delay:R.ctx.delay,instrument:R.ctx.instrument,universes:unis,neutralizations:neuts,decay,truncation:trunc,test_period:testPeriod,concurrency:conc,limit_of_multi:multi,resource_profile:resourceProfile,adaptive_orchestration:adaptiveOrchestration};const d=await api.post<any>(path,payload);if(d.error)return toastErr(d.error);setEstimate(d)}
 
   async function run(override?: string[]) {
     const list = override && override.length ? override : exprs;
@@ -166,7 +183,7 @@ export function Simulation() {
     localStorage.setItem("ace2-tag", tag); localStorage.setItem("ace2-winnertag", winnerTag);
     setBusy(true); setRes(null); setProg({ done: 0, total: 0, msg: "starting…" });
     const endpoint=transferStudy?"/simulate/transfer/run":"/simulate/run";
-    const payload=transferStudy?{study_id:transferStudy.id,expressions:list,context_settings:transferSettings,neutralizations:neuts,decay,truncation:trunc,test_period:testPeriod,concurrency:conc,limit_of_multi:multi,randomize:rnd,range_from:rangeFrom,range_to:rangeTo,pasteurization:pasteur,nan_handling:nanH,max_trade:maxTrade,unit_handling:"VERIFY",min_sharpe:gate.sharpe,min_fitness:gate.fitness,max_turnover:gate.max_turnover,max_corr:gate.max_corr,tag,winner_tag:winnerTag,check_submission:checkSub}:{expressions:list,region:R.ctx.region,delay:R.ctx.delay,instrument:R.ctx.instrument,universes:unis,neutralizations:neuts,decay,truncation:trunc,test_period:testPeriod,concurrency:conc,limit_of_multi:multi,randomize:rnd,range_from:rangeFrom,range_to:rangeTo,pasteurization:pasteur,nan_handling:nanH,max_trade:maxTrade,unit_handling:"VERIFY",min_sharpe:gate.sharpe,min_fitness:gate.fitness,max_turnover:gate.max_turnover,max_corr:gate.max_corr,tag,winner_tag:winnerTag,tag_winners_above:winAbove,check_submission:checkSub};
+    const payload=transferStudy?{study_id:transferStudy.id,expressions:list,context_settings:transferSettings,neutralizations:neuts,decay,truncation:trunc,test_period:testPeriod,concurrency:conc,limit_of_multi:multi,randomize:rnd,range_from:rangeFrom,range_to:rangeTo,pasteurization:pasteur,nan_handling:nanH,max_trade:maxTrade,unit_handling:"VERIFY",min_sharpe:gate.sharpe,min_fitness:gate.fitness,max_turnover:gate.max_turnover,max_corr:gate.max_corr,tag,winner_tag:winnerTag,check_submission:checkSub}:{expressions:list,region:R.ctx.region,delay:R.ctx.delay,instrument:R.ctx.instrument,universes:unis,neutralizations:neuts,decay,truncation:trunc,test_period:testPeriod,concurrency:conc,limit_of_multi:multi,randomize:rnd,range_from:rangeFrom,range_to:rangeTo,pasteurization:pasteur,nan_handling:nanH,max_trade:maxTrade,unit_handling:"VERIFY",min_sharpe:gate.sharpe,min_fitness:gate.fitness,max_turnover:gate.max_turnover,max_corr:gate.max_corr,tag,winner_tag:winnerTag,tag_winners_above:winAbove,check_submission:checkSub,cache_policy:cachePolicy,resource_profile:resourceProfile,adaptive_orchestration:adaptiveOrchestration};
     const start = await api.post<{ job_id: string; error?: string }>(endpoint,payload);
     if (start.error || !start.job_id) { setBusy(false); return toastErr(start.error || "Could not start."); }
     setJobId(start.job_id);
@@ -211,9 +228,19 @@ export function Simulation() {
   }
 
   // ── batch queue (run several expression sets sequentially, unattended) ───────────────
-  const [queue, setQueue] = usePersistentState<{ label: string; expressions: string[] }[]>("sim:queue", []);
+  const [queue, setQueue] = usePersistentState<{ label: string; expressions: string[]; alpha_ids?: string[]; settings?: Record<string,any> }[]>("sim:queue", []);
   const [queueBusy, setQueueBusy] = useState(false);
   const [queueRes, setQueueRes] = usePersistentState<any[] | null>("sim:queueres", null);
+  const [myAlphasImport,setMyAlphasImport]=useState<any>(null);
+  useEffect(()=>{
+    const raw=sessionStorage.getItem("ace2:my-alphas-sim-handoff"); if(!raw)return;
+    sessionStorage.removeItem("ace2:my-alphas-sim-handoff");
+    try{const h=JSON.parse(raw);setMyAlphasImport(h);setTestPeriod(h.test_period||"P2Y0M0D");
+      if(h.mode==="original"&&Array.isArray(h.queue)&&h.queue.length){setQueue(h.queue);setQueueRes(null);toast(`Loaded ${h.queue.length} original-setting group(s) from My Alphas. Run the Batch Queue to preserve each group's settings.`,"ok")}
+      else toast(`Loaded ${Array.isArray(h.alpha_ids)?h.alpha_ids.length:0} alpha(s) from My Alphas. Shared settings are editable below; test period is preset to 2 years.`,"ok");
+    }catch{}
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  },[]);
   function enqueue() {
     if (!exprs.length) return toast("Nothing to queue.", "warn");
     setQueue((q) => [...q, { label: `${R.ctx.region} · ${exprs.length} expr · #${q.length + 1}`, expressions: exprs }]);
@@ -224,7 +251,7 @@ export function Simulation() {
     setQueueBusy(true); setQueueRes(null);
     const start = await api.post<any>("/simulate/batch", {
       batches: queue, region: R.ctx.region, delay: R.ctx.delay, universes: unis, neutralizations: neuts,
-      decay, truncation: trunc, concurrency: conc, limit_of_multi: multi, min_sharpe: gate.sharpe, min_fitness: gate.fitness, tag, winner_tag: winnerTag,
+      decay, truncation: trunc, test_period:testPeriod, concurrency: conc, limit_of_multi: multi, min_sharpe: gate.sharpe, min_fitness: gate.fitness, tag, winner_tag: winnerTag,
     });
     if (start.error || !start.job_id) { setQueueBusy(false); return toastErr(start.error || "Could not start."); }
     let s: any = {}; for (; ;) { s = await api.get(`/simulate/jobs/${start.job_id}`); if (s.status !== "running") break; await new Promise((r) => setTimeout(r, 2000)); }
@@ -262,8 +289,9 @@ export function Simulation() {
           <span className="mut">{transferStudy?`${transferStudy.contexts.length}-context transfer study`: `${R.ctx.region} · D${R.ctx.delay}`} · {exprs.length}{exprs.length !== allExprs.length ? ` of ${allExprs.length}` : ""} expr</span>
           <button className="btn ghost sm" style={{marginLeft:"auto"}} onClick={estimateRun}>Estimate & inspect queue</button>
           {busy ? <span className="badge ok" style={{ marginLeft: "auto" }}>running</span> : null}</div>
+        {myAlphasImport?<div className="sim-import-banner"><b>My Alphas rerun</b><span>{myAlphasImport.mode==="original"?`${queue.length} original-setting group(s) loaded. Use Batch Queue to rerun each with its own settings.`:"All imported expressions use the shared settings you choose on this screen."}</span><strong>Test period · 2 years</strong></div>:null}
         {transferStudy?<div className="cost-readout"><b>{transferStudy.mode==="regions"?"Cross-region":"D0/D1"} automatic mode · {transferStudy.contexts.length} contexts · {transferStudy.selected_field_ids.length} common fields</b><span>Choose the simulation universes and neutralizations independently below. The shared fields remain fixed.</span></div>:null}
-        {estimate?<div className="cost-readout"><b>{estimate.expressions} expressions × {transferStudy?estimate.context_configurations:`${unis.length} universes × ${neuts.length} neutralizations`} = {estimate.configurations} configurations</b><span>{estimate.new_configurations??0} new · {estimate.reusable??0} exact local matches · {estimate.batches??0} batches</span></div>:null}
+        {estimate?<div className="cost-readout"><b>{estimate.expressions} expressions × {transferStudy?estimate.context_configurations:`${unis.length} universes × ${neuts.length} neutralizations`} = {estimate.configurations} configurations</b><span>{estimate.new_configurations??0} not cached · {estimate.reusable??0} exact local matches · cache policy {cachePolicy.replace("_"," ")}</span></div>:null}
         <label className="fld"><span>Expressions (One Per Line — From Generation)</span>
           <textarea value={expr} onChange={(e) => setExpr(e.target.value)} style={{ minHeight: 92 }} /></label>
 
@@ -276,10 +304,18 @@ export function Simulation() {
           <label className="fld"><span>Multi-batch (2–10)</span><NumberInput min={2} max={10} fallback={10} value={multi} onChange={setMulti} /></label>
           <label className="fld" title="In-sample test period. Accepts P0Y0M0D, shorthand like P1Y or P0Y6M, or a bare number as years (1 → P1Y0M0D).">
             <span>Test period</span>
-            <select value={testPeriod} onChange={(e) => setTestPeriod(e.target.value)}><option value="P0Y0M0D">Full period (baseline)</option><option value="P1Y0M0D">Hold out 1 year</option><option value="P2Y0M0D">Hold out 2 years</option><option value="P3Y0M0D">Hold out 3 years</option><option value="P4Y0M0D">Hold out 4 years</option><option value="P5Y0M0D">Hold out 5 years</option><option value="P6Y0M0D">Hold out 6 years</option></select></label>
+            <select value={testPeriod} onChange={(e) => setTestPeriod(e.target.value)}><option value="P0Y0M0D">Full period (baseline)</option><option value="P1Y0M0D">Hold out 1 year</option><option value="P2Y0M0D">2-year test period</option><option value="P3Y0M0D">Hold out 3 years</option><option value="P4Y0M0D">Hold out 4 years</option><option value="P5Y0M0D">Hold out 5 years</option><option value="P6Y0M0D">Hold out 6 years</option></select></label>
           <label className="fld"><span>Sharpe ≥ {R.ctx.delay === 0 ? "(D0)" : ""}</span><NumberInput step="0.01" min={0} fallback={0} value={gate.sharpe} onChange={(v) => setGate({ ...gate, sharpe: v })} /></label>
           <label className="fld"><span>Fitness ≥</span><NumberInput step="0.1" min={0} fallback={0} value={gate.fitness} onChange={(v) => setGate({ ...gate, fitness: v })} /></label>
         </div>
+
+        {!transferStudy ? <><div className="section" style={{ fontSize: 11, color: "var(--mut)", textTransform: "uppercase", letterSpacing: ".5px", marginTop: 10 }}>Resource Policy · How ACE Sends Work</div>
+        <div className="dx-filters wrap">
+          {(["custom","economy","balanced","aggressive"] as const).map(p=><span key={p} className={"pill"+(resourceProfile===p?" on":"")} onClick={()=>setResourceProfile(p)} title={p==="custom"?"Use the manual concurrency and batch-size controls exactly as caps.":p==="economy"?"Lower concurrency and smaller batches; conservative retries.":p==="balanced"?"Moderate adaptive concurrency/batching for normal research.":"Higher bounded concurrency with a larger retry budget; uses more BRAIN capacity."}>{p[0].toUpperCase()+p.slice(1)}</span>)}
+          <span className={"pill"+(adaptiveOrchestration?" on":"")} onClick={()=>setAdaptiveOrchestration(v=>!v)} title="When enabled, ACE may cautiously grow or shrink batch size/concurrency inside the selected policy based on measured latency, failures and throttling. It never exceeds the policy cap.">Adaptive orchestration{adaptiveOrchestration?" ✓":""}</span>
+        </div>
+        <div className="sim-resource-help"><b>What this means</b><span><strong>Custom</strong> uses your manual concurrency and multi-batch caps. <strong>Economy</strong> is the gentlest. <strong>Balanced</strong> is the normal choice. <strong>Aggressive</strong> allows more parallel work and transient retries.</span><small>Resource policy changes batching, concurrency and retry behavior only. It never changes expressions, market settings, gates, Sharpe or Fitness.</small></div>
+        {estimate?.resource_plan ? <div className="mut" style={{fontSize:11,marginTop:5}}>Estimated fresh work: <b>{estimate.resource_plan.fresh_configurations}</b> unique configs · initial <b>{estimate.resource_plan.initial_batches}</b> batches / <b>{estimate.resource_plan.initial_waves}</b> wave(s) · batch ×{estimate.resource_plan.initial_batch_size} · conc {estimate.resource_plan.initial_concurrency}</div>:null}</>:null}
 
         <div className="section" style={{ fontSize: 11, color: "var(--mut)", textTransform: "uppercase", letterSpacing: ".5px", marginTop: 10 }}>Engine Settings</div>
         <div className="dx-filters wrap">
@@ -301,6 +337,12 @@ export function Simulation() {
         <div className="dx-filters" style={{ marginTop: 8 }}>
           <span className={"pill" + (checkSub ? " on" : "")} onClick={() => setCheckSub((v) => !v)}
             title="Runs BRAIN's submission checks so self/prod/powerpool correlations join the gate. Slower.">Correlation & Submission Checks</span>
+          {!transferStudy?<><span className={"pill" + (cachePolicy === "fresh" ? " on" : "")} onClick={() => setCachePolicy("fresh")}
+            title="Always send the selected configurations to BRAIN. Existing exact local trials are not reused.">Cache: Fresh</span>
+          <span className={"pill" + (cachePolicy === "prefer_cache" ? " on" : "")} onClick={() => setCachePolicy("prefer_cache")}
+            title="Reuse exact completed trials and send only cache misses to BRAIN.">Cache: Prefer</span>
+          <span className={"pill" + (cachePolicy === "cache_only" ? " on" : "")} onClick={() => setCachePolicy("cache_only")}
+            title="Never contact BRAIN. Return only exact completed local trials and report missing configurations.">Cache: Only</span></>:null}
         </div>
 
         <div className="section" style={{ fontSize: 11, color: "var(--mut)", textTransform: "uppercase", letterSpacing: ".5px", marginTop: 10 }}>
@@ -320,14 +362,29 @@ export function Simulation() {
             {busy ? <><span className="spin" /> Simulating…</> : "▶ Run Simulation"}</button>
           {busy ? <button className="btn ghost" onClick={stop}>Stop</button> : null}
         </div>
-        {prog ? <div className="mut" style={{ fontSize: 12, marginTop: 8 }}>
-          <span className="spin" /> {prog.msg} {prog.total ? `· ${prog.done}/${prog.total}` : ""}</div> : null}
+        {prog ? <div style={{ marginTop: 9, padding: "8px 10px", border: "1px solid var(--line)", borderRadius: 8, background: "var(--bg2)" }}>
+          <div className="mut" style={{ fontSize: 12 }}><span className="spin" /> {prog.msg}</div>
+          {prog.batchTotal ? <div className="mut" style={{ fontSize: 11, marginTop: 5, display: "flex", gap: 10, flexWrap: "wrap" }}>
+            <span><b>{prog.batchComplete ?? 0}/{prog.batchTotal}</b> batches complete</span>
+            <span><b>{prog.batchActive ?? 0}</b> active{prog.inflightConfigs != null ? ` (${prog.inflightConfigs} sims in flight)` : ""}</span>
+            <span><b>{prog.batchQueued ?? 0}</b> queued{prog.queuedConfigs != null ? ` (${prog.queuedConfigs} sims)` : ""}</span>
+            {prog.batchFailed ? <span style={{ color: "var(--bad)" }}><b>{prog.batchFailed}</b> failed</span> : null}
+            <span><b>{prog.done}/{prog.total}</b> completed results</span>
+            {prog.longestActive ? <span title="Wall-clock time since the currently longest-running active BRAIN batch was submitted. This is not an ETA and not seconds per alpha.">longest active <b>{prog.longestActive}s</b></span> : null}
+          </div> : (prog.total ? <div className="mut" style={{ fontSize: 11, marginTop: 4 }}>{prog.done}/{prog.total} terminal configs</div> : null)}
+          {(prog.effectiveConcurrency||prog.configsRetried||prog.throughput) ? <div style={{display:"grid",gridTemplateColumns:"repeat(4,minmax(0,1fr))",gap:6,marginTop:7,fontSize:11}}>
+            <div className="panel" style={{padding:"6px 8px"}}><span className="mut">Workers</span><br/><b>{prog.workerActive??0}/{prog.workerTotal??prog.effectiveConcurrency??0}</b></div>
+            <div className="panel" style={{padding:"6px 8px"}}><span className="mut">Geometry</span><br/><b>×{prog.effectiveBatchSize??multi} · C{prog.effectiveConcurrency??conc}</b></div>
+            <div className="panel" style={{padding:"6px 8px"}}><span className="mut">Throughput</span><br/><b>{prog.throughput??0}/min</b></div>
+            <div className="panel" style={{padding:"6px 8px"}}><span className="mut">Recovery</span><br/><b>{prog.configsRetried??0}</b> retries · <b>{prog.configsRecovered??0}</b> recovered</div>
+          </div>:null}
+        </div> : null}
       </div>
 
       {/* results */}
       <div className="panel" style={{ padding: 14 }}>
         <div className="dx-head"><b>Results</b>
-          {res ? <span className="mut">{res.passed}/{res.simulated} passed the gate</span> : null}
+          {res ? <span className="mut">{res.passed} passed · {res.fresh_simulated ?? res.simulated ?? 0} fresh{res.reused ? ` · ${res.reused} reused` : ""}{res.coalesced ? ` · ${res.coalesced} joined` : ""}</span> : null}
           {res && res.results?.some((r: any) => !r.passed) ?
             <button className="btn ghost sm" style={{ marginLeft: "auto" }} onClick={retryFailed} disabled={busy}>
               Retry {[...new Set(res.results.filter((r: any) => !r.passed).map((r: any) => r.expr))].length} failed</button> : null}
@@ -335,9 +392,19 @@ export function Simulation() {
             onClick={() => { setRes(null); toast("Cleared the results panel."); }} disabled={busy}
             title="Clear these results from this panel only — nothing on BRAIN or your saved data is touched">Clear</button> : null}</div>
         <div className="panel-scroll">
+          {res?.orchestration ? <div style={{fontSize:11,background:"var(--bg2)",border:"1px solid var(--line)",borderRadius:7,padding:"7px 9px",marginBottom:8,display:"flex",gap:10,flexWrap:"wrap"}}>
+            <span><b>{String(res.orchestration.profile||"custom")}</b> orchestration</span>
+            <span>{res.orchestration.waves??0} wave(s)</span>
+            <span>{res.orchestration.submitted_batches??0} BRAIN batch(es)</span>
+            <span>{res.orchestration.retried_configs??0} retry attempt(s)</span>
+            <span>{res.orchestration.recovered_configs??0} recovered</span>
+            {res.orchestration.throughput_per_min!=null?<span>{res.orchestration.throughput_per_min} configs/min</span>:null}
+          </div>:null}
           {res && res.errors?.length ? (
-            <div style={{ fontSize: 11, color: "var(--bad)", background: "var(--bad-weak)", borderRadius: 6, padding: "6px 9px", marginBottom: 8 }}>
-              <b>{res.configs && res.simulated != null ? res.configs - res.simulated : res.errors.length} config(s) errored on BRAIN.</b> Reasons:
+            <div style={{ fontSize: 11, color: "var(--bad)", background: "var(--bad-weak)", borderRadius: 6, padding: "8px 10px", marginBottom: 8 }}>
+              <b>{res.configs && res.completed_results != null ? Math.max(0,res.configs-res.completed_results) : res.errors.length} config(s) did not produce a result.</b>
+              {res.failure_summary && Object.keys(res.failure_summary).length ? <div style={{display:"flex",gap:6,flexWrap:"wrap",marginTop:5}}>{Object.entries(res.failure_summary).map(([kind,n]:any)=><span className="badge bad" key={kind} title={res.failure_examples?.[kind]||kind}>{String(kind).replaceAll("_"," ")}: {n}</span>)}</div>:null}
+              <div style={{marginTop:5}}>Representative reasons:</div>
               <ul style={{ margin: "3px 0 0 16px", padding: 0 }}>
                 {res.errors.slice(0, 6).map((e: string, i: number) => <li key={i}>{e}</li>)}
               </ul>

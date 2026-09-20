@@ -40,8 +40,10 @@ NAV = [
         {"id": "super", "path": "/super", "label": "SuperAlpha", "icon": "star", "ready": True},
     ]},
     {"group": "Analyse", "items": [
+        {"id": "graph", "path": "/graph", "label": "Research Graph", "icon": "share", "ready": True},
         {"id": "results", "path": "/results", "label": "Results & Analytics", "icon": "chart", "ready": True},
-        {"id": "account", "path": "/account-research", "label": "Research Footprint", "icon": "footprint", "ready": True},
+        {"id": "portfolio", "path": "/portfolio", "label": "Portfolio Lab", "icon": "network", "ready": True},
+        {"id": "account", "path": "/my-alphas", "label": "My Alphas", "icon": "footprint", "ready": True},
         {"id": "operators", "path": "/operators", "label": "Operator Atlas", "icon": "list", "ready": True},
         {"id": "regions", "path": "/regions", "label": "Transfer Lab", "icon": "globe", "ready": True},
     ]},
@@ -66,6 +68,16 @@ def jobs_list(limit: int = 40):
     """All recent background jobs (running first) for the global job tray."""
     from app.core.jobs import jobs
     return {"jobs": jobs.list_recent(limit)}
+
+
+@router.get("/jobs/{job_id}")
+def job_detail(job_id: str):
+    from app.core.jobs import jobs
+    row=jobs.get(job_id)
+    if not row:
+        from fastapi import HTTPException
+        raise HTTPException(404,"no such job")
+    return row
 
 
 @router.post("/jobs/{job_id}/cancel")

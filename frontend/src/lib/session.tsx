@@ -5,7 +5,7 @@ import { api } from "./api";
 // login state, and drives the global login prompt. Invariant: we NEVER trigger a login when
 // a session already exists — this only observes status and opens the dialog on request.
 export interface SessionState {
-  ok: boolean;            // true while a session is present (valid or a transient "unknown")
+  ok: boolean;            // true only after a BRAIN session is confirmed valid
   state: string;          // "valid" | "unknown" | "expired" | "none" | "loading"
   remaining: number;
   remaining_human: string;
@@ -84,7 +84,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     return () => { if (timer.current) window.clearInterval(timer.current); };
   }, []);
 
-  // A persisted session is admitted immediately while BRAIN validation runs in the backend.
+  // A persisted session remains locked while BRAIN validation runs in the backend.
   // Poll briefly in that transitional state so the verified expiry appears as soon as the
   // background request finishes instead of waiting for the normal 30-second interval.
   useEffect(() => {
@@ -92,6 +92,14 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     const quick = window.setInterval(refresh, 1000);
     return () => window.clearInterval(quick);
   }, [s.state]);
+
+  // Any protected API can force an immediate lock when the backend reports SESSION_REQUIRED.
+  // This closes the gap between the 30-second status poll and a session expiring mid-action.
+  useEffect(() => {
+    const lock = () => { setS({ ok:false, state:"expired", remaining:0, remaining_human:"", status:"Session expired" }); setLoginOpen(false); profileLoaded.current=false; void refresh(); };
+    window.addEventListener("ace-session-required", lock);
+    return () => window.removeEventListener("ace-session-required", lock);
+  }, []);
 
   const value: SessionCtx = {
     s, loading, loginOpen,
