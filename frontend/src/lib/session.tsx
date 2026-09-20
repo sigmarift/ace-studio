@@ -23,12 +23,18 @@ interface SessionCtx {
   refresh: (immediateRemaining?: number) => Promise<void>;
 }
 
+const SESSION_HINT_KEY = "ace2:brain-session-present";
 const EMPTY: SessionState = { ok: false, state: "loading", remaining: 0, remaining_human: "", status: "" };
+const SIGNED_OUT: SessionState = { ok: false, state: "none", remaining: 0, remaining_human: "", status: "" };
 const Ctx = createContext<SessionCtx | null>(null);
 
 export function SessionProvider({ children }: { children: ReactNode }) {
-  const [s, setS] = useState<SessionState>(EMPTY);
-  const [loading, setLoading] = useState(true);
+  // Only show the verification surface when this browser previously observed a persisted session.
+  // A first-time or explicitly signed-out user should see the login form immediately while the
+  // local backend status check runs unobtrusively in the background.
+  const hadSession = useRef(localStorage.getItem(SESSION_HINT_KEY) === "1");
+  const [s, setS] = useState<SessionState>(hadSession.current ? EMPTY : SIGNED_OUT);
+  const [loading, setLoading] = useState(hadSession.current);
   const [loginOpen, setLoginOpen] = useState(false);
   const timer = useRef<number | null>(null);
   const expiryWarned = useRef(false);
@@ -38,6 +44,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     // Login responses already contain BRAIN's authoritative lifetime. Paint it immediately while
     // the status request fills in the remaining metadata, instead of leaving the expired timer up.
     if (typeof immediateRemaining === "number" && immediateRemaining > 0) {
+      localStorage.setItem(SESSION_HINT_KEY, "1");
       setS(v => ({ ...v, ok: true, state: "valid", remaining: immediateRemaining,
         remaining_human: "", status: "Session refreshed" }));
       setLoading(false);
@@ -48,6 +55,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     if (d?.error || typeof d?.ok !== "boolean") {
       setS({ ok: false, state: "none", remaining: 0, remaining_human: "", status: d?.error || "" });
     } else {
+      if (d.ok || d.state === "unknown") localStorage.setItem(SESSION_HINT_KEY, "1");
+      else if (["none", "expired", "signed_out"].includes(d.state || "none")) localStorage.removeItem(SESSION_HINT_KEY);
       // Functional update is essential: interval callbacks otherwise capture the
       // initial empty state and repeatedly erase the asynchronously loaded profile.
       setS(v => ({ ok: !!d.ok, state: d.state || "none", remaining: d.remaining || 0,
