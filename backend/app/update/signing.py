@@ -74,7 +74,14 @@ def _forbidden(rel:str)->str|None:
     if any(name.endswith(x) for x in FORBIDDEN_SUFFIXES) and normalized not in PUBLIC_CERTIFICATE_ASSETS:
         return f"forbidden runtime/private suffix: {p.suffix}"
     if "private" in name and "key" in name:return "private-key-like filename"
-    if re.search(r"(^|[_-])(token|secret|password)([_-]|\.|$)",name):return "credential-like filename"
+    # Generated SDK modules can legitimately describe API fields such as `domain_secret` or
+    # `token_count`. PyInstaller places those public dependency files under `_internal`; keep the
+    # credential-name tripwire for application/release configuration paths where secrets could be
+    # shipped accidentally.
+    if (not parts or parts[0].lower() != "_internal") and re.search(
+        r"(^|[_-])(token|secret|password)([_-]|\.|$)", name
+    ):
+        return "credential-like filename"
     return None
 
 
