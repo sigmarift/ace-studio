@@ -42,7 +42,7 @@ def _arg(flag: str, default: str) -> str:
 
 
 def sign_and_stamp(app_dir: Path, version: str) -> None:
-    """Stamp and sign with the rotated key/trust-store flow. No bearer tokens are copied."""
+    """Stamp and sign with the maintainer key pair in ~/.ace_studio_keys."""
     print(f"[2/4] stamping v{version} + signing…", flush=True)
     import package as pk
     (app_dir / "version.txt").write_text(version, encoding="utf-8")

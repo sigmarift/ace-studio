@@ -28,7 +28,7 @@ Prompt and template revisions are attributable to proposals, normalized trials a
 
 ## Trust, privacy and release engineering
 
-The historical signing seed found in the original archive is treated as compromised and is never reproduced. Release signing is fail-closed until a fresh external Ed25519 key is generated and its public key independently pinned. Releases carry key IDs and sequences; verification supports revocation, sequence floors, downgrade/replay rejection, manifest/file-hash verification, safe extraction and rollback snapshots.
+Release signing uses the established maintainer-owned Ed25519 pair in `~/.ace_studio_keys`. The build verifies that pair against the pinned public record and refuses alternate identities. Releases carry key IDs and sequences; verification supports sequence floors, downgrade/replay rejection, manifest/file-hash verification, safe extraction and rollback snapshots.
 
 The source packager builds a clean staging tree and rejects private keys, bearer-token files, databases, sessions, logs, WAL/SHM files, bytecode caches and runtime research state. The support flow is preview-first and locally redacted; the distributed client carries no shared support bearer token.
 
@@ -53,13 +53,13 @@ Validation no longer requires a populated local research database or an authenti
 
 ## Maintainer actions before a signed frozen public release
 
-1. Run `python package.py keygen --pin` on the maintainer machine and commit only the new public trust record.
+1. Verify `~/.ace_studio_keys/ace_ed25519.key` and `ace_ed25519.pub` are present and match the public trust record.
 2. On a network-enabled build machine run `cd frontend && npm ci && npm run build`.
 3. Run `pytest -q` and `python tools/generate_api_types.py`; rerun tests to prove contracts are fresh.
-4. Build with `python package.py build --version <version> --key-id <key-id> --sequence <monotonic-sequence>`.
+4. Build with `python package.py build --version <version> --sequence <monotonic-sequence>`.
 5. Verify the final binary ZIP with `python package.py verify <zip>` and record its SHA-256.
 
-Do not restore the compromised historical signing seed or distribute local research/runtime state to make release tooling more convenient.
+Never distribute the user-folder private signing seed or local research/runtime state.
 
 ## v2.0.78 — account-wide category catalog crawl
 

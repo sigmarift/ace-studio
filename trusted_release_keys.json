@@ -1,12 +1,12 @@
 {
   "keys": {
-    "ace-1ef5fa3ade8ae539": {
+    "ace-712972e45d64064b": {
       "not_before_sequence": 1,
-      "public_key": "6694bb15dbfff385db3365cb0ad69a383d81c6d25793c08edce48759d2f42378",
+      "public_key": "5fe777bd5cdd20e50ace71bd0b03fd947ab08e485895d3ee0cafd1928cb59b35",
       "status": "active"
     }
   },
-  "note": "Fail-closed after signing-key rotation. Run `python package.py keygen --pin` on the maintainer machine, review and commit only the PUBLIC key record. Never commit the private seed.",
+  "note": "ACE Studio release identity is pinned to the maintainer-owned key pair in ~/.ace_studio_keys. Only this public key is distributed; the private seed never enters source or release artifacts.",
   "revoked": [],
   "version": 1
 }

@@ -19,6 +19,7 @@ This directory is the documentation hub for ACE Studio. Start with the guide tha
 
 ## Release notes
 
+- [v2.3.5 — Evolution workspace and release identity](RELEASE_2.3.5.md)
 - [v2.3.4 — Creator attribution and Creator Corner](RELEASE_2.3.4.md)
 - [v2.3.3 — Destructive Sign Out & Lock](RELEASE_2.3.3.md)
 - [v2.3.2 — Equal-priority Evolution neutralization](RELEASE_2.3.2.md)

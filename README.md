@@ -382,14 +382,14 @@ The builder creates a clean staging tree, scans it, and refuses high-risk files/
 
 ### Preferred signed PyInstaller build
 
-A production frozen build requires a successful frontend build, the strict backend test suite, and a fresh independently pinned release key:
+A production frozen build requires a successful frontend build, the strict backend test suite, and the established maintainer key pair in `~/.ace_studio_keys/`:
 
 ```powershell
 cd frontend
 npm ci
 npm run build
 cd ..
-python package.py build --version 3.0.0 --key-id <fresh-key-id> --sequence <monotonic-sequence>
+python package.py build --version 3.0.0 --sequence <monotonic-sequence>
 ```
 
 Verify the resulting ZIP independently:
@@ -398,21 +398,14 @@ Verify the resulting ZIP independently:
 python package.py verify .\ACE-Studio-pyi-win-x64.zip
 ```
 
-### Signing-key rotation
+### Signing identity
 
-An early ACE Studio archive exposed a private signing seed. Treat that key as compromised and **do not restore it** for compatibility. Generate a fresh trust chain on the maintainer machine:
-
-```powershell
-python package.py keygen --pin --label "post-rotation release key"
-```
-
-Private seeds live only under `~/.ace_studio_release_keys/`. `trusted_release_keys.json` contains public trust records, key IDs, status and sequence floors. Keys can be revoked with:
-
-```powershell
-python package.py revoke <key-id>
-```
-
-See `docs/RELEASE_SECURITY.md` for the complete rotation, signing, downgrade/replay protection and rollback procedure.
+Release builds always use `~/.ace_studio_keys/ace_ed25519.key` with its matching
+`ace_ed25519.pub`. The packager verifies that pair and refuses alternate signing identities.
+The private seed stays in the maintainer's user folder and is never copied into source,
+PyInstaller output, release ZIPs or support bundles. `trusted_release_keys.json` distributes only
+the matching public identity. See `docs/RELEASE_SECURITY.md` for signing, verification,
+downgrade/replay protection and rollback procedures.
 
 ## Executable updater
 
@@ -426,7 +419,7 @@ The updater does not trust a public key supplied by the downloaded release itsel
 2. Regenerate OpenAPI TypeScript contracts with `python tools/generate_api_types.py` and ensure the contract-freshness test remains green.
 3. Run `npm ci` and `npm run build` for the frontend on a network-enabled build machine.
 4. Run `python package.py scan .` and build from a clean source state.
-5. Build/sign with the intended semantic version, fresh key ID and monotonic sequence.
+5. Build/sign with the intended semantic version, the user-folder signing identity and a monotonic sequence.
 6. Verify the final ZIP with `python package.py verify <zip>`.
 7. Calculate and record the ZIP SHA-256 and release/commit identity.
 8. Publish only the verified artifact and preserve a known-good rollback release.
@@ -511,7 +504,7 @@ Missing `aiohttp`, `MySQLdb`, `psycopg2`, or `pysqlite2` can be benign when ACE 
 
 ### Executable update is rejected
 
-Check the release `key_id`, public trust record, revocation status, minimum sequence, semantic version, manifest digest and signed file hashes. Never restore the compromised historical private key to make a release pass verification. Use `python package.py verify <zip>` for an independent check.
+Check the release `key_id`, public trust record, minimum sequence, semantic version, manifest digest and signed file hashes. Confirm the key ID matches the identity derived from `~/.ace_studio_keys/ace_ed25519.pub`. Use `python package.py verify <zip>` for an independent check.
 
 ## Current limitations
 
@@ -544,7 +537,7 @@ Data Catalog includes an account-wide category crawler with three modes. **Every
 
 ## Finalization
 
-The Research Lab blueprint is code-complete. **v2.3.4** keeps the full v2.3.x research surface, adds creator attribution and Creator Corner, and retains the hardened session and signed-update behavior from v2.3.3. Release-certification gates and their status are tracked in `docs/ACE_STUDIO_FINALIZATION_CHECKLIST.md`; current release notes are in [`docs/RELEASE_2.3.4.md`](docs/RELEASE_2.3.4.md). Historical release notes remain under `docs/` for migration/debugging context.
+The Research Lab blueprint is code-complete. **v2.3.5** keeps the full v2.3.x research surface, improves Evolution Lab presentation, and restores the established release-signing identity. Release-certification gates and their status are tracked in `docs/ACE_STUDIO_FINALIZATION_CHECKLIST.md`; current release notes are in [`docs/RELEASE_2.3.5.md`](docs/RELEASE_2.3.5.md). Historical release notes remain under `docs/` for migration/debugging context.
 
 
 

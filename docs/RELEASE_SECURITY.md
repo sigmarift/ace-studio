@@ -1,45 +1,36 @@
-# ACE Studio release security and signing-key rotation
+# ACE Studio release security and signing identity
 
-Early ACE Studio archives contained a release-signing private seed. That trust chain must be treated as compromised. The enhanced release system fails closed until a new public key is independently pinned.
+ACE Studio releases use one established maintainer-owned Ed25519 identity. The key pair lives outside the repository:
 
-## 1. Generate a fresh key on the maintainer machine
-
-```bash
-python package.py keygen --pin --label "post-rotation release key"
+```text
+~/.ace_studio_keys/ace_ed25519.key
+~/.ace_studio_keys/ace_ed25519.pub
 ```
 
-The private Ed25519 seed is written under `~/.ace_studio_release_keys/` and must never be copied into the repository, a ZIP, CI artifact, support bundle, or shared backup. Only the **public** record in `trusted_release_keys.json` belongs in source control.
+The build refuses to sign when either file is absent, when the public key does not match the private seed, or when an alternate key ID is requested. Automatic signing-key generation and replacement are disabled so routine builds cannot accidentally change the update identity.
 
-## 2. Revoke an old key
+The private seed must never be copied into the repository, a source ZIP, PyInstaller directory, release ZIP, support bundle or shared backup. Only the matching public record in `trusted_release_keys.json` belongs in distributed source and executable releases.
 
-```bash
-python package.py revoke <key-id>
-```
-
-Clients reject revoked keys and releases below a key's `not_before_sequence` floor. Release metadata carries `key_id`, semantic version, monotonically increasing `sequence`, timestamp, and the signed manifest digest.
-
-## 3. Build clean source packages
+## Build clean source packages
 
 ```bash
-python package.py source --out ACE-Studio-Enhanced-Source.zip
+python package.py source --out ACE-Studio-Source.zip
 python package.py scan .
 ```
 
-The source builder uses a positive clean-copy policy and rejects databases, WAL/SHM files, sessions, logs, `.env`, bearer-token files, private keys, nested private-key archives, dependency caches, and research runtime state.
+The source builder rejects databases, WAL/SHM files, sessions, logs, `.env`, bearer-token files, private keys, dependency caches and research runtime state.
 
-## 4. Build signed frozen releases
+## Build signed frozen releases
 
-First ensure the frontend production build and backend tests pass, then:
+After the frontend production build and backend tests pass:
 
 ```bash
-python package.py build --version X.Y.Z --key-id <fresh-key-id> --sequence <monotonic-number>
+python package.py build --version X.Y.Z --sequence <monotonic-number>
 python package.py verify ACE-Studio-pyi-<platform>.zip
 ```
 
-Signing refuses a key that is not independently present as active in `trusted_release_keys.json`.
+Signing verifies the user-folder key pair against the independently distributed public trust record. Release metadata carries the derived `key_id`, semantic version, monotonically increasing sequence, timestamp and signed manifest digest.
 
-## 5. Updater guarantees
+## Updater guarantees
 
-The updater verifies the independently pinned key ID, signature, manifest digest, every signed file hash, release sequence and version. It rejects downgrade/replay attempts, unsafe ZIP paths, forbidden runtime/private-state files, untrusted or revoked keys, and incomplete manifests. Before swapping an installation it creates a rollback snapshot; Settings exposes rollback status/recovery.
-
-Never restore the private seed from the compromised archive merely to preserve compatibility. Rotate trust deliberately instead.
+The updater verifies the pinned key ID, signature, manifest digest, every signed file hash, release sequence and version. It rejects downgrade or replay attempts, unsafe ZIP paths, forbidden runtime/private-state files, untrusted keys and incomplete manifests. Before replacing an installation it creates a rollback snapshot; Settings exposes rollback status and recovery.

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """ACE Studio secure release/source packager.
 
-The old release key in early ACE Studio archives must be considered compromised. This tool uses
-fresh key IDs, keeps private seeds outside the repository, signs release metadata + manifest, and
-never packages tokens, databases, logs, sessions, caches or private keys.
+Release identity is anchored to the maintainer-owned Ed25519 pair under
+``~/.ace_studio_keys``. The private seed is read for signing and is never copied into a build.
+The packager also excludes tokens, databases, logs, sessions, caches and private keys.
 """
 from __future__ import annotations
 
@@ -27,7 +27,9 @@ BACKEND=REPO/"backend"
 sys.path.insert(0,str(BACKEND))
 from app.update import signing  # noqa:E402
 
-KEY_DIR=Path.home()/".ace_studio_release_keys"
+KEY_DIR=Path.home()/".ace_studio_keys"
+PRIVATE_KEY_FILE=KEY_DIR/"ace_ed25519.key"
+PUBLIC_KEY_FILE=KEY_DIR/"ace_ed25519.pub"
 TRUST_FILE=REPO/"trusted_release_keys.json"
 SOURCE_EXCLUDE_DIRS={".git",".venv","node_modules","__pycache__",".pytest_cache",".claude",
                      "release","pyi_work","pyi_dist","pyi_spec","dist"}
@@ -38,7 +40,7 @@ SOURCE_EXCLUDE_SUFFIX={".pyc",".pyo",".db",".sqlite",".sqlite3",".wal",".shm",".
 
 def _canonical(x)->bytes:return json.dumps(x,sort_keys=True,separators=(",",":"),ensure_ascii=False).encode("utf-8")
 
-def _key_path(key_id:str)->Path:return KEY_DIR/f"{key_id}.ed25519"
+def _key_path(key_id:str="")->Path:return PRIVATE_KEY_FILE
 
 def _load_index()->dict:
     p=KEY_DIR/"index.json"
@@ -49,18 +51,7 @@ def _save_index(x:dict):
     KEY_DIR.mkdir(parents=True,exist_ok=True);(KEY_DIR/"index.json").write_text(json.dumps(x,indent=2,sort_keys=True),encoding="utf-8")
 
 def keygen(pin=False,label=""):
-    KEY_DIR.mkdir(parents=True,exist_ok=True)
-    sk=Ed25519PrivateKey.generate();seed=sk.private_bytes(Encoding.Raw,PrivateFormat.Raw,NoEncryption());pub=sk.public_key().public_bytes(Encoding.Raw,PublicFormat.Raw)
-    kid="ace-"+hashlib.sha256(pub).hexdigest()[:16]
-    path=_key_path(kid)
-    if path.exists():raise SystemExit("unexpected key-id collision")
-    path.write_text(seed.hex(),encoding="utf-8");os.chmod(path,0o600)
-    idx=_load_index();idx.setdefault("keys",{})[kid]={"public_key":pub.hex(),"created_at":int(time.time()),"label":label};_save_index(idx)
-    if pin:pin_key(kid,pub.hex())
-    print(f"Generated fresh release key: {kid}")
-    print(f"Private seed: {path}  (NEVER copy this into the repo or a release)")
-    print(f"Public key: {pub.hex()}")
-    if pin:print(f"Pinned public key in: {TRUST_FILE}")
+    raise SystemExit(f"ACE Studio uses the established maintainer key pair at {PRIVATE_KEY_FILE} and {PUBLIC_KEY_FILE}; automatic key replacement is disabled.")
 
 def pin_key(key_id:str,public_hex:str,status="active",not_before_sequence=1):
     try:bytes.fromhex(public_hex)
@@ -80,17 +71,17 @@ def revoke_key(key_id:str):
     TRUST_FILE.write_text(json.dumps(obj,indent=2,sort_keys=True),encoding="utf-8")
 
 def _resolve_key(key_id=""):
-    idx=_load_index();keys=idx.get("keys",{})
-    if not key_id:
-        key_id=os.environ.get("ACE_SIGNING_KEY_ID","")
-    if not key_id and len(keys)==1:key_id=next(iter(keys))
-    if not key_id or key_id not in keys:raise SystemExit("Choose a fresh signing key with --key-id (run `python package.py keygen --pin` first).")
-    path=_key_path(key_id)
-    if not path.exists():raise SystemExit(f"Private key not found outside repo: {path}")
-    seed=bytes.fromhex(path.read_text(encoding="utf-8").strip());sk=Ed25519PrivateKey.from_private_bytes(seed)
+    if not PRIVATE_KEY_FILE.exists() or not PUBLIC_KEY_FILE.exists():
+        raise SystemExit(f"ACE Studio signing keys are required at {PRIVATE_KEY_FILE} and {PUBLIC_KEY_FILE}.")
+    seed=bytes.fromhex(PRIVATE_KEY_FILE.read_text(encoding="utf-8").strip());sk=Ed25519PrivateKey.from_private_bytes(seed)
     pub=sk.public_key().public_bytes(Encoding.Raw,PublicFormat.Raw).hex()
-    if pub!=keys[key_id]["public_key"]:raise SystemExit("private/public key registry mismatch")
-    return key_id,sk,pub
+    stored_pub=PUBLIC_KEY_FILE.read_text(encoding="utf-8").strip().lower()
+    if pub!=stored_pub:raise SystemExit("maintainer private/public signing key mismatch")
+    fixed_key_id="ace-"+hashlib.sha256(bytes.fromhex(pub)).hexdigest()[:16]
+    requested=key_id or os.environ.get("ACE_SIGNING_KEY_ID","")
+    if requested and requested!=fixed_key_id:
+        raise SystemExit(f"Refusing alternate signing key {requested!r}; expected the user-folder identity {fixed_key_id!r}.")
+    return fixed_key_id,sk,pub
 
 def sign_directory(root:Path,*,version:str,key_id="",sequence:int=0):
     root=Path(root);kid,sk,pub=_resolve_key(key_id)
