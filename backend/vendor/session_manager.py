@@ -166,11 +166,20 @@ def _cached_probe(s) -> tuple[str, int]:
     # transient network problem; UNKNOWN keeps the saved session and can be retried later.
     state, remaining = _probe(s, retries=1, timeout=UI_PROBE_TIMEOUT)
     _state["last_probe_ts"] = now
-    _state["last_state"] = state
     if state == VALID:
+        _state["last_state"] = VALID
         _state["expiry_epoch"] = now + remaining
     elif state == EXPIRED:
+        _state["last_state"] = EXPIRED
         _state["expiry_epoch"] = None
+    elif _state.get("last_state") == VALID and exp is not None and exp > now:
+        # A timeout or BRAIN 5xx cannot revoke an earlier successful probe. Keep the
+        # verified session until its known expiry, and retry soon rather than replacing
+        # it with UNKNOWN and ejecting the user from an active workspace.
+        _state["last_probe_ts"] = now - max(0.0, PROBE_TTL - 30.0)
+        return (VALID, int(exp - now))
+    else:
+        _state["last_state"] = UNKNOWN
     return (state, remaining)
 
 

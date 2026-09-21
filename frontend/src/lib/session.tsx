@@ -53,7 +53,9 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     const d = await api.getTimed<any>("/session/status", 12000);
     // A 404/degraded backend returns { error } — treat that as "not logged in" rather than crashing.
     if (d?.error || typeof d?.ok !== "boolean") {
-      setS({ ok: false, state: "none", remaining: 0, remaining_human: "", status: d?.error || "" });
+      // A backend timeout or temporary network failure is not proof that the BRAIN
+      // session ended. Keep a confirmed workspace mounted until a real status arrives.
+      setS(v => v.ok ? v : { ok: false, state: "unknown", remaining: 0, remaining_human: "", status: d?.error || "" });
     } else {
       if (d.ok || d.state === "unknown") localStorage.setItem(SESSION_HINT_KEY, "1");
       else if (["none", "expired", "signed_out"].includes(d.state || "none")) localStorage.removeItem(SESSION_HINT_KEY);
@@ -105,7 +107,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   // Any protected API can force an immediate lock when the backend reports SESSION_REQUIRED.
   // This closes the gap between the 30-second status poll and a session expiring mid-action.
   useEffect(() => {
-    const lock = () => { setS({ ok:false, state:"expired", remaining:0, remaining_human:"", status:"Session expired" }); setLoginOpen(false); profileLoaded.current=false; void refresh(); };
+    const lock = () => { void refresh(); };
     window.addEventListener("ace-session-required", lock);
     return () => window.removeEventListener("ace-session-required", lock);
   }, []);

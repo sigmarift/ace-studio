@@ -75,11 +75,11 @@ export function App() {
 }
 
 function AuthenticatedApplication() {
-  const { s } = useSession();
+  const { s, loading } = useSession();
   // A persisted session file can contain an expired or otherwise unusable token. Keep the sign-in
   // surface available while the backend checks it; only a confirmed `ok` response may mount the
   // research workspace. This avoids presenting file existence as active authentication.
-  if (!s.ok) return <AuthLanding />;
+  if (!s.ok) return <AuthLanding checking={loading || s.state === "unknown" || s.state === "loading"} />;
   return (
     <ResearchProvider>
       <WorkspaceShell />

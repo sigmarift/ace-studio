@@ -2,6 +2,7 @@ from app.main import app  # noqa: F401 - initializes the vendored module path
 
 import session_manager as sm
 from app.brain import engine
+from fastapi.testclient import TestClient
 
 
 class _AuthResponse:
@@ -34,6 +35,39 @@ def test_ui_probe_is_single_bounded_request(monkeypatch):
         "retries": 1,
         "timeout": sm.UI_PROBE_TIMEOUT,
     }
+
+
+def test_transient_probe_keeps_previously_verified_session_until_expiry(monkeypatch):
+    monkeypatch.setattr(sm, "_probe", lambda *_a, **_kw: (sm.UNKNOWN, 0))
+    monkeypatch.setattr(sm.time, "time", lambda: 1000.0)
+    sm._state.clear()
+    sm._state.update(last_state=sm.VALID, expiry_epoch=4600.0, last_probe_ts=0.0)
+
+    assert sm._cached_probe("saved-session") == (sm.VALID, 3600)
+    monkeypatch.setattr(sm, "_load_pkl", lambda: "saved-session")
+    assert sm.ui_session()["ok"] is True
+
+
+def test_explicit_unauthorized_revokes_previously_verified_session(monkeypatch):
+    monkeypatch.setattr(sm, "_probe", lambda *_a, **_kw: (sm.EXPIRED, 0))
+    monkeypatch.setattr(sm.time, "time", lambda: 1000.0)
+    sm._state.clear()
+    sm._state.update(last_state=sm.VALID, expiry_epoch=4600.0, last_probe_ts=0.0)
+
+    assert sm._cached_probe("saved-session") == (sm.EXPIRED, 0)
+    assert sm._state["expiry_epoch"] is None
+
+
+def test_sign_in_api_accepts_post_and_returns_biometrics_state(monkeypatch):
+    from app.main import app
+    from app.modules.settings import sm as settings_session
+
+    monkeypatch.setattr(settings_session, "begin_login", lambda *_a, **_kw: {
+        "state": "biometrics", "url": "https://example.test/verify"
+    })
+    response = TestClient(app).post("/api/settings/login/begin", json={})
+    assert response.status_code == 200
+    assert response.json()["state"] == "biometrics"
 
 
 def test_unknown_session_never_authorizes_workspace(monkeypatch):

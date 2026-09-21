@@ -16,8 +16,9 @@ type LoginFormProps = {
 export function AuthLanding({ checking = false }: { checking?: boolean }) {
   const { refresh } = useSession();
   const [slow, setSlow] = useState(false);
+  const [allowLogin, setAllowLogin] = useState(false);
   useEffect(() => {
-    if (!checking) { setSlow(false); return; }
+    if (!checking) { setSlow(false); setAllowLogin(false); return; }
     const timer = window.setTimeout(() => setSlow(true), 12000);
     return () => window.clearTimeout(timer);
   }, [checking]);
@@ -49,9 +50,9 @@ export function AuthLanding({ checking = false }: { checking?: boolean }) {
       </section>
 
       <aside className="auth-card">
-        <header><span>{checking ? "VERIFYING SESSION" : "SECURE WORKSPACE"}</span><h2>{checking ? "Checking your BRAIN session…" : "Sign in to continue"}</h2><p>{checking ? "ACE Studio is verifying the persisted session before loading any research data." : "Authenticate with WorldQuant BRAIN. If biometrics are required, ACE opens the verification page in your browser."}</p></header>
-        {checking ? <div className="auth-checking"><span className="spin"/><b>Verifying</b>{slow ? <><small>BRAIN is responding slowly. Your saved login has not been discarded.</small><button className="btn ghost" onClick={() => { setSlow(false); void refresh(); }}>Retry verification</button></> : null}</div> : <BrainLoginForm onDone={refresh}/>}
-        <footer><span>ACE Studio v2.3.5 · Fred Mwaniki</span><span>Session-gated · Local research state</span></footer>
+        <header><span>{checking && !allowLogin ? "VERIFYING SESSION" : "SECURE WORKSPACE"}</span><h2>{checking && !allowLogin ? "Checking your BRAIN session…" : "Sign in to continue"}</h2><p>{checking && !allowLogin ? "ACE Studio is verifying the persisted session before loading any research data." : "Authenticate with WorldQuant BRAIN. If biometrics are required, ACE opens the verification page in your browser."}</p></header>
+        {checking && !allowLogin ? <div className="auth-checking"><span className="spin"/><b>Verifying</b>{slow ? <><small>BRAIN is responding slowly. Your saved login has not been discarded.</small><button className="btn ghost" onClick={() => { setSlow(false); void refresh(); }}>Retry verification</button><button className="btn ghost" onClick={() => setAllowLogin(true)}>Sign in instead</button></> : null}</div> : <BrainLoginForm onDone={refresh}/>}
+        <footer><span>ACE Studio v2.3.6 · Fred Mwaniki</span><span>Session-gated · Local research state</span></footer>
       </aside>
     </main>
   );

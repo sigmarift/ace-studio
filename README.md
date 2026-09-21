@@ -537,7 +537,7 @@ Data Catalog includes an account-wide category crawler with three modes. **Every
 
 ## Finalization
 
-The Research Lab blueprint is code-complete. **v2.3.5** keeps the full v2.3.x research surface, improves Evolution Lab presentation, and restores the established release-signing identity. Release-certification gates and their status are tracked in `docs/ACE_STUDIO_FINALIZATION_CHECKLIST.md`; current release notes are in [`docs/RELEASE_2.3.5.md`](docs/RELEASE_2.3.5.md). Historical release notes remain under `docs/` for migration/debugging context.
+The Research Lab blueprint is code-complete. **v2.3.6** preserves verified sessions through transient BRAIN probe failures and prevents premature sign-in during startup verification. Release-certification gates and their status are tracked in `docs/ACE_STUDIO_FINALIZATION_CHECKLIST.md`; current release notes are in [`docs/RELEASE_2.3.6.md`](docs/RELEASE_2.3.6.md). Historical release notes remain under `docs/` for migration/debugging context.
 
 
 
