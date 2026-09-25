@@ -7,6 +7,9 @@ def fetched_history(result):
     yearly = result.get("stats")
     if not hasattr(pnl, "empty") or pnl.empty or not hasattr(yearly, "empty") or yearly.empty:
         return None
+    # ace_lib returns cumulative PnL with `date` as the index, not a column.
+    if "date" in str(pnl.index.name or "").lower():
+        pnl = pnl.reset_index()
     columns = list(pnl.columns)
     date = next((c for c in columns if "date" in str(c).lower()), None)
     value = next((c for c in columns if "pnl" in str(c).lower()), None)

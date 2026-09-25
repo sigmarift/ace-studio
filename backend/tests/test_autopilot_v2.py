@@ -110,6 +110,9 @@ def test_fetched_history_saves_zero_and_orders_dates():
                              "stats":pd.DataFrame([{"year":2020,"pnl":4}])})
     assert history["pnl"]["points"][0]["pnl"]==0
     assert history["yearly"][0]["year"]==2020
+    indexed=fetched_history({"pnl":pd.DataFrame([{"date":"2020-01-01","pnl":0},{"date":"2020-01-02","pnl":4}]).set_index("date"),
+                             "stats":pd.DataFrame([{"year":2020,"pnl":4}])})
+    assert indexed==history
 
 
 def test_ai_review_requires_complete_ids_and_reuses_exact_audit(experiment,monkeypatch):
