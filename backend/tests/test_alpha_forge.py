@@ -1,3 +1,17 @@
+import pytest
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from app.db.base import Base
+from app.forge import checkpoints
+
+@pytest.fixture(autouse=True)
+def local_checkpoint_db(tmp_path,monkeypatch):
+    engine=create_engine(f"sqlite:///{tmp_path/'forge.db'}")
+    Base.metadata.create_all(engine)
+    monkeypatch.setattr(checkpoints,"SessionLocal",sessionmaker(engine,expire_on_commit=False))
+    yield
+    engine.dispose()
+
 from app.forge import service
 
 
@@ -167,7 +181,7 @@ def test_autopilot_tiny_run_gets_different_second_context_when_possible():
     assert first["rank(x)"] != second["rank(x)"]
 
 
-def test_autopilot_run_balances_candidate_contexts(monkeypatch):
+def test_autopilot_run_compares_common_baseline_and_common_alternate(monkeypatch):
     fields = [{"id": "a", "type": "MATRIX"}, {"id": "b", "type": "MATRIX"}]
     exprs = ["rank(a)", "zscore(a)", "rank(b)", "zscore(b)"]
     monkeypatch.setattr(service.catalog, "local_fields", lambda *a, **k: fields)
@@ -197,15 +211,16 @@ def test_autopilot_run_balances_candidate_contexts(monkeypatch):
     out = service.run(dataset_ids=["ds"], region="USA", delay=1, universe="U1",
                       field_ids=["a", "b"], candidate_budget=4, max_operators=2,
                       progress=lambda **k: None, should_cancel=lambda: False)
-    assert len(calls) == 2
-    stage1, stage2 = calls
-    assert len({(x["universe"], x["neutralization"]) for x in stage1}) == 4
+    assert len(calls) == 3
+    stage1, stage2, holdout = calls
+    assert len({(x["universe"], x["neutralization"]) for x in stage1}) == 1
     first = {x["expr"]: (x["universe"], x["neutralization"]) for x in stage1}
     second = {x["expr"]: (x["universe"], x["neutralization"]) for x in stage2}
     assert all(first[e] != second[e] for e in second)
-    assert out["diversity"]["stage1_context_pairs_used"] == 4
-    assert set(out["diversity"]["universes_used"]) == {"U1", "U2"}
-    assert set(out["diversity"]["neutralizations_used"]) == {"N1", "N2"}
+    assert out["configurations_reserved"] <= out["configuration_budget"]
+    assert out["diversity"]["context_pairs_used_total"] == 2
+    assert len({(c["universe"],c["neutralization"]) for c in stage2}) == 1
+
 
 
 def test_autopilot_rejects_none_only_context(monkeypatch):

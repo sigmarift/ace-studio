@@ -32,10 +32,11 @@ PRIVATE_KEY_FILE=KEY_DIR/"ace_ed25519.key"
 PUBLIC_KEY_FILE=KEY_DIR/"ace_ed25519.pub"
 TRUST_FILE=REPO/"trusted_release_keys.json"
 SOURCE_EXCLUDE_DIRS={".git",".venv","node_modules","__pycache__",".pytest_cache",".claude",
-                     "release","pyi_work","pyi_dist","pyi_spec","dist"}
+                     "release","pyi_work","pyi_dist","pyi_spec","dist","secrets",".ace_studio_keys"}
 SOURCE_EXCLUDE_FILES={".ace_studio_keys.zip","update_token.txt","support_token.txt","session.pkl","ace.log","ace_studio.log",
                       ".env","package_legacy_insecure_DO_NOT_USE.py"}
-SOURCE_EXCLUDE_SUFFIX={".pyc",".pyo",".db",".sqlite",".sqlite3",".wal",".shm",".log"}
+SOURCE_EXCLUDE_SUFFIX={".pyc",".pyo",".db",".sqlite",".sqlite3",".wal",".shm",".log",
+                       ".zip",".exe",".dll",".pyd",".pkl",".key",".pem",".tsbuildinfo"}
 
 
 def _canonical(x)->bytes:return json.dumps(x,sort_keys=True,separators=(",",":"),ensure_ascii=False).encode("utf-8")
@@ -112,13 +113,21 @@ def _source_allowed(p:Path)->bool:
     if parts and parts[0] == "data": return False
     if any(x in SOURCE_EXCLUDE_DIRS for x in parts):return False
     if p.name in SOURCE_EXCLUDE_FILES:return False
+    if p.name.startswith(".env") and not p.name.endswith(".example"):return False
+    if p.name.endswith(("-wal","-shm")):return False
     if p.suffix.lower() in SOURCE_EXCLUDE_SUFFIX:return False
     if p.name.endswith("~") or p.name.startswith(".coverage"):return False
     return True
 
 def source_files():
-    for p in sorted(REPO.rglob("*")):
-        if p.is_file() and _source_allowed(p):yield p.relative_to(REPO).as_posix(),p
+    # Prune dependency/build/state trees before traversal (important on Windows/OneDrive).
+    for folder, directories, files in os.walk(REPO):
+        parent=Path(folder)
+        directories[:]=sorted(d for d in directories if d not in SOURCE_EXCLUDE_DIRS
+                               and not (parent==REPO and d=="data"))
+        for name in sorted(files):
+            p=parent/name
+            if not p.is_symlink() and _source_allowed(p):yield p.relative_to(REPO).as_posix(),p
 
 def scan_tree(root:Path)->list[str]:
     import re

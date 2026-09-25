@@ -14,3 +14,5 @@
 .autopilot-page .btn .spin{width:12px;height:12px}
 .ap-segment button:disabled,.ap-button-row button:disabled,.ap-button-row input:disabled{opacity:.55;cursor:not-allowed}
 .ap-run-summary b{display:flex;align-items:center;gap:7px}
+
+.ap-details{border-top:1px solid var(--line);padding:10px 0}.ap-details summary{cursor:pointer;font-weight:600}.ap-options{display:flex;flex-wrap:wrap;align-items:end;gap:14px;padding:12px 0}.ap-options label{display:grid;gap:5px}.ap-history{display:flex;gap:10px;align-items:center;padding:8px 0}.ap-ledger-row{display:grid;grid-template-columns:minmax(0,1fr) 75px;gap:6px;padding:9px 0;border-bottom:1px solid var(--line)}.ap-ledger-row code{overflow-wrap:anywhere}.ap-ledger-row small{grid-column:1/-1;color:var(--mut)}.ap-results td small{display:block;max-width:250px;margin:4px 0;color:var(--mut)}

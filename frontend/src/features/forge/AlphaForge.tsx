@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, useRef } from "react";
+import { useNavigate } from "react-router-dom";
 import { api } from "../../lib/api";
 import { useResearch } from "../../lib/store";
 import { usePersistentState } from "../../lib/persist";
@@ -26,8 +27,44 @@ function pct(done: number, total: number) {
   return Math.max(0, Math.min(100, (done / total) * 100));
 }
 
-export function AutoPilot() {
+export function AutoPilot({portfolioReview=false}:{portfolioReview?:boolean} = {}) {
+  const [portfolio,setPortfolio]=useState<Any>(null);
+  const [portfolioBusy,setPortfolioBusy]=useState(false);
   const R = useResearch();
+  const nav = useNavigate();
+  const mounted = useRef(true);
+  useEffect(() => { mounted.current=true; return () => { mounted.current=false; }; }, []);
+  const [seed,setSeed] = usePersistentState("forge:seed",731);
+  const [configBudget,setConfigBudget] = usePersistentState("forge:config-budget",0);
+  const [holdout,setHoldout] = usePersistentState("forge:holdout",1);
+  const [verify,setVerify] = usePersistentState("forge:verify",false);
+  const [aiReview,setAiReview] = usePersistentState("forge:ai-review",false);
+  const [runId,setRunId] = usePersistentState("forge:run-id","");
+  const [history,setHistory] = useState<Any[]>([]);
+  const [ledger,setLedger] = useState<Any>(null);
+  const [page,setPage] = useState(0);
+  const [resultPage,setResultPage] = useState(0);
+  const [filter,setFilter] = useState("");
+  async function reloadHistory() { const d=await api.get<Any>("/forge/runs"); if(mounted.current)setHistory(d.runs||[]); }
+  useEffect(()=>{void reloadHistory();},[]);
+  useEffect(()=>{
+    if(!runId) return;
+    let alive=true;
+    async function load(){ const d=await api.get<Any>(`/forge/runs/${runId}/ledger?offset=${page*50}&limit=50`); if(alive){setLedger(d);if(d.result)setResult(d.result);} }
+    void load(); const timer=window.setInterval(load,4000);
+    return ()=>{alive=false;window.clearInterval(timer);};
+  },[runId,page]);
+  async function resumeRun(id:string) {
+    setBusy(true);setRunId(id);setPage(0);setResult(null);
+    const d=await api.post<Any>(`/forge/runs/${id}/resume`);
+    if(d.error){setBusy(false);return toastErr(d.error);}
+    setJobId(d.job_id);void poll(d.job_id);
+  }
+  function handoff(expression:string) {
+    if(R.transferStudy) return toast("Close Transfer mode before handing off this single-scope experiment.","warn");
+    R.setCtx({...R.ctx,region:result?.region||R.ctx.region,universe:result?.universe||R.ctx.universe,delay:result?.delay??R.ctx.delay,instrument:result?.instrument||R.ctx.instrument});
+    R.setPending([expression]);nav("/simulate");
+  }
   const { toast, toastErr } = useToast();
   const [mode, setMode] = usePersistentState<"single" | "multi">("forge:mode", "single");
   const [budget, setBudget] = usePersistentState("forge:budget", 120);
@@ -35,7 +72,7 @@ export function AutoPilot() {
   const [maxOps, setMaxOps] = usePersistentState("forge:maxops", 6);
   const [jobId, setJobId] = usePersistentState("forge:job", "");
   const [job, setJob] = useState<Any>(null);
-  const [result, setResult] = usePersistentState<Any>("forge:last-result", null);
+  const [result, setResult] = useState<Any>(null);
   const [busy, setBusy] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [previewLoading, setPreviewLoading] = useState(false);
@@ -54,7 +91,7 @@ export function AutoPilot() {
     candidate_budget: Math.max(12, Number(budget) || 120),
     concurrency: Math.max(3, Math.min(8, Number(concurrency) || 3)),
     max_operators: Math.max(1, Math.min(20, Number(maxOps) || 6)),
-    seed: 731,
+    seed, configuration_budget: configBudget, holdout_years: holdout, verify_finalists: verify, ai_review: aiReview,
   };
 
   async function refreshPreview() {
@@ -78,12 +115,12 @@ export function AutoPilot() {
       setBusy(false);
       return toastErr(d.error || "Could not start AutoPilot.");
     }
-    setJobId(d.job_id);
+    setJobId(d.job_id);setRunId(d.run_id);setPage(0);
     poll(d.job_id);
   }
 
   async function poll(id: string) {
-    for (;;) {
+    while (mounted.current) {
       const d = await api.get<Any>(`/forge/jobs/${id}`);
       if (d.error && !d.status) {
         setBusy(false);
@@ -91,6 +128,7 @@ export function AutoPilot() {
         setJob(null);
         return;
       }
+      if(!mounted.current)return;
       setJob(d);
       const status = String(d.status || "");
       const active = d.active === true && ["running", "cancelling"].includes(status);
@@ -104,6 +142,7 @@ export function AutoPilot() {
         } else if (["error", "failed"].includes(status)) {
           toastErr(d.error || "AutoPilot failed.");
         }
+        void reloadHistory();
         break;
       }
       await new Promise((r) => setTimeout(r, 900));
@@ -133,7 +172,7 @@ export function AutoPilot() {
   const phase = phaseInfo(live.phase || job?.autopilot_stage || job?.phase || (jobActive ? "planning" : result ? "complete" : "planning"));
   const done = Number(live.done ?? job?.done ?? 0);
   const total = Number(live.total ?? job?.total ?? 0);
-  const rows = result?.results || [];
+  const rows = (result?.results || []).filter((r:Any)=>!filter || r.expression.toLowerCase().includes(filter.toLowerCase()));
   const sampleCandidates: Any[] = useMemo(() => {
     const structured = live.sample_candidates || job?.sample_candidates || [];
     if (structured.length) return structured;
@@ -203,7 +242,17 @@ export function AutoPilot() {
       </div>
     </section>
 
-    {interrupted ? <section className="ap-interrupted"><div><span className="eyebrow">PREVIOUS RUN · INTERRUPTED</span><b>{job?.message || "The previous AutoPilot run is no longer active."}</b><small>No worker is running. Start a new AutoPilot run when ready.</small></div><button className="btn ghost sm" onClick={() => setJob(null)}>Dismiss</button></section> : null}
+    <details className="ap-details"><summary>Protocol, budget and reproducibility</summary><div className="ap-options">
+      <label>Configuration cap (0 = {Number(budget)*2})<input type="number" min={0} max={10000} disabled={busy} value={configBudget} onChange={e=>setConfigBudget(Number(e.target.value))}/></label>
+      <label>Seed<input type="number" disabled={busy} value={seed} onChange={e=>setSeed(Number(e.target.value))}/></label>
+      <button className="btn ghost sm" disabled={busy} onClick={()=>setSeed(Math.floor(Math.random()*2147483647))}>New exploration seed</button>
+      <label>Finalist test period<select disabled={busy} value={holdout} onChange={e=>setHoldout(Number(e.target.value))}>{[0,1,2,3,4,5,6].map(n=><option key={n} value={n}>{n ? `${n} year(s)` : "No test period"}</option>)}</select></label>
+      <label><input type="checkbox" disabled={busy} checked={verify} onChange={e=>setVerify(e.target.checked)}/>Fresh finalist submission checks</label>
+      <label><input type="checkbox" disabled={busy} checked={aiReview} onChange={e=>setAiReview(e.target.checked)}/>Optional AI finalist commentary (AI can make mistakes)</label>
+    </div><p>{budget} baseline candidates; up to {configBudget||Number(budget)*2} logical configuration evaluations including negations and finalist tests. Network retries and evidence retrieval are additional requests. Resume reuses completed exact configurations.</p></details>
+    <details className="ap-details"><summary>Saved experiments / resume</summary>{history.map(h=><div className="ap-history" key={h.id}><span>{h.request.region} D{h.request.delay} · seed {h.seed} · {h.spent}/{h.budget} · {h.status}</span><button className="btn ghost sm" disabled={busy} onClick={()=>{setRunId(h.id);setPage(0);setResult(null);}}>Review</button>{h.status!=="done"?<button className="btn ghost sm" disabled={busy} onClick={()=>resumeRun(h.id)}>Resume</button>:null}</div>)}</details>
+    {runId ? <details className="ap-details"><summary>Every candidate / rejection ledger ({ledger?.total||0})</summary><a className="btn ghost sm" href={`/api/forge/runs/${runId}/bundle`} download>Export frozen experiment and evidence</a><p>Includes private research, never credentials. A fixed seed and frozen proposals reproduce the plan; live BRAIN results can change.</p>{(ledger?.items||[]).map((r:Any,i:number)=><div className="ap-ledger-row" key={i}><code>{r.expr}</code><span>{r.ok?"Valid":"Rejected"}</span><small>{(r.issues||[]).map((x:Any)=>x.message||x.code||String(x)).join(" · ")}{r.parent?` · Parent: ${r.parent}`:""}</small></div>)}<button className="btn ghost sm" disabled={!page} onClick={()=>setPage(page-1)}>Previous</button> <span>Page {page+1}</span> <button className="btn ghost sm" disabled={(page+1)*50>=(ledger?.total||0)} onClick={()=>setPage(page+1)}>Next</button></details>:null}
+    {interrupted ? <section className="ap-interrupted"><div><span className="eyebrow">PREVIOUS RUN · INTERRUPTED</span><b>{job?.message || "The previous AutoPilot run is no longer active."}</b><small>Resume this experiment from Saved experiments when ready.</small></div><button className="btn ghost sm" onClick={() => setJob(null)}>Dismiss</button></section> : null}
 
     {jobActive ? <section className="ap-live">
       <div className="ap-live-top">
@@ -232,12 +281,15 @@ export function AutoPilot() {
     </section> : null}
 
     {result ? <>
+      {portfolioReview?<div className="ap-details"><button className="btn ghost sm" disabled={portfolioBusy} onClick={async()=>{setPortfolioBusy(true);try{const d=await api.get<Any>(`/osmosis/autopilot/${result.run_id}/review`);if(d.error)toastErr(d.error);else setPortfolio(d);}finally{setPortfolioBusy(false);}}}>{portfolioBusy?<span className="spin"/>:null}Review local portfolio overlap</button>{portfolio?<details open><summary>{portfolio.region} D{portfolio.delay} · {portfolio.existing_eligible} allocation-eligible alphas</summary><p>{portfolio.warning}</p>{portfolio.reports?.map((r:Any)=><div className="ap-ledger-row" key={r.expression}><code>{r.expression}</code><span>{r.allocation_eligible?"Eligible":"Research"}</span><small>{r.available_comparisons} comparable histories · {r.nearest?.map((n:Any)=>`${n.alpha_id}: ${n.correlation.toFixed(3)} (${n.observations} days)`).join(" · ")} · {r.next_step}</small></div>)}</details>:null}</div>:null}
+      <p>{result.configurations_reserved}/{result.configuration_budget} configurations reserved · {result.reused||0} exact cached results reused. Many historical trials increase overfitting risk. Review test-period and BRAIN checks in Results before drawing conclusions.</p>
+      {result.ai?<details className="ap-details"><summary>AI finalist review</summary><p>{result.ai.warning}</p>{result.ai.reviews?.map((r:Any)=><div key={r.expression}><code>{r.expression}</code><p>{r.review}</p></div>)}</details>:null}
       <section className="ap-summary">
         <div><span>GENERATED</span><b>{result.generated}</b></div><div><span>VALID</span><b>{result.validated}</b></div><div><span>FIELDS USED</span><b>{result.diversity?.unique_fields ?? "—"}</b></div><div><span>OPERATORS</span><b>{result.diversity?.unique_operators ?? "—"}</b></div><div><span>CONTEXTS USED</span><b>{result.diversity?.context_pairs_used_total ?? "—"}</b></div><div><span>SURVIVORS</span><b>{result.stage1_survivors}</b></div><div><span>FINAL RANKED</span><b>{rows.length}</b></div>
       </section>
       <section className="ap-results">
-        <div className="ap-section-head"><div><span>RESULTS</span><b>Robust candidate ranking</b></div><small>Cross-context quality, not raw Sharpe alone.</small></div>
-        <table><thead><tr><th>#</th><th>Expression</th><th>Robust</th><th>Pass</th><th>Sharpe</th><th>Fitness</th><th>Contexts</th><th>Source</th></tr></thead><tbody>{rows.map((x: Any, i: number) => <tr key={i}><td>{i + 1}</td><td><code>{x.expression}</code></td><td><b>{Number(x.robust_score || 0).toFixed(3)}</b></td><td>{Math.round(Number(x.pass_rate || 0) * 100)}%</td><td>{x.mean_sharpe == null ? "—" : Number(x.mean_sharpe).toFixed(2)}</td><td>{x.mean_fitness == null ? "—" : Number(x.mean_fitness).toFixed(2)}</td><td>{x.contexts}</td><td>{String(x.source || "local").replaceAll("_", " ")}</td></tr>)}</tbody></table>
+        <div className="ap-section-head"><div><span>RESULTS</span><b>Candidate evidence ledger</b></div><input aria-label="Filter results" placeholder="Filter expression" value={filter} onChange={e=>{setFilter(e.target.value);setResultPage(0);}}/></div>
+        <table><thead><tr><th>#</th><th>Expression</th><th>Robust</th><th>Pass</th><th>Sharpe</th><th>Fitness</th><th>Contexts</th><th>Evidence / action</th></tr></thead><tbody>{rows.slice(resultPage*50,resultPage*50+50).map((x: Any, i: number) => <tr key={i}><td>{i + 1}</td><td><code>{x.expression}</code></td><td><b>{Number(x.robust_score || 0).toFixed(3)}</b></td><td>{Math.round(Number(x.pass_rate || 0) * 100)}%</td><td>{x.mean_sharpe == null ? "—" : Number(x.mean_sharpe).toFixed(2)}</td><td>{x.mean_fitness == null ? "—" : Number(x.mean_fitness).toFixed(2)}</td><td>{x.contexts}</td><td>{x.evidence_level} · {x.pareto?"Complexity frontier":""}<small>{x.promotion_reason}</small><small>{x.correlation_known?"Numeric prod correlation available":"Prod correlation unknown"} · {x.holdout_available?"Test-period evidence available":"No test-period result"}</small><button className="btn ghost sm" onClick={()=>handoff(x.expression)}>Simulate</button>{x.inversion_candidate?<button className="btn ghost sm" onClick={()=>handoff(x.suggested_expression)}>Test negation</button>:null}</td></tr>)}</tbody></table><button className="btn ghost sm" disabled={!resultPage} onClick={()=>setResultPage(resultPage-1)}>Previous</button> Page {resultPage+1} <button className="btn ghost sm" disabled={(resultPage+1)*50>=rows.length} onClick={()=>setResultPage(resultPage+1)}>Next</button>
       </section>
     </> : null}
   </div>;

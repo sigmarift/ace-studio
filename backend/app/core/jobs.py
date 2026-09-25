@@ -33,9 +33,9 @@ class JobManager:
             with SessionLocal() as db:
                 for row in db.query(M.JobRun).filter(M.JobRun.status.in_(["queued","running","cancelling"])).all():
                     row.status="interrupted"
-                    resumable = row.kind not in {"autopilot"}
+                    resumable = True
                     row.message=(
-                        "Backend restarted; this AutoPilot run is no longer active. Start a new run."
+                        "Backend restarted; resume this AutoPilot experiment from its saved checkpoint."
                         if row.kind == "autopilot"
                         else "Backend restarted; this job can be resumed by its feature."
                     )
@@ -95,7 +95,7 @@ class JobManager:
                                 "batch_total","batch_complete","batch_active","batch_queued","batch_failed","longest_active_seconds",
                                 "inflight_configs","queued_configs","worker_total","worker_active","configs_succeeded","configs_failed","configs_retried","configs_recovered",
                                 "throughput_per_min","avg_batch_seconds","effective_batch_size","effective_concurrency","resource_profile","throttle_events","wave_count","retry_limit",
-                                "autopilot_stage","sample","sample_candidates","strategy_allocation","proposal_count","validated_count","survivor_count"}:job[key]=value
+                                "run_id","configuration_budget","configurations_reserved","autopilot_stage","sample","sample_candidates","strategy_allocation","proposal_count","validated_count","survivor_count"}:job[key]=value
                 if log is not None:
                     job["log"].append({"t":time.time(),"msg":str(log)[:500]});job["log"][:]=job["log"][-_LOG_LIMIT:]
                 snapshot={"message":job.get("message", ""),"total":job.get("total",0),"done":job.get("done",0),"status":job.get("status","running")}

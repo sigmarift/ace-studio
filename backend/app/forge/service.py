@@ -12,6 +12,8 @@ from app.catalog import service as catalog
 from app.generation import service as generation
 from app.simulation import service as simulation
 from app.experiment_core.algorithms import ThompsonBandit
+from app.forge import checkpoints
+from app.experiment_core.identity import canonical_expression
 
 PREFERRED_NEUTRALIZATIONS = [
     "REVERSION_AND_MOMENTUM", "CROWDING", "INDUSTRY", "SUBINDUSTRY", "SECTOR",
@@ -110,11 +112,11 @@ def preview(*, dataset_ids: list[str], region: str, delay: int, universe: str, i
     }
 
 
-def _proposal_pool(fields: list[dict], mode: str, target: int, seed: int, max_operators: int) -> tuple[list[str], dict[str, str], dict[str, int]]:
+def _proposal_pool(fields: list[dict], mode: str, target: int, seed: int, max_operators: int, scope: str = "") -> tuple[list[str], dict[str, str], dict[str, int]]:
     rng = random.Random(seed)
     target = max(12, min(int(target), 2000))
     arms = ["operator_atlas", "typed_grammar", "enumeration", "template", "historical_neighbor"]
-    priors = generation._proposal_prior(arms, "")
+    priors = checkpoints.priors(arms, scope)
     bandit = ThompsonBandit(arms, priors, seed=seed)
     allocation = {a: 1 for a in arms}
     for _ in range(max(0, target - len(arms))):
@@ -136,21 +138,23 @@ def _proposal_pool(fields: list[dict], mode: str, target: int, seed: int, max_op
     chosen: list[str] = []
     source: dict[str, str] = {}
     seen = set()
-    # Round-robin across search families so one grammar cannot consume the whole budget.
+    # Honor learned allocations with an exploration floor and deterministic spillover.
     cursors = {a: 0 for a in arms}
-    while len(chosen) < target:
-        added = False
-        for arm in arms:
-            values = pools[arm]
-            while cursors[arm] < len(values) and values[cursors[arm]] in seen:
-                cursors[arm] += 1
-            if cursors[arm] < len(values):
-                expr = values[cursors[arm]]; cursors[arm] += 1
-                seen.add(expr); chosen.append(expr); source[expr] = arm; added = True
-                if len(chosen) >= target:
-                    break
-        if not added:
+    order = [a for a in arms for _ in range(allocation[a])]
+    rng.shuffle(order)
+    order = arms + order
+    for arm in order:
+        if len(chosen) >= target:
             break
+        alternatives = [arm] + [a for a in arms if a != arm]
+        for candidate_arm in alternatives:
+            values = pools[candidate_arm]
+            while cursors[candidate_arm] < len(values) and values[cursors[candidate_arm]] in seen:
+                cursors[candidate_arm] += 1
+            if cursors[candidate_arm] < len(values):
+                expr = values[cursors[candidate_arm]]; cursors[candidate_arm] += 1
+                seen.add(expr); chosen.append(expr); source[expr] = candidate_arm
+                break
     return chosen, source, allocation
 
 
@@ -227,162 +231,247 @@ def _candidate_samples(expressions: list[str], fields: list[dict], source_of: di
         out.append(row)
     return out
 
+def _number(value, default=None):
+    try:
+        result = float(value)
+        return result if math.isfinite(result) else default
+    except (ValueError, TypeError):
+        return default
+
+
 def _row_score(row: dict) -> float:
-    sh = float(row.get("sharpe") or -5.0)
-    fit = float(row.get("fitness") or -5.0)
-    turn = abs(float(row.get("turnover") or 0.0))
-    dd = abs(float(row.get("drawdown") or 0.0))
-    corr = max(abs(float(row.get("self_corr") or 0.0)), abs(float(row.get("prod_corr") or 0.0)), abs(float(row.get("powerpool_corr") or 0.0)))
-    passed = 1.0 if row.get("passed") else 0.0
-    return 0.34 * sh + 0.30 * fit + 0.22 * passed - 0.08 * turn - 0.04 * dd - 0.12 * corr
+    sh = _number(row.get("sharpe"), -5.)
+    fit = _number(row.get("fitness"), -5.)
+    turn = abs(_number(row.get("turnover"), .70))
+    dd = abs(_number(row.get("drawdown"), .20))
+    correlations = [_number(row.get(k)) for k in ("self_corr", "prod_corr", "powerpool_corr")]
+    known = [abs(c) for c in correlations if c is not None]
+    # No numeric correlation evidence: explicit uncertainty penalty, never fabricated zero.
+    correlation_penalty = .12 * max(known) if known else .06
+    complexity = len(generation._operators_in(str(row.get("expr") or "")))
+    return .34*sh + .30*fit + .22*bool(row.get("passed")) - .08*turn - .04*dd - correlation_penalty - .01*complexity
 
 
 def _aggregate(rows: list[dict]) -> list[dict]:
-    groups: dict[str, list[dict]] = defaultdict(list)
+    groups = defaultdict(list)
     for row in rows:
-        groups[str(row.get("expr") or "")].append(row)
+        if row.get("expr"):
+            groups[row["expr"]].append(row)
     out = []
     for expr, vals in groups.items():
-        scores = [_row_score(v) for v in vals]
-        sharpes = [float(v.get("sharpe")) for v in vals if v.get("sharpe") is not None]
-        fitness = [float(v.get("fitness")) for v in vals if v.get("fitness") is not None]
-        pass_rate = sum(1 for v in vals if v.get("passed")) / max(1, len(vals))
-        # Robustness rewards consistency across contexts and explicitly penalizes collapse in one context.
-        mean = float(np.mean(scores)) if scores else -9.0
-        std = float(np.std(scores)) if len(scores) > 1 else 0.0
-        worst = min(scores) if scores else -9.0
-        robust = mean - 0.35 * std + 0.15 * worst + 0.35 * pass_rate
-        out.append({
-            "expression": expr,
-            "contexts": len(vals),
-            "pass_rate": pass_rate,
-            "mean_sharpe": float(np.mean(sharpes)) if sharpes else None,
-            "mean_fitness": float(np.mean(fitness)) if fitness else None,
-            "robust_score": robust,
-            "worst_context_score": worst,
-            "rows": vals,
-        })
-    out.sort(key=lambda x: (-x["robust_score"], -(x["mean_fitness"] if x["mean_fitness"] is not None else -99)))
+        # Holdout observations are displayed separately, never fed into selection scores.
+        development = [v for v in vals if v.get("stage") != "holdout"]
+        distinct = {}
+        for i, v in enumerate(development):
+            key = (v.get("universe"), v.get("neutralization"), v.get("test_period"))
+            distinct[key if any(key) else (i,)] = v
+        evidence = list(distinct.values())
+        scores = [_row_score(v) for v in evidence]
+        def mean_metric(key):
+            numbers = [_number(v.get(key)) for v in evidence]
+            numbers = [v for v in numbers if v is not None]
+            return float(np.mean(numbers)) if numbers else None
+        pass_rate = sum(bool(v.get("passed")) for v in evidence) / max(1, len(evidence))
+        robust = float(np.mean(scores) - .35*np.std(scores) + .15*min(scores) + .35*pass_rate) if scores else -9.
+        sh, fit = mean_metric("sharpe"), mean_metric("fitness")
+        negative = sh is not None and fit is not None and sh <= -1 and abs(fit) >= .8
+        out.append({"expression": expr, "contexts": len(evidence), "pass_rate": pass_rate,
+                    "mean_sharpe": sh, "mean_fitness": fit, "robust_score": robust,
+                    "worst_context_score": min(scores) if scores else None, "rows": vals,
+                    "complexity": len(generation._operators_in(expr)),
+                    "evidence_level": "settings tested" if len(evidence)>1 else "baseline only",
+                    "correlation_known": any(_number(v.get("prod_corr")) is not None for v in vals),
+                    "inversion_candidate": negative, "suggested_expression": f"-({expr})" if negative else "",
+                    "holdout": [v for v in vals if v.get("stage") == "holdout"],
+                    "recommendation": "Consider inversion" if negative else "Needs further checks"})
+    out.sort(key=lambda x: (-x["robust_score"], x["complexity"], x["expression"]))
     return out
 
 
-def run(*, dataset_ids: list[str], region: str, delay: int, universe: str, instrument: str = "EQUITY",
-        mode: str = "single", field_ids: list[str] | None = None, candidate_budget: int = 120,
-        concurrency: int = 3, max_operators: int = 6, seed: int = 731,
-        progress=lambda **_: None, should_cancel=lambda: False) -> dict:
-    if mode not in {"single", "multi"}:
-        raise ValueError("mode must be single or multi")
-    fields = catalog.local_fields(dataset_ids, instrument, region, delay, universe, field_ids=field_ids or [])
-    if not fields:
-        raise ValueError("No locally cataloged fields are available for the selected dataset/context. Fetch the dataset fields first.")
-    contexts = _context_policy(region, delay, instrument, universe)
-    if not contexts["primary_universe"]:
-        raise ValueError("No BRAIN universe is available for this region/delay.")
-    if not contexts["neutralizations"]:
-        raise ValueError("No BRAIN neutralization is available for this region/delay.")
-    context_pairs = _context_pairs(contexts)
-    if not context_pairs:
-        raise ValueError("No valid universe/neutralization context pairs are available for this region/delay.")
+def _promote(ranked, fields, limit, seed):
+    eligible = [r for r in ranked if (r.get("mean_sharpe") or 0)>0 and (r.get("mean_fitness") or 0)>0]
+    if not eligible or limit <= 0:
+        return []
+    # Quality slots plus a diversity reserve. No minimum count forces weak families through.
+    floor = max(.05, eligible[0]["robust_score"]*.45)
+    strong = [r["expression"] for r in eligible if r["robust_score"] >= floor]
+    quality = strong[:max(1, math.ceil(limit*.75))]
+    remaining = [r["expression"] for r in eligible if r["expression"] not in quality]
+    return (quality + _diverse_candidate_order(remaining, fields, max(0,limit-len(quality)), seed))[:limit]
 
-    progress(phase="planning", autopilot_stage="planning", total=max(1, int(candidate_budget)), done=0,
-             message=f"Planning search · reading {len(fields)} fields and REGULAR operator contracts…")
-    proposals, source_of, allocation = _proposal_pool(fields, mode, candidate_budget * 3, seed, max_operators)
-    checked = generation.validate_expressions(proposals, fields, max_operators, multi_field=(mode == "multi"))
-    valid = [x["expr"] for x in checked["results"] if x.get("ok")]
-    # Diversity scheduling is intentionally after validation so invalid Atlas experiments never
-    # consume a field/operator slot. Every available field is rotated before reuse where possible;
-    # operator signatures and individual operators are likewise balanced before repeating.
-    valid = _diverse_candidate_order(valid, fields, min(candidate_budget, len(valid)), seed)
-    if not valid:
-        raise RuntimeError("The local grammar search produced no valid expressions for these fields.")
-    stage1_assignments = _assign_contexts(valid, context_pairs)
-    stage1_context_of = _assignment_map(stage1_assignments)
-    stage1_pairs_used = len(set(stage1_context_of.values()))
-    live_sample = _candidate_samples(valid, fields, source_of, limit=12, context_of=stage1_context_of)
-    progress(phase="ready", autopilot_stage="stage1", total=len(valid), done=0,
-             message=f"{len(valid)} valid candidates ready · {stage1_pairs_used} context pair(s) scheduled",
-             sample=valid[:12], sample_candidates=live_sample, strategy_allocation=allocation,
-             proposal_count=len(proposals), validated_count=len(valid), survivor_count=0,
-             context_pairs_used=stage1_pairs_used, context_pairs_available=len(context_pairs))
-    if should_cancel(): return {"cancelled": True}
 
-    common = dict(region=region, delay=delay, decay=4, truncation=.08, test_period="P0Y0M0D",
-                  pasteurization="ON", unit_handling="VERIFY", nan_handling="OFF", max_trade="OFF",
-                  visualization=False, concurrency=max(3, min(int(concurrency), 8)), limit_of_multi=10,
-                  max_turnover=.70, min_sharpe=1.0, min_fitness=.8, max_corr=.90,
-                  tag="", winner_tag="", winner_color="GREEN", tag_winners_above=2.0,
-                  check_submission=False, get_pnl=False, get_stats=False, progress=progress,
-                  should_cancel=should_cancel, instrument=instrument, randomize=False,
-                  resource_profile="balanced", adaptive_orchestration=True)
+def _frontier(rows):
+    for a in rows:
+        a["pareto"] = not any(b is not a and b["contexts"] == a["contexts"] and
+            b["robust_score"] >= a["robust_score"] and b["complexity"] <= a["complexity"] and
+            (b["robust_score"] > a["robust_score"] or b["complexity"] < a["complexity"]) for b in rows)
+    return rows
 
-    # Stage 1: broad exploration with a balanced per-candidate context schedule.
-    # Expressions are NOT multiplied across every context; each candidate receives one pair,
-    # and the scheduler visits every valid pair before any pair repeats.
-    progress(phase="screen", autopilot_stage="stage1", total=len(valid), done=0,
-             message=f"Stage 1 · {len(valid)} candidates across {stage1_pairs_used} context pair(s)",
-             sample=valid[:12], sample_candidates=live_sample, proposal_count=len(proposals), validated_count=len(valid),
-             context_pairs_used=stage1_pairs_used, context_pairs_available=len(context_pairs))
-    stage1 = simulation.run_simulation(
-        expressions=valid, universes=contexts["universes"], neutralizations=contexts["neutralizations"],
-        explicit_configs=stage1_assignments, **common
-    )
-    rank1 = _aggregate(stage1.get("results") or [])
-    keep_n = max(10, min(len(rank1), int(math.ceil(len(rank1) * .35))))
-    survivors = [x["expression"] for x in rank1[:keep_n]]
-    stage1_scores={str(x.get("expression") or ""):x for x in rank1}
-    stage2_assignments = _assign_contexts(survivors, context_pairs, prior=stage1_context_of)
-    stage2_context_of = _assignment_map(stage2_assignments)
-    stage2_pairs_used = len(set(stage2_context_of.values()))
-    survivor_sample=_candidate_samples(survivors, fields, source_of, scores=stage1_scores, limit=12, context_of=stage2_context_of)
-    progress(phase="stage1_complete", autopilot_stage="stage2", total=len(survivors), done=0,
-             message=f"Stage 1 complete · {len(survivors)} survivors · next contexts diversified",
-             sample=survivors[:12], sample_candidates=survivor_sample,
-             proposal_count=len(proposals), validated_count=len(valid), survivor_count=len(survivors),
-             context_pairs_used=stage2_pairs_used, context_pairs_available=len(context_pairs))
-    if should_cancel(): return {"cancelled": True, "stage1": rank1[:50]}
 
-    # Stage 2: every survivor moves to a different context whenever more than one pair exists.
-    # Even a one-candidate run therefore receives cross-context validation when possible.
-    progress(phase="robustness", autopilot_stage="stage2", total=len(survivors), done=0,
-             message=f"Stage 2 · {len(survivors)} survivors across {stage2_pairs_used} alternate context pair(s)",
-             sample=survivors[:12], sample_candidates=survivor_sample,
-             proposal_count=len(proposals), validated_count=len(valid), survivor_count=len(survivors),
-             context_pairs_used=stage2_pairs_used, context_pairs_available=len(context_pairs))
-    stage2 = simulation.run_simulation(
-        expressions=survivors, universes=contexts["universes"], neutralizations=contexts["neutralizations"],
-        explicit_configs=stage2_assignments, **common
-    )
-    combined = (stage1.get("results") or []) + (stage2.get("results") or [])
-    final = _aggregate(combined)
-    for row in final:
-        row["source"] = source_of.get(row["expression"], "local")
-    final_scores={str(x.get("expression") or ""):x for x in final}
-    final_sample=_candidate_samples([x["expression"] for x in final], fields, source_of, scores=final_scores, limit=12, context_of=stage2_context_of)
-    progress(phase="complete", autopilot_stage="complete", total=len(final), done=len(final),
-             message=f"AutoPilot complete · {len(final)} candidates ranked after two-stage validation",
-             sample=[x["expression"] for x in final_sample], sample_candidates=final_sample,
-             proposal_count=len(proposals), validated_count=len(valid), survivor_count=len(survivors),
-             context_pairs_used=len(set(stage1_context_of.values()) | set(stage2_context_of.values())),
-             context_pairs_available=len(context_pairs))
-    field_id_set = {str(x.get("id") or "") for x in fields if x.get("id")}
-    return {
-        "region": region, "delay": int(delay), "instrument": instrument, "mode": mode,
-        "dataset_ids": dataset_ids, "field_count": len(fields), "candidate_budget": candidate_budget,
-        "contexts": contexts, "strategy_allocation": allocation,
-        "generated": len(proposals), "validated": len(valid), "stage1_survivors": len(survivors),
-        "diversity": {
-            "unique_fields": len({f for expr in valid for f in generation._fields_in(expr, field_id_set)}),
-            "unique_operators": len({o for expr in valid for o in generation._operators_in(expr)}),
-            "operator_signatures": len({tuple(sorted(generation._operators_in(expr))) for expr in valid}),
-            "max_operators": int(max_operators),
-            "context_pairs_available": len(context_pairs),
-            "stage1_context_pairs_used": stage1_pairs_used,
-            "stage2_context_pairs_used": stage2_pairs_used,
-            "context_pairs_used_total": len(set(stage1_context_of.values()) | set(stage2_context_of.values())),
-            "universes_used": sorted({p[0] for p in set(stage1_context_of.values()) | set(stage2_context_of.values())}),
-            "neutralizations_used": sorted({p[1] for p in set(stage1_context_of.values()) | set(stage2_context_of.values())}),
-            "policy": "rotate fields, operator signatures, universes, neutralizations, and context pairs before reuse where the valid pools permit",
-        },
-        "stage1": rank1[:200], "results": final[:300], "sample": valid[:20],
-        "research_method": "full REGULAR Operator Atlas + grammar-constrained symbolic search + Thompson strategy allocation + balanced per-candidate context diversification + successive-context validation",
-    }
+def run(*, dataset_ids: list[str], region: str, delay: int, universe: str, instrument="EQUITY",
+        mode="single", field_ids=None, candidate_budget=120, concurrency=3, max_operators=6, seed=731,
+        configuration_budget=0, holdout_years=1, verify_finalists=False, ai_review=False,
+        run_id="", progress=lambda **_: None, should_cancel=lambda: False):
+    request = dict(dataset_ids=dataset_ids,region=region,delay=delay,universe=universe,instrument=instrument,
+                   mode=mode,field_ids=field_ids or [],candidate_budget=candidate_budget,concurrency=concurrency,
+                   max_operators=max_operators,seed=seed,configuration_budget=configuration_budget,
+                   holdout_years=holdout_years,verify_finalists=verify_finalists,ai_review=ai_review)
+    run_id = run_id or checkpoints.create(request)
+    state = checkpoints.load(run_id)
+    if state.get("status") == "done":
+        return state["result"]
+    state["status"] = "running"
+    def save():
+        checkpoints.save(run_id, state)
+    try:
+        if "valid" not in state:
+            if mode not in {"single", "multi"}:
+                raise ValueError("mode must be single or multi")
+            fields = catalog.local_fields(dataset_ids,instrument,region,delay,universe,field_ids=field_ids or [])
+            if not fields:
+                raise ValueError("Sync the selected fields and exact scope in Data Catalog first.")
+            contexts = _context_policy(region,delay,instrument,universe)
+            pairs = _context_pairs(contexts)
+            if not pairs:
+                raise ValueError("No valid universe/neutralization pairs for this scope.")
+            cap = int(configuration_budget or candidate_budget*2)
+            if cap < candidate_budget:
+                raise ValueError("Configuration budget must cover the candidate baseline count.")
+            scope = f"{instrument}:{region}:D{delay}:{universe}"
+            progress(phase="planning",autopilot_stage="planning",message="Building typed candidates and frozen research protocol",run_id=run_id)
+            proposals, sources, allocation = _proposal_pool(fields,mode,candidate_budget*3,seed,max_operators,scope=scope)
+            checked = generation.validate_expressions(proposals,fields,max_operators,multi_field=mode=="multi")
+            seen = set()
+            for row in checked["results"]:
+                if not row.get("ok"):
+                    continue
+                identity = canonical_expression(row["expr"])
+                if identity in seen:
+                    row["ok"] = False
+                    row.setdefault("issues",[]).append({"code":"DUPLICATE","message":"Same parsed expression already proposed"})
+                seen.add(identity)
+            valid = _diverse_candidate_order([r["expr"] for r in checked["results"] if r.get("ok")],fields,candidate_budget,seed)
+            if not valid:
+                raise ValueError("No valid expressions; inspect field types and operator contracts.")
+            state.update(fields=fields,contexts=contexts,pairs=pairs,valid=valid,sources=sources,allocation=allocation,
+                         ledger=checked["results"],configuration_budget=cap,scope=scope,
+                         operator_contracts=generation._regular_operator_catalog(),
+                         baseline=[{"expr":e,"universe":pairs[0][0],"neutralization":pairs[0][1]} for e in valid])
+            save()
+        fields, contexts, pairs, valid = state["fields"],state["contexts"],state["pairs"],state["valid"]
+        cap = state["configuration_budget"]
+        common = dict(region=region,delay=delay,instrument=instrument,decay=4,truncation=.08,
+                      pasteurization="ON",unit_handling="VERIFY",nan_handling="OFF",max_trade="OFF",
+                      visualization=False,concurrency=max(3,min(int(concurrency),8)),limit_of_multi=10,
+                      max_turnover=.70,min_sharpe=1.,min_fitness=.8,max_corr=.90,tag="",winner_tag="",
+                      winner_color="GREEN",tag_winners_above=2.,randomize=False,resource_profile="balanced",
+                      adaptive_orchestration=True,cache_policy="prefer_cache",experiment_id=run_id)
+        if "simulation_settings" not in state:
+            state["simulation_settings"] = common
+            save()
+        common = state["simulation_settings"]
+        def stage(name, assignments, *, period="P0Y0M0D", evidence=False):
+            entry = state["stages"].setdefault(name,{"assignments":assignments,"next":0})
+            configs = entry["assignments"]
+            while entry["next"] < len(configs):
+                if should_cancel():
+                    raise InterruptedError("AutoPilot paused; resume from saved configurations.")
+                offset = entry["next"]
+                batch = configs[offset:offset+max(3,int(concurrency))*10]
+                if not entry.get("pending"):
+                    batch = batch[:max(0,cap-state["spent"])]
+                    if not batch:
+                        break
+                    entry["pending"] = batch
+                    state["spent"] += len(batch) # Reserve logical config slots before external work.
+                    save()
+                batch = entry["pending"]
+                def telemetry(**details):
+                    details.update(autopilot_stage="stage1" if name=="baseline" else "stage2",
+                        run_id=run_id,proposal_count=len(state["ledger"]),validated_count=len(valid),
+                        survivor_count=len(state.get("promoted",[])),configuration_budget=cap,
+                        configurations_reserved=state["spent"],
+                        sample_candidates=_candidate_samples([x["expr"] for x in batch],fields,state["sources"]))
+                    progress(**details)
+                telemetry(phase=name,message=f"{name.title()} · {offset}/{len(configs)} · budget {state['spent']}/{cap}")
+                output = simulation.run_simulation(expressions=[x["expr"] for x in batch],
+                    universes=contexts["universes"],neutralizations=contexts["neutralizations"],
+                    explicit_configs=batch,test_period=period,check_submission=evidence and verify_finalists,
+                    get_pnl=evidence,get_stats=evidence,progress=telemetry,should_cancel=should_cancel,**common)
+                rows = output.get("results") or []
+                for row in rows:
+                    item = dict(row,stage=name,test_period=period)
+                    key=(item.get("expr"),item.get("universe"),item.get("neutralization"),name)
+                    state["rows"]=[r for r in state["rows"] if (r.get("expr"),r.get("universe"),r.get("neutralization"),r.get("stage")) != key]
+                    state["rows"].append(item)
+                state["reused"] = state.get("reused",0)+int(output.get("reused",0))
+                if should_cancel() or output.get("cancelled"):
+                    save()
+                    raise InterruptedError("AutoPilot paused; completed trials will be reused on resume.")
+                entry["next"] += len(batch)
+                entry.pop("pending",None)
+                save()
+        stage("baseline",state["baseline"])
+        baseline = _aggregate([r for r in state["rows"] if r["stage"]=="baseline"])
+        if "inversions" not in state:
+            negative=[r for r in baseline if r["inversion_candidate"]]
+            negative.sort(key=lambda r:-(abs(r["mean_sharpe"])+abs(r["mean_fitness"])))
+            proposed=[r["suggested_expression"] for r in negative[:max(1,candidate_budget//10)]]
+            checked=generation.validate_expressions(proposed,fields,max_operators+1,multi_field=mode=="multi") if proposed else {"results":[]}
+            accepted=[r["expr"] for r in checked["results"] if r.get("ok")]
+            state["inversions"]=[dict(state["baseline"][0],expr=e) for e in accepted]
+            state["ledger"].extend(dict(r,source="inversion",parent=next((n["expression"] for n in negative if n["suggested_expression"]==r["expr"]),"")) for r in checked["results"])
+            state["sources"].update({e:"inversion" for e in accepted})
+            save()
+        stage("inversion",state["inversions"])
+        if "promoted" not in state:
+            ranked=_aggregate(state["rows"])
+            limit=min(max(1,candidate_budget//2),max(0,(cap-state["spent"])*2//3))
+            state["promoted"]=_promote(ranked,fields,limit,seed)
+            # All promoted candidates share the same second context for fair comparisons.
+            state["robustness"]=[{"expr":e,"universe":pairs[1][0],"neutralization":pairs[1][1]} for e in state["promoted"]] if len(pairs)>1 else []
+            save()
+        stage("settings",state["robustness"])
+        if "finalists" not in state:
+            tested=_aggregate(state["rows"])
+            eligible=[r for r in tested if r["expression"] in state["promoted"]]
+            state["finalists"]=_promote(eligible,fields,min(max(1,candidate_budget//5),cap-state["spent"]),seed)
+            save()
+        if holdout_years or verify_finalists:
+            stage("holdout" if holdout_years else "checks",
+                  [dict(state["baseline"][0],expr=e) for e in state["finalists"]],
+                  period=f"P{holdout_years}Y0M0D",evidence=True)
+        final=_frontier(_aggregate(state["rows"]))
+        for r in final:
+            r["source"]=state["sources"].get(r["expression"],"local")
+            r["holdout_available"]=any(isinstance(x.get("test"),dict) and any(x["test"].get(k) is not None for k in ("sharpe","fitness")) for x in r["holdout"])
+            r["promotion_reason"]="Positive evidence; quality/diversity reserve" if r["expression"] in state["promoted"] else "Not promoted within evidence and budget limits"
+        # Rank within evidence tiers; do not compare baseline-only scores to settings-tested scores.
+        final.sort(key=lambda r:(-r["contexts"],-r["robust_score"],r["complexity"]))
+        if ai_review and "ai" not in state:
+            from app.forge.review import review
+            state["ai"]=review([r for r in final if r["expression"] in state["finalists"]],run_id,should_cancel)
+            save()
+        ids={f["id"] for f in fields if f.get("id")}
+        result=dict(run_id=run_id,region=region,delay=delay,universe=universe,instrument=instrument,mode=mode,
+            dataset_ids=dataset_ids,seed=seed,generated=len(state["ledger"]),validated=len(valid),
+            configuration_budget=cap,configurations_reserved=state["spent"],reused=state.get("reused",0),
+            stage1_survivors=len(state["promoted"]),results=final,ledger=state["ledger"],sample=valid[:12],
+            ai=state.get("ai"),strategy_allocation=state["allocation"],
+            diversity={"unique_fields":len({f for e in valid for f in generation._fields_in(e,ids)}),
+                "unique_operators":len({o for e in valid for o in generation._operators_in(e)}),
+                "context_pairs_used_total":len({(r.get("universe"),r.get("neutralization")) for r in state["rows"]})},
+            limitations=["Settings tests are not independent temporal evidence.",
+                "BRAIN test-period evidence must be inspected in Results; no OS or submission guarantee.",
+                "Configuration budget counts reserved logical evaluations; network retries may make additional requests.",
+                "Research selection across many candidates can overfit historical data."])
+        state.update(status="done",result=result)
+        save()
+        progress(phase="complete",autopilot_stage="complete",total=len(final),done=len(final),message="AutoPilot complete; review evidence tiers and candidate ledger")
+        return result
+    except InterruptedError as exc:
+        state.update(status="paused",message=str(exc));save()
+        return {"cancelled":True,"run_id":run_id,"message":str(exc)}
+    except Exception as exc:
+        state.update(status="error",message=str(exc));save()
+        raise

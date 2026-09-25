@@ -712,6 +712,12 @@ def run_simulation(*, expressions, region, delay, universes, neutralizations, de
         evidence = ({"submission_tests": check_records,
                      "self": {"focus": self_c}, "production": {"focus": prod_c},
                      "powerpool": {"focus": pool_c}} if check_submission else {})
+        from app.simulation.history import fetched_history
+        history = fetched_history(r)
+        if history:
+            evidence["pnl_cache"] = engine._json_safe(history)
+        evidence["train"] = engine._json_safe(r.get("train"))
+        evidence["test"] = engine._json_safe(r.get("test"))
         sim_result_rows.append(M.SimResult(alpha_id=aid or "", expression=expr, region=region, delay=delay,
                                universe=settings.get("universe", ""), neutralization=settings.get("neutralization", ""),
                                sharpe=sharpe, fitness=fitness, turnover=turn, returns=returns,
@@ -742,6 +748,7 @@ def run_simulation(*, expressions, region, delay, universes, neutralizations, de
                      "powerpool_corr": pool_c, "tests_failed": tests_failed, "passed": ok_gate,
                      "reasons": reasons, "tag": tag_used, "test_period": test_period,
                      "inversion_candidate": inversion_candidate,
+                     "train": engine._json_safe(r.get("train")), "test": engine._json_safe(r.get("test")),
                      "suggested_expression": f"-({expr})" if inversion_candidate else ""})
         try:
             cfg_payload = configuration_payload(instrument=instrument, region=region, delay=delay,

@@ -2,7 +2,12 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 from app.core.jobs import jobs
-from app.forge import service
+from app.forge import service, checkpoints
+from threading import Lock
+from fastapi.responses import JSONResponse
+
+_resume_lock = Lock()
+_active_runs = {}
 
 PREFIX = "/api/forge"
 router = APIRouter()
@@ -20,6 +25,10 @@ class ForgeReq(BaseModel):
     concurrency: int = Field(3, ge=3, le=8)
     max_operators: int = Field(6, ge=1, le=20)
     seed: int = 731
+    configuration_budget: int = Field(0, ge=0, le=10000)
+    holdout_years: int = Field(1, ge=0, le=6)
+    verify_finalists: bool = False
+    ai_review: bool = False
 
 
 @router.post("/preview")
@@ -32,15 +41,70 @@ def preview(req: ForgeReq):
         raise HTTPException(400, str(exc))
 
 
+def _submit(run_id):
+    with _resume_lock:
+        active = _active_runs.get(run_id)
+        if active and jobs.is_active(active):
+            return {"job_id":active,"run_id":run_id}
+        state = checkpoints.load(run_id)
+        if state.get("status") == "done":
+            raise HTTPException(409,"Experiment already complete; start a new run to repeat it.")
+        req = ForgeReq(**state["request"])
+        def task(progress, should_cancel):
+            return service.run(**req.model_dump(),run_id=run_id,progress=progress,should_cancel=should_cancel)
+        jid = jobs.submit("autopilot",task,checkpoint={"run_id":run_id})
+        _active_runs[run_id]=jid
+        return {"job_id":jid,"run_id":run_id}
+
+
 @router.post("/run")
 def run(req: ForgeReq):
-    def task(progress, should_cancel):
-        return service.run(dataset_ids=req.dataset_ids, region=req.region, delay=req.delay,
-                           universe=req.universe, instrument=req.instrument, mode=req.mode,
-                           field_ids=req.field_ids, candidate_budget=req.candidate_budget,
-                           concurrency=req.concurrency, max_operators=req.max_operators,
-                           seed=req.seed, progress=progress, should_cancel=should_cancel)
-    return {"job_id": jobs.submit("autopilot", task)}
+    if req.configuration_budget and req.configuration_budget < req.candidate_budget:
+        raise HTTPException(400,"Configuration budget must cover the baseline candidate count.")
+    return _submit(checkpoints.create(req.model_dump()))
+
+
+@router.get("/runs")
+def runs():
+    return {"runs":checkpoints.recent()}
+
+
+@router.post("/runs/{run_id}/resume")
+def resume(run_id: str):
+    try:
+        return _submit(run_id)
+    except ValueError as exc:
+        raise HTTPException(404,str(exc))
+
+
+@router.get("/runs/{run_id}/ledger")
+def ledger(run_id: str, offset: int=0, limit: int=50):
+    try:
+        state=checkpoints.load(run_id)
+    except ValueError as exc:
+        raise HTTPException(404,str(exc))
+    items=state.get("ledger",[])
+    start=max(0,offset)
+    return {"total":len(items),"items":items[start:start+max(1,min(limit,100))],
+            "status":state.get("status"),"spent":state.get("spent",0)}
+
+@router.get("/runs/{run_id}/result")
+def result(run_id: str):
+    try:
+        state=checkpoints.load(run_id)
+    except ValueError as exc:
+        raise HTTPException(404,str(exc))
+    return {"result":state.get("result"),"status":state.get("status")}
+
+
+@router.get("/runs/{run_id}/bundle")
+def bundle(run_id: str):
+    try:
+        state=checkpoints.load(run_id)
+    except ValueError as exc:
+        raise HTTPException(404,str(exc))
+    return JSONResponse({"format":"ace-autopilot-v2","run_id":run_id,**state},
+        headers={"Content-Disposition":'attachment; filename="autopilot-experiment.json"'})
 
 
 @router.get("/jobs/{jid}")
@@ -55,12 +119,19 @@ def job(jid: str):
     active = bool(jobs.is_active(jid)) and status in {"running", "cancelling"}
     if status in {"queued", "running", "cancelling"} and not active:
         # Defensive reconciliation: persisted job rows are history, not proof that a worker
-        # still exists in this backend process. AutoPilot has no resume endpoint today.
+        # still exists in this backend process. Resume uses the separate durable run checkpoint.
         status = "interrupted"
         row["status"] = status
-        row["message"] = "This AutoPilot run is no longer active. Start a new run."
+        row["message"] = "This AutoPilot run is no longer active. Resume its saved experiment."
     row["active"] = active
     row["recoverable"] = False
+    from app.db.models import JobRun
+    import json
+    with checkpoints.SessionLocal() as db:
+        saved = db.get(JobRun,jid)
+        checkpoint = json.loads(saved.checkpoint_json or "{}") if saved else {}
+    row["run_id"] = row.get("run_id") or checkpoint.get("run_id")
+    row["recoverable"] = bool(row["run_id"] and not active and status != "done")
     high_level = row.get("autopilot_stage") or row.get("phase") or ("planning" if active else "complete")
     row["progress"] = {
         "message": row.get("message") or "",

@@ -1,3 +1,7 @@
+## AutoPilot improvements
+
+AutoPilot now uses fair common-setting screening, adaptive promotion, separately simulated negations, saved experiment recovery, explicit configuration budgets and optional AI finalist commentary. See [the AutoPilot protocol](docs/AUTOPILOT.md) for usage and evidence limits.
+
 # ACE Studio
 
 > **Build flavor: No-Osmosis.** This package intentionally omits the Osmosis Allocator routes, backend service, frontend workspace, navigation entry, and allocator tests. Historical migration/table compatibility remains inert so an existing ACE database can be opened safely without deleting user data.
