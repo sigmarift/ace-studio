@@ -4,159 +4,195 @@ import {usePersistentState} from "../../lib/persist";
 import {useToast} from "../../lib/toast";
 
 const toggle=(a:string[],x:string)=>a.includes(x)?a.filter(v=>v!==x):[...a,x];
-
 type SyncSpeed="safe"|"adaptive"|"fast";
+type DelayMode="d1"|"d0"|"both";
+type SyncStrategy="missing"|"verify"|"all";
+type CatalogMethod="regional"|"global";
+const delaysFor=(mode:DelayMode)=>mode==="d1"?[1]:mode==="d0"?[0]:[1,0];
+const strategyLabel=(s:SyncStrategy)=>s==="missing"?"Incremental":s==="verify"?"Verify & Fill":"Full Refresh";
+const strategyCopy=(s:SyncStrategy)=>s==="missing"?"Skip complete local work and fetch only what is missing.":s==="verify"?"Recheck dataset indexes, then fetch only missing fields.":"Re-fetch dataset indexes and fields for the selected scope.";
 
 export function CatalogSync(){
  const {toast,toastErr}=useToast();
  const [matrix,setMatrix]=useState<any>({regions:[]});
  const [runs,setRuns]=useState<any[]>([]);
  const [globalPreview,setGlobalPreview]=useState<any>(null);
+ const [regionalPreview,setRegionalPreview]=useState<any>(null);
  const [globalMode,setGlobalMode]=usePersistentState<"all"|"selected">("catalog:global-mode","all");
  const [selectedCategories,setSelectedCategories]=usePersistentState<string[]>("catalog:global-categories",[]);
  const [categoryFilter,setCategoryFilter]=useState("");
  const [syncSpeed,setSyncSpeed]=usePersistentState<SyncSpeed>("catalog:sync-speed","adaptive");
+ const [syncStrategy,setSyncStrategy]=usePersistentState<SyncStrategy>("catalog:sync-strategy","missing");
+ const [regionalDelay,setRegionalDelay]=usePersistentState<DelayMode>("catalog:regional-delay","d1");
+ const [globalDelay,setGlobalDelay]=usePersistentState<DelayMode>("catalog:global-delay","d1");
  const [active,setActive]=usePersistentState("catalog:region","USA");
  const [selected,setSelected]=usePersistentState<string[]>("catalog:contexts",[]);
  const [job,setJob]=usePersistentState("catalog:job","");
  const [busy,setBusy]=useState(false);
  const [progress,setProgress]=useState<any>(null);
+ const [resumeRunId,setResumeRunId]=useState("");
+ const [lastMethod,setLastMethod]=usePersistentState<CatalogMethod>("catalog:last-method","regional");
 
+ const refreshGlobalPreview=async()=>{
+  const ds=delaysFor(globalDelay).join(",");
+  const g=await api.get<any>(`/catalog/global-category/preview?refresh_mode=${syncStrategy}&stale_days=30&delays=${ds}`);
+  if(!g.error)setGlobalPreview(g);
+ };
  const load=async()=>{
   const [m,r]=await Promise.all([api.get<any>("/catalog/matrix"),api.get<any>("/catalog/runs")]);
   if(!m.error)setMatrix(m);
   if(!r.error)setRuns(r.runs||[]);
-  const g=await api.get<any>("/catalog/global-category/preview?refresh_mode=missing&stale_days=30");
-  if(!g.error)setGlobalPreview(g);
+  await refreshGlobalPreview();
  };
- useEffect(()=>{load();if(job){setBusy(true);poll(job)}},[]);
+ useEffect(()=>{void load();if(job){setBusy(true);void poll(job)}},[]);
+ useEffect(()=>{void refreshGlobalPreview()},[globalDelay,syncStrategy]);
  const region=useMemo(()=>(matrix.regions||[]).find((x:any)=>x.region===active)||(matrix.regions||[])[0],[matrix,active]);
  useEffect(()=>{if(region&&region.region!==active)setActive(region.region)},[region?.region]);
- const chooseRegion=(name:string)=>{setActive(name);setSelected([])};
+ const chooseRegion=(name:string)=>{setLastMethod("regional");setResumeRunId("");setActive(name);setSelected([]);setRegionalPreview(null)};
+ const visibleContexts=useMemo(()=>{
+  const allowed=new Set(delaysFor(regionalDelay));
+  return (region?.contexts||[]).filter((c:any)=>allowed.has(Number(c.delay)));
+ },[region,regionalDelay]);
+ const selectedVisible=useMemo(()=>selected.filter(k=>visibleContexts.some((c:any)=>c.key===k)),[selected,visibleContexts]);
+ useEffect(()=>{
+  setSelected(prev=>prev.filter(k=>visibleContexts.some((c:any)=>c.key===k)));
+ },[regionalDelay,active,matrix]);
+ useEffect(()=>{
+  let cancelled=false;
+  const timer=setTimeout(async()=>{
+   if(!selectedVisible.length){if(!cancelled)setRegionalPreview(null);return}
+   const p=await api.post<any>("/catalog/plan/preview",{contexts:selectedVisible,include_fields:true,refresh_mode:syncStrategy,stale_days:30,sync_speed:syncSpeed});
+   if(!cancelled&&!p.error)setRegionalPreview(p);
+  },180);
+  return()=>{cancelled=true;clearTimeout(timer)};
+ },[selectedVisible.join("|"),syncStrategy,syncSpeed]);
 
  async function poll(id:string){
   let s:any={};
   for(;;){
-   s=await api.get<any>(`/catalog/jobs/${id}`);
-   setProgress(s);
-   if(s.status!=="running"&&s.status!=="cancelling")break;
+   s=await api.get<any>(`/catalog/jobs/${id}`);setProgress(s);
+   if(s.error||!(["running","cancelling"].includes(String(s.status))))break;
    await new Promise(r=>setTimeout(r,1200));
   }
   setBusy(false);setJob("");await load();
-  if(s.status==="done")toast(s.kind==="catalog-global-category"?"Global category sync complete. All discovered regions and universes are now available locally.":"Regional catalog sync complete. Datasets and datafields are ready locally.","ok");
+  if(s.status==="done")toast(s.kind==="catalog-global-category"?"Global category sync complete.":"Regional catalog sync complete.","ok");
   else if(s.status==="cancelled")toast("Catalog sync paused.","warn");
-  else toastErr(s.error||s.status);
+  else if(s.error||s.status==="error")toastErr(s.error||s.status);
  }
 
  async function sync(){
-  if(!selected.length)return toast("Select at least one universe and delay.","warn");
+  setLastMethod("regional");
+  if(!selectedVisible.length)return toast("Select at least one visible universe scope.","warn");
   setBusy(true);
-  const plan=await api.post<any>("/catalog/plan",{contexts:selected,categories:[],include_fields:true,coverage_min:0,value_min:0,request_budget:0,refresh_mode:"missing",stale_days:30,sync_speed:syncSpeed});
+  const plan=await api.post<any>("/catalog/plan",{contexts:selectedVisible,categories:[],include_fields:true,coverage_min:0,value_min:0,request_budget:0,refresh_mode:syncStrategy,stale_days:30,sync_speed:syncSpeed});
   if(plan.error){setBusy(false);return toastErr(plan.error)}
   const d=await api.post<any>(`/catalog/runs/${plan.run_id}/start`);
   if(d.error){setBusy(false);return toastErr(d.error)}
-  setProgress({kind:"catalog-sync",message:"Starting selected regional scopes…",sync_speed:syncSpeed});setJob(d.job_id);poll(d.job_id);
+  setProgress({kind:"catalog-sync",message:`${strategyLabel(syncStrategy)} sync starting…`,sync_speed:syncSpeed});setJob(d.job_id);void poll(d.job_id);
  }
 
  async function startGlobal(discoverOnly=false){
+  setLastMethod("global");
   let preview=globalPreview;
   if(!preview){
-   preview=await api.get<any>("/catalog/global-category/preview?refresh_mode=missing&stale_days=30");
-   if(preview.error)return toastErr(preview.error);
-   setGlobalPreview(preview);
+   const ds=delaysFor(globalDelay).join(",");
+   const fresh=await api.get<any>(`/catalog/global-category/preview?refresh_mode=${syncStrategy}&stale_days=30&delays=${ds}`);
+   if(fresh.error)return toastErr(fresh.error);
+   preview=fresh;setGlobalPreview(fresh);
   }
-  if(!preview.contexts)return toast("No account-valid catalog scopes are available. Connect or renew your BRAIN session first.","warn");
+  if(!preview?.contexts)return toast("No account-valid catalog scopes are available. Connect or renew your BRAIN session first.","warn");
   const categories=discoverOnly||globalMode==="all"?[]:selectedCategories;
-  if(!discoverOnly&&globalMode==="selected"&&!categories.length)return toast("Choose at least one category, or switch to Fetch everything.","warn");
+  if(!discoverOnly&&globalMode==="selected"&&!categories.length)return toast("Choose at least one category, or switch to Everything.","warn");
   const known=Number(preview.known_minimum_requests||0).toLocaleString();
   const label=discoverOnly?"discover categories only":globalMode==="selected"?`fetch ${categories.length} selected categor${categories.length===1?"y":"ies"}`:"fetch every category";
-  const selection=globalMode==="selected"&&categories.length?`\nSelected: ${categories.join(", ")}`:"";
-  const speedText=syncSpeed==="safe"?"SAFE (1 worker)":syncSpeed==="adaptive"?"ADAPTIVE (up to 4 workers, automatic backoff)":"FAST (up to 6 workers, automatic backoff)";
-  const ok=confirm(
-   `${discoverOnly?"Discover categories across the full account":"Start account-wide category fetch"}?\n\n`+
-   `ACE will scan ${preview.contexts} valid scopes across ${preview.regions} regions and ${label}.${selection} `+
-   `At least ${known} requests are currently known; the exact total depends on discovery.\n\n`+
-   `Shared sync speed: ${speedText}.\n\n`+
-   `${discoverOnly?"No datafields will be downloaded in discovery-only mode.":"This may take a long time for accounts with many datasets."} The run is resumable and completed work is skipped. Continue?`
-  );
+  const ok=confirm(`${discoverOnly?"Discover categories":"Start account-wide category fetch"}?\n\nACE will scan ${preview.contexts} ${globalDelay.toUpperCase()==="BOTH"?"D1/D0":globalDelay.toUpperCase()} scope(s) across ${preview.regions} regions and ${label}.\nKnown minimum remote work: ${known} request(s).\nStrategy: ${strategyLabel(syncStrategy)} · Speed: ${syncSpeed.toUpperCase()}.\n\nThe run is resumable. Continue?`);
   if(!ok)return;
-  setBusy(true);setProgress({kind:"catalog-global-category",phase:"discovery",message:discoverOnly?"Discovering categories across all account scopes…":"Preparing account-wide category discovery…",sync_speed:syncSpeed});
-  const d=await api.post<any>("/catalog/global-category/start",{refresh_mode:"missing",stale_days:30,coverage_min:0,value_min:0,include_uncategorized:true,categories,discover_only:discoverOnly,sync_speed:syncSpeed});
+  setBusy(true);setProgress({kind:"catalog-global-category",phase:"discovery",message:"Preparing account-wide catalog…",sync_speed:syncSpeed});
+  const d=await api.post<any>("/catalog/global-category/start",{refresh_mode:syncStrategy,stale_days:30,coverage_min:0,value_min:0,include_uncategorized:true,categories,discover_only:discoverOnly,sync_speed:syncSpeed,delays:delaysFor(globalDelay)});
   if(d.error){setBusy(false);return toastErr(d.error)}
-  setJob(d.job_id);poll(d.job_id);
+  setJob(d.job_id);void poll(d.job_id);
  }
 
- async function resume(id:number){
-  setBusy(true);const d=await api.post<any>(`/catalog/runs/${id}/resume`);
-  if(d.error){setBusy(false);return toastErr(d.error)}
-  setJob(d.job_id);poll(d.job_id);
- }
- async function reset(){
-  if(!confirm("Clear the complete local catalog and its sync history?"))return;
-  const d=await api.del<any>("/catalog/reset");
-  d.error?toastErr(d.error):(setSelected([]),await load(),toast("Local catalog reset.","ok"));
- }
+ async function resume(id:number){setBusy(true);const d=await api.post<any>(`/catalog/runs/${id}/resume`);if(d.error){setBusy(false);return toastErr(d.error)}setJob(d.job_id);void poll(d.job_id)}
+ async function reset(){if(!confirm("Clear the complete local catalog and its sync history?"))return;const d=await api.del<any>("/catalog/reset");d.error?toastErr(d.error):(setSelected([]),await load(),toast("Local catalog reset.","ok"))}
 
- const all=(region?.contexts||[]).map((c:any)=>c.key);
+ const allVisible=visibleContexts.map((c:any)=>c.key);
  const knownCategories=(globalPreview?.known_categories||[]);
  const knownCats=knownCategories.slice(0,6);
  const filteredCategories=knownCategories.filter((x:any)=>String(x.category||"").toLowerCase().includes(categoryFilter.trim().toLowerCase()));
+ const resumableRuns=useMemo(()=>runs.filter((x:any)=>["paused","error","planned","incomplete"].includes(String(x.status))).sort((a:any,b:any)=>Number(b.id)-Number(a.id)),[runs]);
+ const resumeCompatibility=useMemo(()=>{
+  const wantedDelays=delaysFor(lastMethod==="global"?globalDelay:regionalDelay).slice().sort();
+  const sameDelays=(scope:any)=>{
+   const explicit=(scope?.delays||[]).map((x:any)=>Number(x)).filter((x:number)=>x===0||x===1);
+   const fromContexts=(scope?.contexts||[]).map((x:any)=>Number(String(x).split("|")[2])).filter((x:number)=>x===0||x===1);
+   const actual=[...new Set(explicit.length?explicit:fromContexts)].sort();
+   return !actual.length||(actual.length===wantedDelays.length&&wantedDelays.every((d,i)=>actual[i]===d));
+  };
+  const compatible=resumableRuns.filter((x:any)=>{
+   const scope=x.scope||{};const isGlobal=Boolean(scope.global_category_sync);
+   if((lastMethod==="global")!==isGlobal||!sameDelays(scope))return false;
+   if(isGlobal)return true;
+   const regions=[...(scope.regions||[]),...(scope.contexts||[]).map((v:any)=>String(v).split("|")[1])].filter(Boolean);
+   return !regions.length||regions.includes(active);
+  });
+  const compatibleIds=new Set(compatible.map((x:any)=>String(x.id)));
+  return {compatible,ordered:[...compatible,...resumableRuns.filter((x:any)=>!compatibleIds.has(String(x.id)))]};
+ },[resumableRuns,lastMethod,globalDelay,regionalDelay,active]);
+ useEffect(()=>{
+  const preferred=resumeCompatibility.compatible[0]||resumableRuns[0];
+  if(!preferred){setResumeRunId("");return}
+  if(!resumeRunId||!resumableRuns.some((x:any)=>String(x.id)===String(resumeRunId)))setResumeRunId(String(preferred.id));
+ },[resumeCompatibility.compatible.map((x:any)=>x.id).join("|"),resumableRuns.map((x:any)=>x.id).join("|"),resumeRunId]);
+
+ const DelayPicker=({value,onChange}:{value:DelayMode,onChange:(x:DelayMode)=>void})=><div className="catalog-delay-picker" role="group" aria-label="Catalog delay"><span>Delay</span>{(["d1","d0","both"] as DelayMode[]).map(x=><button key={x} className={value===x?"active":""} disabled={busy} onClick={()=>onChange(x)}>{x==="both"?"Both":x.toUpperCase()}</button>)}</div>;
+ const PlanSummary=({p}:{p:any})=>p?<div className="catalog-plan-summary"><span><b>{p.known_remote_requests??p.known_minimum_requests??0}</b> known remote requests</span>{p.complete_contexts!=null?<span><b>{p.complete_contexts}</b> complete scopes skipped</span>:null}{p.known_missing_field_requests!=null?<span><b>{p.known_missing_field_requests}</b> field fetches</span>:null}{p.estimated_remote_work_pct!=null?<span><b>{p.estimated_remote_work_pct}%</b> estimated remote work</span>:null}</div>:null;
 
  return <div className="catalog-terminal">
-  <header className="terminal-title compact-title">
-   <div><span className="eyebrow">LOCAL RESEARCH DATA</span><h1>Data Catalog</h1><p>Choose a targeted regional sync or an account-wide category crawl. Both use the same speed policy below.</p></div>
-   <div className="catalog-actions"><button className="btn ghost sm" onClick={()=>window.open("/api/catalog/export","_blank")}>Export</button><button className="btn ghost sm danger" onClick={reset}>Reset catalog</button></div>
-  </header>
-
-  <section className="catalog-speed-global">
-   <div className="catalog-speed-copy"><span className="eyebrow">SHARED SYNC POLICY</span><h3>One speed setting for both catalog methods</h3><p><b>Adaptive</b> is recommended. ACE increases parallel work while BRAIN is healthy and automatically backs off when throttling or transient instability appears. Changing this setting applies to both panels.</p></div>
-   <div className="catalog-speed-picker shared" role="group" aria-label="Catalog synchronization speed">
-    <button className={syncSpeed==="safe"?"active":""} disabled={busy} onClick={()=>setSyncSpeed("safe")}><b>Safe</b><small>1 worker · maximum caution</small></button>
-    <button className={syncSpeed==="adaptive"?"active":""} disabled={busy} onClick={()=>setSyncSpeed("adaptive")}><b>Adaptive</b><small>up to 4 · automatic backoff</small></button>
-    <button className={syncSpeed==="fast"?"active":""} disabled={busy} onClick={()=>setSyncSpeed("fast")}><b>Fast</b><small>up to 6 · automatic backoff</small></button>
+  <header className="terminal-title compact-title catalog-topbar">
+   <div><span className="eyebrow">LOCAL RESEARCH DATA</span><h1>Data Catalog</h1><p>Incremental cataloging reuses complete local work. Choose delay, strategy and speed independently.</p></div>
+   <div className="catalog-top-controls">
+    <div className="catalog-strategy-compact" role="group"><span>Strategy</span>{(["missing","verify","all"] as SyncStrategy[]).map(x=><button key={x} className={syncStrategy===x?"active":""} disabled={busy} onClick={()=>setSyncStrategy(x)} title={strategyCopy(x)}>{strategyLabel(x)}</button>)}</div>
+    <div className="catalog-speed-compact" role="group" aria-label="Catalog synchronization speed"><span>Speed</span>{(["safe","adaptive","fast"] as SyncSpeed[]).map(x=><button key={x} className={syncSpeed===x?"active":""} disabled={busy} onClick={()=>setSyncSpeed(x)}>{x[0].toUpperCase()+x.slice(1)}</button>)}</div>
+    {resumableRuns.length?<div className="catalog-resume-control"><select aria-label="Catalog job to resume" value={resumeRunId} onChange={e=>setResumeRunId(e.target.value)}>{resumeCompatibility.ordered.map((x:any)=>{const s=x.scope||{};const rawDelays=(s.delays||[]).length?s.delays:(s.contexts||[]).map((v:any)=>Number(String(v).split("|")[2]));const delays=[...new Set(rawDelays)].filter((d:any)=>d===0||d===1).sort().map((d:any)=>`D${d}`).join("/")||"mixed";const label=s.global_category_sync?"Global":(s.regions?.[0]||String(s.contexts?.[0]||"").split("|")[1]||"Regional");const preferred=resumeCompatibility.compatible.some((r:any)=>String(r.id)===String(x.id));return <option key={x.id} value={String(x.id)}>{preferred?"★ ":""}#{x.id} · {label} · {delays} · {x.status}</option>})}</select><button className="btn sm" disabled={busy||!resumeRunId} onClick={()=>resume(Number(resumeRunId))}>Resume</button></div>:null}
+    <div className="catalog-actions"><button className="btn ghost sm" onClick={()=>window.open("/api/catalog/export","_blank")}>Export</button><button className="btn ghost sm danger" onClick={reset}>Reset</button></div>
    </div>
-  </section>
+  </header>
 
   {busy?<section className="catalog-active-progress"><div><span className="eyebrow">ACTIVE CATALOG JOB</span><b>{progress?.kind==="catalog-global-category"?"Global category catalog":"Regional catalog"}</b><small>{progress?.message||"Synchronizing…"}</small></div><div>{progress?.category?<span>Category: {progress.category}</span>:null}{progress?.workers?<span>{progress.workers} worker{progress.workers===1?"":"s"}</span>:null}<button className="btn ghost sm" onClick={()=>api.post(`/catalog/jobs/${job}/cancel`)}>Pause safely</button></div></section>:null}
 
   <div className="catalog-methods">
    <section className="catalog-method-card regional">
-    <header className="catalog-method-head"><div><span className="eyebrow">METHOD 1 · TARGETED</span><h2>Catalog by Region</h2><p>Use this when you want precise control over a region and its universe/delay scopes. Safe, Adaptive, and Fast all work here—including parallel dataset discovery and parallel field downloads.</p></div><div className="catalog-how"><b>How to use</b><span>1. Choose a region</span><span>2. Select universe / delay scopes</span><span>3. Click Sync selected regional data</span><span>Completed scopes are skipped automatically</span></div></header>
+    <header className="catalog-method-head"><div><span className="eyebrow">METHOD 1 · TARGETED</span><h2>Catalog by Region</h2><p>Choose a region, D1/D0 scope and universes. Incremental mode skips complete dataset and field work.</p></div><div className="catalog-how"><b>How to use</b><span>1. Choose region</span><span>2. Choose D1 / D0 / Both</span><span>3. Select universes</span><span>4. Sync only required work</span></div></header>
     <div className="catalog-workspace method-workspace">
-     <aside className="catalog-regions"><div className="section">1 · Select a region</div><p className="mut">ACE parallelizes safe work inside the selected scopes according to the shared speed policy.</p>{(matrix.regions||[]).map((r:any)=><button key={r.region} className={active===r.region?"active":""} onClick={()=>chooseRegion(r.region)}><b>{r.region}</b><span>{r.ready?"available locally":"choose scopes"}</span><i/></button>)}</aside>
+     <aside className="catalog-regions"><div className="section">1 · Region</div><p className="mut">Only account-valid scopes are shown.</p>{(matrix.regions||[]).map((r:any)=><button key={r.region} className={active===r.region?"active":""} onClick={()=>chooseRegion(r.region)}><b>{r.region}</b><span>{r.ready?"available locally":"choose scopes"}</span><i/></button>)}</aside>
      <main className="catalog-scope">
-      <div className="catalog-scope-head"><div><span className="eyebrow">2 · SELECT UNIVERSES AND DELAYS</span><h2>{region?.region||"Choose a region"}</h2></div><span className="catalog-speed-chip">{syncSpeed.toUpperCase()}</span></div>
+      <div className="catalog-scope-head"><div><span className="eyebrow">2 · DELAY & UNIVERSES</span><h2>{region?.region||"Choose a region"}</h2></div><DelayPicker value={regionalDelay} onChange={x=>{setLastMethod("regional");setResumeRunId("");setRegionalDelay(x);setSelected([])}}/></div>
+      <div className="catalog-strategy-note"><b>{strategyLabel(syncStrategy)}</b><span>{strategyCopy(syncStrategy)}</span></div>
       <div className="catalog-universes">
-       <div className="dx-head"><b>Available account scopes</b><span className="mut">Each selected scope includes datasets and datafields.</span><button className="text-action" onClick={()=>setSelected(all)}>Select all in region</button><button className="text-action" onClick={()=>setSelected([])}>Clear</button></div>
-       {region?.contexts?.map((c:any)=><button key={c.key} onClick={()=>setSelected(toggle(selected,c.key))} className={`${selected.includes(c.key)?"selected ":""}${c.fields_ready?"ready":c.errors?.length?"failed":""}`}><span>D{c.delay}</span><b>{c.universe}</b><small>{c.fields_ready?"datasets + fields ready":c.datasets_ready?"finishing fields":c.errors?.length?"retry available":"not synchronized"}</small><i>{selected.includes(c.key)?"selected":""}</i></button>)}
+       <div className="dx-head"><b>{regionalDelay==="both"?"D1 + D0":""+regionalDelay.toUpperCase()} account scopes</b><span className="mut">{visibleContexts.length} available</span><button className="text-action" onClick={()=>setSelected(allVisible)}>Select all visible</button><button className="text-action" onClick={()=>setSelected([])}>Clear</button></div>
+       {visibleContexts.map((c:any)=><button key={c.key} onClick={()=>setSelected(toggle(selected,c.key))} className={`${selected.includes(c.key)?"selected ":""}${c.fields_ready?"ready":c.errors?.length?"failed":""}`}><span>D{c.delay}</span><b>{c.universe}</b><small>{c.fields_ready?"datasets + fields ready":c.datasets_ready?"fields missing":"not synchronized"}</small><i>{selected.includes(c.key)?"selected":""}</i></button>)}
       </div>
-      <footer className="catalog-runbar"><span>{selected.length} universe/delay scope{selected.length===1?"":"s"} selected in {region?.region}</span><button className="btn catalog-sync-primary" onClick={sync} disabled={busy||!selected.length}>{busy&&progress?.kind!=="catalog-global-category"?<><span className="spin"/> {progress?.message||"Synchronizing datasets and fields…"}</>:"Sync selected regional data"}</button></footer>
-      <div className="catalog-plan">Regional sync is resumable. You may leave this screen; progress remains in the job menu and already-complete scopes are not downloaded again.</div>
+      <PlanSummary p={regionalPreview}/>
+      <footer className="catalog-runbar"><span>{selectedVisible.length} scope{selectedVisible.length===1?"":"s"} selected · {strategyLabel(syncStrategy)} · {syncSpeed}</span><button className="btn catalog-sync-primary" onClick={sync} disabled={busy||!selectedVisible.length}>{busy&&progress?.kind!=="catalog-global-category"?<><span className="spin"/> Synchronizing…</>:"Sync selected regional data"}</button></footer>
      </main>
     </div>
    </section>
 
    <section className="catalog-method-card global">
-    <header className="catalog-method-head"><div><span className="eyebrow">METHOD 2 · ACCOUNT-WIDE</span><h2>Global Category Catalog</h2><p>Use this when you want ACE to discover the account once, then fetch selected categories—or every category—across every region and universe where each category exists.</p></div><div className="catalog-how"><b>How to use</b><span>1. Discover categories on a fresh catalog</span><span>2. Choose Everything or Selected</span><span>3. Start the account-wide crawl</span><span>ACE processes category-by-category and resumes safely</span></div></header>
+    <header className="catalog-method-head"><div><span className="eyebrow">METHOD 2 · ACCOUNT-WIDE</span><h2>Global Category Catalog</h2><p>Crawl only D1, only D0, or both. Incremental mode avoids re-downloading work already complete locally.</p></div><div className="catalog-how"><b>How to use</b><span>1. Choose delay</span><span>2. Choose Everything / Selected</span><span>3. Review planned work</span><span>4. Start resumable crawl</span></div></header>
     <div className="catalog-global-sync redesigned">
-     <div className="catalog-global-copy">
-      <div className="catalog-global-stats">
-       <span><b>{globalPreview?.regions??"–"}</b> regions</span><span><b>{globalPreview?.contexts??"–"}</b> valid scopes</span><span><b>{globalPreview?.known_category_count??"–"}</b> known categories</span><span><b>{globalPreview?.known_dataset_contexts??"–"}</b> known dataset/scopes</span><span><b>{globalPreview?.known_minimum_requests??"–"}</b> minimum known requests</span>
-      </div>
-      {knownCats.length?<div className="catalog-category-preview">{knownCats.map((x:any)=><span key={x.category}>{x.category} <i>{x.dataset_contexts}</i></span>)}{(globalPreview?.known_category_count||0)>knownCats.length?<span>+{globalPreview.known_category_count-knownCats.length} more</span>:null}</div>:null}
-      <div className="catalog-global-warning"><b>Potentially long-running.</b> Exact request volume depends on your account. For missing regional catalogs, ACE first saves the complete dataset index so the region becomes usable, then limits field downloads to the chosen categories. The crawl is resumable, rate/session guarded, uses <b>{syncSpeed}</b> speed, and skips completed work.</div>
-     </div>
+     <div className="catalog-global-toolbar"><DelayPicker value={globalDelay} onChange={x=>{setLastMethod("global");setResumeRunId("");setGlobalDelay(x)}}/><span className="catalog-speed-chip">{strategyLabel(syncStrategy)} · {syncSpeed.toUpperCase()}</span></div>
+     <div className="catalog-global-copy"><div className="catalog-global-stats"><span><b>{globalPreview?.regions??"–"}</b> regions</span><span><b>{globalPreview?.contexts??"–"}</b> valid scopes</span><span><b>{globalPreview?.known_category_count??"–"}</b> known categories</span><span><b>{globalPreview?.known_dataset_contexts??"–"}</b> dataset/scopes</span><span><b>{globalPreview?.known_minimum_requests??"–"}</b> known requests</span></div>{knownCats.length?<div className="catalog-category-preview">{knownCats.map((x:any)=><span key={x.category}>{x.category} <i>{x.dataset_contexts}</i></span>)}</div>:null}<div className="catalog-global-warning"><b>{strategyLabel(syncStrategy)}.</b> {strategyCopy(syncStrategy)} Exact field work can grow after fresh dataset discovery; completed work remains resumable and deduplicated.</div></div>
      <div className="catalog-global-action">
-      <div className="catalog-fetch-mode" role="group" aria-label="Global catalog fetch mode"><button className={globalMode==="all"?"active":""} disabled={busy} onClick={()=>setGlobalMode("all")}><b>Everything</b><small>Every discovered category</small></button><button className={globalMode==="selected"?"active":""} disabled={busy} onClick={()=>setGlobalMode("selected")}><b>Selected categories</b><small>Bootstrap missing region indexes, then fetch only these fields</small></button></div>
-      {globalMode==="selected"?<div className="catalog-category-picker"><input value={categoryFilter} onChange={e=>setCategoryFilter(e.target.value)} placeholder="Filter categories…"/><div className="catalog-category-list">{filteredCategories.length?filteredCategories.map((x:any)=>{const name=String(x.category);const chosen=selectedCategories.includes(name);return <label key={name} className={chosen?"selected":""}><input type="checkbox" checked={chosen} onChange={()=>setSelectedCategories(toggle(selectedCategories,name))}/><span>{name}</span><i>{x.dataset_contexts}</i></label>}):<p>{knownCategories.length?"No matching categories.":"No categories are known locally yet. Use Discover categories first."}</p>}</div><div className="catalog-category-picker-foot"><span>{selectedCategories.length} selected</span><button className="text-action" onClick={()=>setSelectedCategories(knownCategories.map((x:any)=>String(x.category)))}>Select all known</button><button className="text-action" onClick={()=>setSelectedCategories([])}>Clear</button></div></div>:null}
-      <button className="btn catalog-sync-primary" disabled={busy||!globalPreview?.contexts||(globalMode==="selected"&&!selectedCategories.length)} onClick={()=>startGlobal(false)}>{busy&&progress?.kind==="catalog-global-category"?<><span className="spin"/> {progress?.category?`Fetching ${progress.category}${progress?.workers>1?` · ${progress.workers} parallel`:""}…`:progress?.message||"Global sync running…"}</>:globalMode==="selected"?`Fetch ${selectedCategories.length||"selected"} categor${selectedCategories.length===1?"y":"ies"} everywhere`:"Fetch everything everywhere"}</button>
+      <div className="catalog-fetch-mode" role="group"><button className={globalMode==="all"?"active":""} disabled={busy} onClick={()=>{setLastMethod("global");setGlobalMode("all")}}><b>Everything</b><small>Every discovered category</small></button><button className={globalMode==="selected"?"active":""} disabled={busy} onClick={()=>{setLastMethod("global");setGlobalMode("selected")}}><b>Selected categories</b><small>Only chosen field families</small></button></div>
+      {globalMode==="selected"?<div className="catalog-category-picker"><input value={categoryFilter} onChange={e=>setCategoryFilter(e.target.value)} placeholder="Filter categories…"/><div className="catalog-category-list">{filteredCategories.length?filteredCategories.map((x:any)=>{const name=String(x.category),chosen=selectedCategories.includes(name);return <label key={name} className={chosen?"selected":""}><input type="checkbox" checked={chosen} onChange={()=>setSelectedCategories(toggle(selectedCategories,name))}/><span>{name}</span><i>{x.dataset_contexts}</i></label>}):<p>{knownCategories.length?"No matching categories.":"Discover categories first."}</p>}</div><div className="catalog-category-picker-foot"><span>{selectedCategories.length} selected</span><button className="text-action" onClick={()=>setSelectedCategories(knownCategories.map((x:any)=>String(x.category)))}>Select all</button><button className="text-action" onClick={()=>setSelectedCategories([])}>Clear</button></div></div>:null}
+      <PlanSummary p={{known_minimum_requests:globalPreview?.known_minimum_requests}}/>
+      <button className="btn catalog-sync-primary" disabled={busy||!globalPreview?.contexts||(globalMode==="selected"&&!selectedCategories.length)} onClick={()=>startGlobal(false)}>{globalMode==="selected"?`Fetch ${selectedCategories.length||"selected"} categories`:`Fetch everything · ${globalDelay==="both"?"D1+D0":globalDelay.toUpperCase()}`}</button>
       <button className="btn ghost sm" disabled={busy||!globalPreview?.contexts} onClick={()=>startGlobal(true)}>Discover categories only</button>
-      <small>{globalPreview?.scale?`${globalPreview.scale} crawl based on currently known local data`:"Previewing account scope…"}</small>
      </div>
     </div>
    </section>
   </div>
-
-  {runs.some(x=>["paused","error","planned","incomplete"].includes(x.status))?<details className="catalog-history shared-history"><summary>Resume an interrupted catalog sync</summary>{runs.filter(x=>["paused","error","planned","incomplete"].includes(x.status)).map(x=><div key={x.id}><b>#{x.id} {x.scope?.global_category_sync?"global categories · ":"regional · "}{x.status}</b><span>{x.requests_used} requests completed</span><button className="text-action" disabled={busy} onClick={()=>resume(x.id)}>Resume</button></div>)}</details>:null}
  </div>;
 }

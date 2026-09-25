@@ -1,4 +1,4 @@
-import { useEffect, useState, type ComponentType } from "react";
+import { lazy, memo, Suspense, useEffect, useState, type ComponentType } from "react";
 import { Routes, Route, useLocation } from "react-router-dom";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { Sidebar } from "./layout/Sidebar";
@@ -15,24 +15,28 @@ import { api } from "../lib/api";
 import { useButtonBusyFeedback } from "../lib/useButtonBusyFeedback";
 import type { NavGroup } from "./types";
 import "./shell.css";
+// Shared terminal styles must also be present when entering a lazy route directly.
+import "../features/workspace.css";
+import "../features/data/data.css";
 import { ResearchBackground } from "../components/ResearchBackground";
-import { CommandCenter } from "../features/command/CommandCenter";
-import { DataExplorer } from "../features/data/DataExplorer";
-import { Generation } from "../features/generate/Generation";
-import { Simulation } from "../features/simulate/Simulation";
-import { EvolutionLab } from "../features/evolve/EvolutionLab";
-import { ResultsAnalytics } from "../features/results/ResultsAnalytics";
-import { Portfolio } from "../features/portfolio/Portfolio";
-import { PromptLibrary } from "../features/prompts/PromptLibrary";
-import { SuperAlpha } from "../features/super/SuperAlpha";
-import { OperatorAtlas } from "../features/operators/OperatorAtlas";
-import { Settings } from "../features/settings/Settings";
-import { ResearchGraph } from "../features/graph/ResearchGraph";
-import { StrategyLab } from "../features/strategy/StrategyLab";
-import { TemplateStudio } from "../features/templates/TemplateStudio";
-import { CatalogSync } from "../features/catalog/CatalogSync";
-import { MyAlphas } from "../features/account/MyAlphas";
-import { RegionAtlas } from "../features/regions/RegionAtlas";
+const CommandCenter = lazy(() => import("../features/command/CommandCenter").then(m => ({ default: m.CommandCenter })));
+const DataExplorer = lazy(() => import("../features/data/DataExplorer").then(m => ({ default: m.DataExplorer })));
+const Generation = lazy(() => import("../features/generate/Generation").then(m => ({ default: m.Generation })));
+const AutoPilot = lazy(() => import("../features/forge/AlphaForge").then(m => ({ default: m.AutoPilot })));
+const Simulation = lazy(() => import("../features/simulate/Simulation").then(m => ({ default: m.Simulation })));
+const EvolutionLab = lazy(() => import("../features/evolve/EvolutionLab").then(m => ({ default: m.EvolutionLab })));
+const ResultsAnalytics = lazy(() => import("../features/results/ResultsAnalytics").then(m => ({ default: m.ResultsAnalytics })));
+const Portfolio = lazy(() => import("../features/portfolio/Portfolio").then(m => ({ default: m.Portfolio })));
+const PromptLibrary = lazy(() => import("../features/prompts/PromptLibrary").then(m => ({ default: m.PromptLibrary })));
+const SuperAlpha = lazy(() => import("../features/super/SuperAlpha").then(m => ({ default: m.SuperAlpha })));
+const OperatorAtlas = lazy(() => import("../features/operators/OperatorAtlas").then(m => ({ default: m.OperatorAtlas })));
+const Settings = lazy(() => import("../features/settings/Settings").then(m => ({ default: m.Settings })));
+const ResearchGraph = lazy(() => import("../features/graph/ResearchGraph").then(m => ({ default: m.ResearchGraph })));
+const StrategyLab = lazy(() => import("../features/strategy/StrategyLab").then(m => ({ default: m.StrategyLab })));
+const TemplateStudio = lazy(() => import("../features/templates/TemplateStudio").then(m => ({ default: m.TemplateStudio })));
+const CatalogSync = lazy(() => import("../features/catalog/CatalogSync").then(m => ({ default: m.CatalogSync })));
+const MyAlphas = lazy(() => import("../features/account/MyAlphas").then(m => ({ default: m.MyAlphas })));
+const RegionAtlas = lazy(() => import("../features/regions/RegionAtlas").then(m => ({ default: m.RegionAtlas })));
 
 const SCREENS: Record<string, ComponentType> = {
   "/": CommandCenter,
@@ -41,6 +45,8 @@ const SCREENS: Record<string, ComponentType> = {
   "/my-alphas": MyAlphas,
   "/regions": RegionAtlas,
   "/generate": Generation,
+  "/autopilot": AutoPilot,
+  "/forge": AutoPilot,
   "/simulate": Simulation,
   "/evolution": EvolutionLab,
   "/results": ResultsAnalytics,
@@ -87,14 +93,16 @@ function AuthenticatedApplication() {
   );
 }
 
-function WorkspaceShell() {
+const WorkspaceShell = memo(function WorkspaceShell() {
   const { theme } = useTheme();
   const [navRaw, setNav] = useState<NavGroup[]>([]);
   const { pathname } = useLocation();
 
+
   useEffect(() => {
     api.get<{ nav: NavGroup[] }>("/meta/nav").then((d) => setNav(d.nav ?? []));
   }, []);
+
 
   const nav = navRaw
     .map((g) => ({ ...g, items: g.items.filter((it) => it.path in SCREENS) }))
@@ -113,7 +121,7 @@ function WorkspaceShell() {
           <LoginGate />
           <main className="shell-content">
             <ErrorBoundary key={pathname}>
-              <Routes>
+              <Suspense fallback={<div className="route-loading" role="status"><span className="spin"/> Opening screen…</div>}><Routes>
                 {items.map((it) => {
                   const Screen = SCREENS[it.path];
                   return (
@@ -124,10 +132,11 @@ function WorkspaceShell() {
                     />
                   );
                 })}
+                <Route path="/forge" element={<AutoPilot />} />
                 <Route path="/" element={<CommandCenter />} />
                 <Route path="/settings" element={<Settings />} />
                 <Route path="*" element={<Placeholder title="Not found" ready={false} />} />
-              </Routes>
+              </Routes></Suspense>
             </ErrorBoundary>
           </main>
           <footer className="shell-foot">
@@ -140,4 +149,4 @@ function WorkspaceShell() {
       </div>
     </>
   );
-}
+});

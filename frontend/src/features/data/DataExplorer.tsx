@@ -34,6 +34,8 @@ export function DataExplorer() {
   const { toast, toastErr } = useToast();
   const [busyDs, setBusyDs] = useState(false);
   const [busyF, setBusyF] = useState(false);
+  const [mountProgress,setMountProgress]=useState({done:0,total:0,mounted:0,perDataset:0});
+  const [fieldRenderLimit,setFieldRenderLimit]=useState(500);
   const datasetRequest = useRef(0);
   const fieldRequest = useRef(0);
   const [catalogCategories, setCatalogCategories] = useState<string[]>([]);
@@ -50,6 +52,7 @@ export function DataExplorer() {
   // dataset panel state
   const [dsFilter, setDsFilter] = usePersistentState("data:dataset-filter", "");
   const [dsCat, setDsCat] = usePersistentState("data:dataset-category", "");
+  const [dsFieldStatus, setDsFieldStatus] = usePersistentState<"all"|"ready"|"missing">("data:dataset-fields", "all");
   const [covMin, setCovMin] = usePersistentState("data:coverage-min", 0);
   const [valMin, setValMin] = usePersistentState("data:value-min", 0);
   // field panel state
@@ -126,13 +129,37 @@ export function DataExplorer() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [R.options.length, R.ctx.instrument, R.ctx.region]);
 
-  // Selecting datasets mounts their saved fields immediately. No BRAIN request occurs here.
+  // Mount saved fields incrementally, one dataset at a time. Selecting many datasets used to
+  // request/deserialize/render every field in one giant response and also serialize the whole array
+  // into localStorage, which could freeze the browser tab. SQLite remains authoritative; the client
+  // mounts a bounded browsing window while AutoPilot and backend research can still use every field.
   useEffect(() => {
     const requestId=++fieldRequest.current;
-    if (!R.selDatasets.length) { R.setFields([]); setBusyF(false); return; }
-    setBusyF(true);
-    const q = `dataset_ids=${encodeURIComponent(R.selDatasets.join(","))}&instrument=${encodeURIComponent(R.ctx.instrument)}&region=${encodeURIComponent(R.ctx.region)}&delay=${R.ctx.delay}&universe=${encodeURIComponent(R.ctx.universe)}`;
-    api.get<any>(`/catalog/fields?${q}`).then((d)=>{ if(requestId===fieldRequest.current){setBusyF(false);if(!d.error){R.setFields(d.fields||[]);setFPrefix([])}} });
+    const selected=[...R.selDatasets];
+    if (!selected.length) { R.setFields([]); setBusyF(false); setMountProgress({done:0,total:0,mounted:0,perDataset:0}); return; }
+    let cancelled=false;
+    setBusyF(true); setFPrefix([]); setFieldRenderLimit(500);
+    const CLIENT_FIELD_BUDGET=12000;
+    const perDataset=Math.max(25,Math.min(1500,Math.floor(CLIENT_FIELD_BUDGET/Math.max(1,selected.length))));
+    setMountProgress({done:0,total:selected.length,mounted:0,perDataset});
+    (async()=>{
+      const byId=new Map<string,any>();
+      for(let i=0;i<selected.length;i++){
+        if(cancelled||requestId!==fieldRequest.current)return;
+        const did=selected[i];
+        const q = new URLSearchParams({dataset_ids:did,instrument:R.ctx.instrument,region:R.ctx.region,
+          delay:String(R.ctx.delay),universe:R.ctx.universe,limit:String(perDataset),offset:"0"});
+        const d=await api.get<any>(`/catalog/fields?${q}`);
+        if(cancelled||requestId!==fieldRequest.current)return;
+        if(!d.error){ for(const f of (d.fields||[])) byId.set(f.id,f); }
+        // Update once per dataset and yield to the browser so paint/input events are never starved.
+        R.setFields([...byId.values()]);
+        setMountProgress({done:i+1,total:selected.length,mounted:byId.size,perDataset});
+        await new Promise<void>((resolve)=>requestAnimationFrame(()=>resolve()));
+      }
+      if(!cancelled&&requestId===fieldRequest.current)setBusyF(false);
+    })();
+    return()=>{cancelled=true};
   }, [R.selDatasets.join("|"),R.ctx.instrument,R.ctx.region,R.ctx.delay,R.ctx.universe]);
 
   // ── dataset list (text filter + category + coverage/value floors) ───────────────────
@@ -144,8 +171,11 @@ export function DataExplorer() {
     const catOk = !dsCat || catOf(x) === dsCat;
     const covOk = !covMin || (Number(x.coverage) || 0) >= covMin;
     const valOk = !valMin || (Number(x.valueScore) || 0) >= valMin;
-    return textOk && catOk && covOk && valOk;
+    const fieldsOk = dsFieldStatus === "all" || (dsFieldStatus === "ready" ? !!x.fields_ready : !x.fields_ready);
+    return textOk && catOk && covOk && valOk && fieldsOk;
   });
+  const readyDatasets = R.datasets.filter((d) => d.fields_ready);
+  const missingDatasets = R.datasets.filter((d) => !d.fields_ready);
   const toggleDs = (id: string) => {
     const s = new Set(R.selDatasets);
     s.has(id) ? s.delete(id) : s.add(id);
@@ -182,6 +212,8 @@ export function DataExplorer() {
   const shownFields = useMemo(() =>
     fPrefix.length ? fieldsBase.filter((f) => fPrefix.includes((f.prefix || String(f.id).slice(0, 3)).toLowerCase())) : fieldsBase,
     [fieldsBase, fPrefix]);
+  const renderedFields=useMemo(()=>shownFields.slice(0,fieldRenderLimit),[shownFields,fieldRenderLimit]);
+  useEffect(()=>setFieldRenderLimit(500),[fQuery,fType,fVirgin,fPrefix.join("|"),dateCovMin,alphaMin,alphaMax,R.selDatasets.join("|")]);
 
   const toggleField = (id: string) => {
     const s = new Set(R.selFields);
@@ -267,6 +299,7 @@ export function DataExplorer() {
             <button className="btn sm" onClick={() => nav("/generate")} title="Research hypotheses and generate alphas from these fields">✦ Alpha Lab →</button>
             <button className="btn ghost sm" onClick={() => nav("/templates")} title="Hand-build {field} templates and expand them over these fields">⛭ Template Studio →</button>
             <button className="btn ghost sm" onClick={() => nav("/strategies")} title="AI + semantic per-field hypotheses & operators for these fields">🧭 Strategy Lab →</button>
+            <button className="btn ghost sm" onClick={() => nav("/autopilot")} title="Run autonomous research on the selected datasets/fields">◎ AutoPilot →</button>
           </div>
         </div>
       ) : null}
@@ -279,7 +312,7 @@ export function DataExplorer() {
             <span className="mut">{R.selDatasets.length} selected</span>
             <input placeholder="filter id / name / category" value={dsFilter}
               onChange={(e) => setDsFilter(e.target.value)} style={{ maxWidth: 180, marginLeft: "auto" }} />
-            <span className="mut">{busyF?<><span className="spin"/> Mounting saved fields…</>:"Local catalog"}</span>
+            <span className="mut">{busyF?<><span className="spin"/> Mounting {mountProgress.done}/{mountProgress.total} · {mountProgress.mounted.toLocaleString()} fields</>:mountProgress.total>1?`Lightweight mount · ${mountProgress.mounted.toLocaleString()} fields`:"Local catalog"}</span>
           </div>
           <>
             <div className="dx-filters wrap">
@@ -287,6 +320,7 @@ export function DataExplorer() {
                 <option value="">all categories ({dsCategories.length})</option>
                 {dsCategories.map((c) => <option key={c} value={c}>{c}</option>)}
               </select>
+              <select value={dsFieldStatus} onChange={(e) => setDsFieldStatus(e.target.value as "all"|"ready"|"missing")} title="Filter datasets by saved field availability"><option value="all">all field states</option><option value="ready">fields ready ({readyDatasets.length})</option><option value="missing">fields missing ({missingDatasets.length})</option></select>
               <label className="inline-score"><span>Coverage ≥</span>
                 <NumberInput min={0} fallback={0} step="0.05" value={covMin} onChange={setCovMin} /></label>
               <label className="inline-score"><span>Value score ≥</span>
@@ -295,6 +329,8 @@ export function DataExplorer() {
             </div>
             <div className="dx-filters">
               <button className="btn ghost sm" onClick={selectAllDs}>Select all shown</button>
+              <button className="btn ghost sm" onClick={() => R.setSelDatasets(readyDatasets.map(d=>d.id))}>Select fields ready</button>
+              <button className="btn ghost sm" onClick={() => R.setSelDatasets(missingDatasets.map(d=>d.id))}>Select fields missing</button>
               <button className="btn ghost sm" onClick={() => R.setSelDatasets([])}>Clear</button>
               <button className="btn ghost sm" onClick={randomDs}>Random</button>
               <NumberInput min={1} fallback={20} value={dsN} onChange={setDsN} style={{ width: 64 }} />
@@ -307,6 +343,7 @@ export function DataExplorer() {
                     <td><input type="checkbox" checked={R.selDatasets.includes(d.id)} onChange={() => toggleDs(d.id)} /></td>
                     <td title={d.description || d.name || d.id}><code>{d.id}</code>
                       {catOf(d) ? <span className="cat-tag" title="category">{catOf(d)}</span> : null}
+                      <span className={`cat-tag ${d.fields_ready?"ready":"missing"}`} title={d.fields_ready?"Saved fields are available for this market context":"Dataset is known but fields have not been fetched for this market context"}>{d.fields_ready?"fields ready":"fields missing"}</span>
                       <div className="mut sub">{(d.name || d.description || "").slice(0, 46)}</div></td>
                     <td>{d.valueScore == null ? "—" : Math.round(Number(d.valueScore))}</td><td>{d.alphaCount ?? "—"}</td>
                   </tr>))}</tbody></table>}
@@ -347,7 +384,7 @@ export function DataExplorer() {
             {!R.fields.length ? <div className="empty">Select synchronized datasets to mount their saved fields. If none appear, sync fields for this context in Data Catalog.</div> :
               !shownFields.length ? <div className="empty">No fields match the filter.</div> :
                 <table><thead><tr><th></th><th>field</th><th>type / unit</th><th>history / quality</th><th>alphas</th></tr></thead>
-                  <tbody>{shownFields.map((f) => {
+                  <tbody>{renderedFields.map((f) => {
                     const t = String(f.type).toUpperCase();
                     return <tr key={f.id}>
                       <td><input type="checkbox" checked={R.selFields.includes(f.id)} onChange={() => toggleField(f.id)} /></td>
@@ -359,6 +396,7 @@ export function DataExplorer() {
                       <td>{f.alphaCount ?? "—"}{(f as any).coverage != null ? <div className="mut sub">{Math.round((Number((f as any).coverage) || 0) * 100)}% cov</div> : null}</td>
                     </tr>;
                   })}</tbody></table>}
+            {shownFields.length>renderedFields.length?<div className="dx-render-more"><span className="mut">Rendering {renderedFields.length.toLocaleString()} of {shownFields.length.toLocaleString()} mounted fields to keep the tab responsive.</span><button className="btn ghost sm" onClick={()=>setFieldRenderLimit(v=>Math.min(shownFields.length,v+500))}>Show 500 more</button></div>:null}
           </div>
           {compare?<div className="field-comparison"><b>Selected-field comparison</b>{R.fields.filter(f=>R.selFields.includes(f.id)).slice(0,12).map((f:any)=><div key={f.id}><code>{f.id}</code><span>{f.type} · {f.unit||fieldNature(f)} · {f.dateCoverage==null?"dates unavailable":`${Math.round(Number(f.dateCoverage)*100)}% history`} · {f.alphaCount||0} alphas</span><small>{f.research_potential||f.description}</small></div>)}</div>:null}
           {R.selFields.length?<div className="dx-filters"><input value={collectionName} onChange={e=>setCollectionName(e.target.value)} placeholder="Name this reusable field collection"/><button className="btn ghost sm" onClick={saveCollection}>Save data nugget</button><span className="mut">Estimated hypothesis capacity: {Math.min(999,R.selFields.length*(fieldModeEstimate(R.fields.filter(f=>R.selFields.includes(f.id)))))}</span></div>:null}

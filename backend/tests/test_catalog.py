@@ -376,3 +376,43 @@ def test_regional_discovery_uses_shared_adaptive_parallelism_and_enqueues_fields
         tasks = db.query(service.M.CatalogSyncTask).filter_by(run_id=planned["run_id"], kind="fields").all()
         assert len(tasks) == 3
         assert all(t.status in {"complete", "empty"} for t in tasks)
+
+
+def test_global_preview_can_filter_d1_and_d0_independently(monkeypatch, tmp_path):
+    isolated_catalog(monkeypatch, tmp_path)
+    monkeypatch.setattr(service, "account_options", lambda refresh=False: [
+        {"instrument": "EQUITY", "region": "USA", "delay": 1, "universes": ["TOP3000", "TOP1000"]},
+        {"instrument": "EQUITY", "region": "USA", "delay": 0, "universes": ["TOP3000"]},
+        {"instrument": "EQUITY", "region": "EUR", "delay": 1, "universes": ["TOP2500"]},
+    ])
+    d1 = service.global_category_preview("missing", 30, [1])
+    d0 = service.global_category_preview("missing", 30, [0])
+    assert d1["delays"] == [1] and d1["contexts"] == 3
+    assert d0["delays"] == [0] and d0["contexts"] == 1
+
+
+def test_identical_inflight_catalog_requests_are_coalesced():
+    from concurrent.futures import ThreadPoolExecutor
+    import threading
+    import time
+
+    calls = 0
+    lock = threading.Lock()
+    barrier = threading.Barrier(2)
+
+    def fetch():
+        nonlocal calls
+        with lock:
+            calls += 1
+        time.sleep(0.05)
+        return {"rows": [1], "error": ""}
+
+    def one():
+        barrier.wait()
+        return service._coalesced_remote(("test", "same-resource"), fetch)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        a, b = [f.result() for f in [pool.submit(one), pool.submit(one)]]
+    assert calls == 1
+    assert a[0] == b[0] == {"rows": [1], "error": ""}
+    assert {a[1], b[1]} == {False, True}

@@ -18,6 +18,7 @@ import time
 import json
 import re
 import uuid
+from collections import OrderedDict
 from contextvars import ContextVar
 from pathlib import Path
 
@@ -64,7 +65,8 @@ class SessionExpired(Exception):
 
 
 _lock = threading.Lock()
-_cache: dict = {"operators": None, "fields": {}, "options": None}
+_FIELD_CACHE_MAX = max(1, min(16, int(os.environ.get("ACE_FIELD_CACHE_ENTRIES", "4") or 4)))
+_cache: dict = {"operators": None, "fields": OrderedDict(), "options": None}
 _OPTIONS_FILE = _settings.data_dir / "wqb_options.json"
 _UI_SESSION_FILE = _SECRETS / "session-status.json"
 _PROFILE_FILE = _SECRETS / "brain-profile.json"
@@ -608,7 +610,10 @@ def fetch_fields(dataset_ids, region="USA", universe="TOP3000", delay=1,
     region, delay, universe = valid_combo(instrument_type, region, delay, universe)
     key = _fields_key(dataset_ids, region, universe, delay, instrument_type, data_type, search)
     if key in _cache["fields"]:
-        df = _cache["fields"][key]
+        # Small LRU only: the durable catalog DB is the source of truth.  Keeping every fetched
+        # DataFrame alive made long catalog/research sessions grow without bound.
+        df = _cache["fields"].pop(key)
+        _cache["fields"][key] = df
         return df, int(df.attrs.get("raw_count", len(df)))
     s = require_session()
     try:
@@ -634,6 +639,8 @@ def fetch_fields(dataset_ids, region="USA", universe="TOP3000", delay=1,
     except Exception:
         pass
     _cache["fields"][key] = df
+    while len(_cache["fields"]) > _FIELD_CACHE_MAX:
+        _cache["fields"].popitem(last=False)
     return df, raw_n
 
 

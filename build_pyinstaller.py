@@ -77,6 +77,10 @@ def run_pyinstaller() -> Path:
         f"--paths={BACKEND}", f"--paths={VENDOR}",
         # bundled assets (unpacked under _internal / sys._MEIPASS at runtime)
         f"--add-data={REPO / 'frontend' / 'dist'}{SEP}frontend/dist",
+        # Existing installations need the same migration chain as source launches.
+        f"--add-data={REPO / 'alembic.ini'}{SEP}.",
+        f"--add-data={REPO / 'migrations'}{SEP}migrations",
+        "--collect-submodules=alembic",
         # whole backend + the SDKs (data files + dynamic submodules PyInstaller can miss)
         "--collect-submodules=app",
         "--collect-submodules=uvicorn",

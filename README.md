@@ -1,5 +1,7 @@
 # ACE Studio
 
+> **Build flavor: No-Osmosis.** This package intentionally omits the Osmosis Allocator routes, backend service, frontend workspace, navigation entry, and allocator tests. Historical migration/table compatibility remains inert so an existing ACE database can be opened safely without deleting user data.
+
 ACE Studio is a local-first research workspace for WorldQuant BRAIN consultants. It connects data discovery, hypothesis formation, FastExpr generation, template reuse, BRAIN simulation, result review, and portfolio correlation around the user's own BRAIN account.
 
 This README is the developer handoff. Start here if you have never run or modified the project. The complete documentation hub is [`docs/INDEX.md`](docs/INDEX.md).
@@ -20,6 +22,62 @@ This README is the developer handoff. Start here if you have never run or modifi
 [`docs/ACE_STUDIO_V2_PLAN.md`](docs/ACE_STUDIO_V2_PLAN.md) is an older design plan; some names and ambitions there are historical. Running code and the current guides above describe current behavior.
 
 > ACE Studio assists research. Its internal validation and result gates do not guarantee that BRAIN will accept an alpha, and repeated in-sample search is not independent evidence.
+
+
+
+## v2.3.20
+
+v2.3.20 is a database-first performance and reliability release. Fresh simulations bypass exact-cache scans, cache reuse is bulk-query only when explicitly selected, SQLite runs with WAL plus a bounded connection/page cache, hot query paths gain composite indexes, job telemetry writes are coalesced, field/LLM memory caches are bounded, simulation persistence uses far fewer transactions, and startup self-repairs known legacy `sim_results` columns such as `test_period`. See [`docs/RELEASE_2.3.20.md`](docs/RELEASE_2.3.20.md).
+
+## v2.3.19
+
+v2.3.19 hardens AutoPilot expression correctness. Required operator arity is validated independently of potentially stale local Operator Atlas metadata, canonical bundled signatures repair incomplete local contracts for generation, malformed calls such as `greater_equal()` are rejected before simulation, and AutoPilot excludes neutralization `NONE` completely. See [`docs/RELEASE_2.3.19.md`](docs/RELEASE_2.3.19.md).
+
+## v2.3.18
+
+v2.3.18 makes AutoPilot context diversity first-class. Stage-1 candidates are balanced across every BRAIN-valid universe/neutralization pair before any pair is reused, and Stage-2 survivors are forced onto a different context whenever alternatives exist. Even tiny runs receive cross-context validation when possible. Live candidate cards and telemetry show the assigned contexts. See [`docs/RELEASE_2.3.18.md`](docs/RELEASE_2.3.18.md).
+
+## v2.3.17
+
+v2.3.17 compacts Osmosis into a command-centre layout. Evaluate, Build Plan, Clear Points, Check Zero, and Apply 100k remain permanently visible in a sticky top-right action cluster; method/size controls are shorter, plan status is surfaced above the ranking ledger, and the old full-width action strips are removed. See [`docs/RELEASE_2.3.17.md`](docs/RELEASE_2.3.17.md).
+
+## v2.3.16
+
+v2.3.16 makes Osmosis evidence acquisition adaptive instead of exhaustive by default. Fast and Smart modes screen every eligible alpha locally, fetch two-year PnL only for a diverse promising frontier, use bootstrap stability and successive elimination, and reserve live self/prod/PowerPool checks for finalists. Full mode remains available for exhaustive evidence collection. See [`docs/RELEASE_2.3.16.md`](docs/RELEASE_2.3.16.md).
+
+## v2.3.15
+
+v2.3.15 keeps Osmosis allocation-method and Auto/Fixed/Range controls visible before, during, and after Deep Evaluation; persists the selected Osmosis scope and allocation policy across navigation; and adds explicit long-running loading animations to Osmosis and AutoPilot actions. See [`docs/RELEASE_2.3.15.md`](docs/RELEASE_2.3.15.md).
+
+## v2.3.14
+
+v2.3.14 makes Osmosis allocation controls impossible to miss after deep evaluation: method selection and Auto/Fixed/Range funded-count policy now appear above the ranking ledger, Auto is the default, and plan-building progress is distinct from evidence collection. See [`docs/RELEASE_2.3.14.md`](docs/RELEASE_2.3.14.md).
+
+## v2.3.13
+
+v2.3.13 fixes stale AutoPilot lifecycle state so only a genuinely live backend worker can put the page into the running state. Interrupted/orphaned jobs no longer lock controls or display “AutoPilot is running”. See [`docs/RELEASE_2.3.13.md`](docs/RELEASE_2.3.13.md).
+
+## v2.3.12
+
+v2.3.12 redesigns AutoPilot as a live research workbench. It fixes the progress-contract mismatch that left the page visually stuck on planning while simulations were active, streams generated candidate samples during the run, preserves a high-level Prepare → Screen → Validate → Rank stage independently of lower-level BRAIN submit/poll/stats phases, and replaces form-like controls with sharp preset/segmented controls for mode, candidate budget, max operators, and concurrency. See [`docs/RELEASE_2.3.12.md`](docs/RELEASE_2.3.12.md).
+
+## v2.3.11
+
+v2.3.11 hardens AutoPilot diversity, large-selection memory behavior, System Overview account counters, and Osmosis point clearing. AutoPilot now rotates datafields and operator signatures, treats max operators as a 1..N ceiling, and can draw from the full REGULAR Operator Atlas with parameter-aware calls. Data Explorer mounts selected datasets incrementally and keeps large field lists out of persisted browser state. System Overview adds simulations remaining out of 5,000 and replaces lifetime pyramid inflation with a current-period qualifying count. Osmosis clearing now uses the vendored `ace_lib.set_alpha_properties(..., osmosis_points=None)` removal contract and verifies the readback. See [`docs/RELEASE_2.3.11.md`](docs/RELEASE_2.3.11.md).
+
+## v2.3.9
+
+v2.3.10 renames the autonomous symbolic research workspace to **AutoPilot** and rebuilds System Overview as a sharp account-and-tasks dashboard using real BRAIN account activity structures. It removes Recommended Evidence Checks and other research-diagnostic clutter from the Overview while preserving the v2.3.9 Osmosis and autonomous-search engines. See [`docs/RELEASE_2.3.10.md`](docs/RELEASE_2.3.10.md).
+
+## v2.3.7
+
+- Osmosis Allocator is restored as a first-class workspace. Its default method uses SciPy SLSQP on the latest two years of submitted-alpha daily PnL to maximize combined portfolio Sharpe; Historical Quality and optional LLM Quality are separate user-selected methods.
+- `ALL` simulations are sent to BRAIN as `REGION_AGNOSTIC`; other regular regions remain `REGULAR`.
+- My Alphas reruns are locked to valid settings in each alpha's own region and the page stays mounted after first visit.
+- Data Catalog has compact speed controls, a single most-recent-first Resume control, larger workspaces, and field-readiness tagging.
+- Settings uses a flat corporate layout and the Data Management UI was removed.
+- This source archive intentionally excludes generated dependency/cache folders and stale compiled frontend output. `./run.sh` installs frontend dependencies and starts Vite from the current source. Build `frontend/dist` before creating an installed/frozen package.
+
 
 ## System at a glance
 
@@ -537,7 +595,7 @@ Data Catalog includes an account-wide category crawler with three modes. **Every
 
 ## Finalization
 
-The Research Lab blueprint is code-complete. **v2.3.6** preserves verified sessions through transient BRAIN probe failures and prevents premature sign-in during startup verification. Release-certification gates and their status are tracked in `docs/ACE_STUDIO_FINALIZATION_CHECKLIST.md`; current release notes are in [`docs/RELEASE_2.3.6.md`](docs/RELEASE_2.3.6.md). Historical release notes remain under `docs/` for migration/debugging context.
+The Research Lab blueprint is code-complete. **v2.3.10** presents the autonomous symbolic workflow as AutoPilot and simplifies System Overview to authoritative account/activity cards plus canonical task state, while preserving the v2.3.9 Osmosis and autonomous-search engines. Release-certification gates and their status are tracked in `docs/ACE_STUDIO_FINALIZATION_CHECKLIST.md`; current release notes are in [`docs/RELEASE_2.3.10.md`](docs/RELEASE_2.3.10.md). Historical release notes remain under `docs/` for migration/debugging context.
 
 
 

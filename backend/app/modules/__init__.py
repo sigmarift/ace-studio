@@ -15,6 +15,7 @@ ENABLED = [
     "knowledge",
     "research",
     "generate",
+    "forge",
     "simulate",
     "evolve",
     "analytics",

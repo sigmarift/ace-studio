@@ -1,0 +1,3 @@
+ACE Studio v2.3.21 — No-Osmosis build
+Osmosis allocator API/service/UI logic is not included.
+Compatibility migration/table history remains inert so existing ACE databases can upgrade safely without destructive schema surgery.

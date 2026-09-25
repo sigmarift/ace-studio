@@ -272,14 +272,14 @@ def test_frontend_acceptance_catalog_evolution_and_correlation_precision():
     portfolio = (root / "features" / "portfolio" / "Portfolio.tsx").read_text(encoding="utf-8")
     templates = (root / "features" / "templates" / "TemplateStudio.tsx").read_text(encoding="utf-8")
 
-    assert "One speed setting for both catalog methods" in catalog
+    assert "Incremental" in catalog and "Verify & Fill" in catalog and "Full Refresh" in catalog
+    assert "D1 / D0 / Both" in catalog or "both" in catalog
     assert "Catalog by Region" in catalog and "Global Category Catalog" in catalog
     css = (root / "styles" / "global.css").read_text(encoding="utf-8")
-    assert ".catalog-methods{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr)" in css
-    assert ".catalog-workspace.method-workspace{display:flex;flex-direction:column" in css
-    assert ".catalog-global-sync.redesigned{display:flex;flex-direction:column" in css
-    assert ".catalog-methods{flex:1 1 auto;min-height:0;overflow:hidden" in css
-    assert ".catalog-method-card{display:flex;flex-direction:column;height:100%;min-height:0;overflow-x:hidden;overflow-y:auto" in css
+    assert ".catalog-methods{display:grid!important" in css
+    assert ".catalog-workspace.method-workspace{display:block!important" in css
+    assert ".catalog-universes{display:grid!important" in css and "overflow:visible!important" in css
+    assert ".catalog-runbar{position:static!important" in css
     assert "sync_speed:syncSpeed" in catalog
     assert "All available fields · selected datasets" in templates
     assert "Diversified random · no repeats per wave" in templates
@@ -288,6 +288,8 @@ def test_frontend_acceptance_catalog_evolution_and_correlation_precision():
     assert "Preview evolved descendants" in evolve
     assert "Live Evolution Search" in evolve
     assert "Start Live Evolution Search" in evolve
+    assert "Concurrent BRAIN simulations" in evolve and "live-evolution-sheet" in evolve
+    assert '["running","cancelling"].includes' in evolve
     assert "Full-depth Live portfolio" in evolve
     assert "typed GP · beam · hill · anneal · tabu · MCTS" in evolve
     assert "toFixed(4)" in results

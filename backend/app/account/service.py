@@ -415,6 +415,136 @@ def all_alphas_report() -> dict:
             "last_sync":{"status":sync.status,"fetched":sync.fetched,"updated_at":sync.updated_at,"error":sync.error} if sync else None}
 
 
+
+_OVERVIEW_CACHE: dict[str, object] = {"at": 0.0, "value": None}
+
+
+def _activity_snapshot(body) -> dict:
+    """Normalize the real BRAIN activity envelope without inventing missing metrics."""
+    if not isinstance(body, dict):
+        return {"available": False}
+    out = {"available": True, "type": body.get("type")}
+    for key in ("yesterday", "current", "previous", "ytd", "total"):
+        block = body.get(key)
+        if isinstance(block, dict):
+            out[key] = {
+                "start": block.get("start"),
+                "end": block.get("end"),
+                "value": int(block.get("value") or 0),
+            }
+    records = body.get("records")
+    if isinstance(records, dict):
+        rows = records.get("records") or []
+        out["records"] = [
+            [str(row[0]), int(row[1] or 0)]
+            for row in rows
+            if isinstance(row, (list, tuple)) and len(row) > 1
+        ]
+    return out
+
+
+def live_system_overview(force: bool = False) -> dict:
+    """Read the small set of authoritative BRAIN account endpoints used by System Overview.
+
+    The response intentionally excludes PII such as email, telephone, address and full name.
+    It never initiates authentication; it only reuses the already-valid ACE session.
+    """
+    now = time.time()
+    cached = _OVERVIEW_CACHE.get("value")
+    if not force and cached is not None and now - float(_OVERVIEW_CACHE.get("at") or 0) < 60:
+        return dict(cached)
+
+    session = engine.require_session()
+
+    def get(path: str, **params):
+        response = session.get(f"{engine.ace.brain_api_url}{path}", params=params or None, timeout=45)
+        response.raise_for_status()
+        body = response.json() if response.content else {}
+        return body if isinstance(body, dict) else {}
+
+    errors: dict[str, str] = {}
+    def safe(name: str, loader, default):
+        try:
+            return loader()
+        except Exception as exc:
+            errors[name] = str(exc)[:300]
+            return default
+
+    user = safe("user", lambda: get("/users/self"), {})
+    alpha_summary = safe("alpha_summary", lambda: get("/users/self/alphas/summary"), {})
+    simulations = safe("simulations", lambda: _activity_snapshot(get("/users/self/activities/simulations")), {"available": False})
+    submissions = safe("submissions", lambda: _activity_snapshot(get("/users/self/activities/submissions")), {"available": False})
+    # BRAIN defines a pyramid by region + delay + dataset category, and the current program
+    # considers it formulated after at least three submitted alphas. Query the *current quarter*
+    # rather than lifetime history so the dashboard matches the active-program scope count.
+    overview_now = datetime.now(timezone.utc)
+    quarter_month = 1 + ((overview_now.month - 1) // 3) * 3
+    quarter_start = datetime(overview_now.year, quarter_month, 1, tzinfo=timezone.utc)
+    pyramid_alphas = safe("pyramid_alphas", lambda: get(
+        "/users/self/activities/pyramid-alphas",
+        startDate=quarter_start.date().isoformat(), endDate=overview_now.date().isoformat()
+    ).get("pyramids") or [], [])
+    pyramid_multipliers = safe("pyramid_multipliers", lambda: get("/users/self/activities/pyramid-multipliers").get("pyramids") or [], [])
+
+    # Local submitted ledger is authoritative for what ACE has synchronized locally.
+    with SessionLocal() as db:
+        local_alpha_count = int(db.scalar(select(func.count()).select_from(M.AccountAlphaSnapshot)) or 0)
+
+    active_pyramids = [x for x in pyramid_alphas if isinstance(x, dict) and int(x.get("alphaCount") or 0) >= 3]
+    pyramid_alpha_total = sum(int(x.get("alphaCount") or 0) for x in active_pyramids)
+    multiplier_values = [float(x.get("multiplier")) for x in pyramid_multipliers if isinstance(x, dict) and x.get("multiplier") is not None]
+
+    # The BRAIN daily simulation allowance is 5,000. Activity records expose today's actual usage;
+    # keep this arithmetic descriptive and never infer from YTD/monthly totals.
+    daily_simulation_limit = 5000
+    today_key = overview_now.date().isoformat()
+    today_used = 0
+    for row in simulations.get("records") or []:
+        if isinstance(row, (list, tuple)) and len(row) > 1 and str(row[0]) == today_key:
+            try: today_used = max(0, int(row[1] or 0))
+            except Exception: today_used = 0
+            break
+
+    value = {
+        "available": bool(user or alpha_summary or simulations.get("available") or submissions.get("available")),
+        "updated_at": now,
+        "account": {
+            "level": user.get("level") or user.get("geniusLevel"),
+            "genius_level": user.get("geniusLevel"),
+            "verified": bool(user.get("verified")) if "verified" in user else None,
+            "approved": bool(user.get("approved")) if "approved" in user else None,
+            "onboarding_status": (user.get("onboarding") or {}).get("status") if isinstance(user.get("onboarding"), dict) else None,
+            "date_created": user.get("dateCreated"),
+        },
+        "alpha_summary": {
+            "is": int(alpha_summary.get("is") or 0),
+            "os": int(alpha_summary.get("os") or 0),
+            "prod": int(alpha_summary.get("prod") or 0),
+        } if isinstance(alpha_summary, dict) else {},
+        "simulations": simulations,
+        "simulation_allowance": {
+            "date": today_key,
+            "used": today_used,
+            "limit": daily_simulation_limit,
+            "remaining": max(0, daily_simulation_limit - today_used),
+        },
+        "submissions": submissions,
+        "pyramids": {
+            "active_scopes": len(active_pyramids),
+            "alpha_total": pyramid_alpha_total,
+            "period_start": quarter_start.date().isoformat(),
+            "period_end": overview_now.date().isoformat(),
+            "minimum_alphas": 3,
+            "average_multiplier": (sum(multiplier_values) / len(multiplier_values)) if multiplier_values else None,
+            "max_multiplier": max(multiplier_values) if multiplier_values else None,
+        },
+        "local_submitted_alphas": local_alpha_count,
+        "errors": errors,
+    }
+    _OVERVIEW_CACHE["at"] = now
+    _OVERVIEW_CACHE["value"] = value
+    return dict(value)
+
 def account_metrics_snapshot() -> dict:
     """Latest locally synchronized account/activity metrics for System Overview."""
     with SessionLocal() as db:

@@ -12,13 +12,26 @@ This directory is the documentation hub for ACE Studio. Start with the guide tha
 
 ## Engineering and acceptance documentation
 
+- [v2.3.20 Local Performance Review](LOCAL_PERFORMANCE_REVIEW_2.3.20.md) — measured integration checks and prioritized local speed improvements.
 - [Research OS Blueprint](ACE_STUDIO_RESEARCH_OS_BLUEPRINT.md) — implementation acceptance specification for P0–P10.
 - [Finalization Checklist](ACE_STUDIO_FINALIZATION_CHECKLIST.md) — release-candidate gates and external certification items.
 - [How I Think About ACE Studio](HOW_I_THINK_ABOUT_ACE_STUDIO.md) — product philosophy and evidence boundaries.
 - [ACE Studio V2 Plan](ACE_STUDIO_V2_PLAN.md) — historical design plan. Some terminology is intentionally superseded by the running product.
 
 ## Release notes
+- [v2.3.21 — Local workspace performance](RELEASE_2.3.21.md)
+- [v2.3.20 — DB-first performance and reliability](RELEASE_2.3.20.md)
+- [v2.3.19 — AutoPilot arity hardening and NONE exclusion](RELEASE_2.3.19.md)
+- [v2.3.15 — Persistent, always-visible Osmosis controls](RELEASE_2.3.15.md)
+- [v2.3.14 — Explicit Osmosis allocation controls](RELEASE_2.3.14.md)
+- [v2.3.13 — AutoPilot live-worker state reconciliation](RELEASE_2.3.13.md)
+- [v2.3.12 — AutoPilot live workbench and progress streaming](RELEASE_2.3.12.md)
+- [v2.3.11 — AutoPilot diversity, lightweight mounting, and Osmosis clear fix](RELEASE_2.3.11.md)
+- [v2.3.10 — AutoPilot and sharp System Overview](RELEASE_2.3.10.md)
 
+- [v2.3.9 — deep Osmosis evidence and autonomous Alpha Forge](RELEASE_2.3.9.md)
+- [v2.3.8 — portfolio-size intelligence and incremental cataloging](RELEASE_2.3.8.md)
+- [v2.3.7 — Osmosis allocation and workflow hardening](RELEASE_2.3.7.md)
 - [v2.3.6 — Session continuity](RELEASE_2.3.6.md)
 - [v2.3.5 — Evolution workspace and release identity](RELEASE_2.3.5.md)
 - [v2.3.4 — Creator attribution and Creator Corner](RELEASE_2.3.4.md)

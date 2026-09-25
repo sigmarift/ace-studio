@@ -47,6 +47,11 @@ _UNIVERSAL = {
 from sqlalchemy import select, desc, func
 
 
+def simulation_alpha_type(region: str) -> str:
+    """BRAIN requires REGION_AGNOSTIC for the synthetic ALL region; every other market uses REGULAR."""
+    return "REGION_AGNOSTIC" if str(region or "").strip().upper() == "ALL" else "REGULAR"
+
+
 def normalize_test_period(v) -> str:
     """Accept flexible in-sample test-period inputs and return BRAIN's canonical P<Y>Y<M>M<D>D:
       • "" / None                 -> "P0Y0M0D" (no IS test period)
@@ -162,28 +167,31 @@ def _corr_from_submission(df, *needles) -> float | None:
 
 
 def _credit_usage(region: str, operators: list, fields: list, fitness: float) -> None:
-    now = time.time()
+    """Credit successful research with one SQLite UPSERT instead of SELECT+UPDATE per token."""
+    from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+    now=time.time(); score=abs(float(fitness or 0))
+    payload=[]
+    for kind,keys in (("operator",operators),("field",fields)):
+        for key in dict.fromkeys(str(x) for x in keys if str(x)):
+            payload.append({"kind":kind,"key":key,"region":region,"count":1,"sum_abs_fitness":score,"last_at":now})
+    if not payload:return
+    stmt=sqlite_insert(M.Usage).values(payload)
+    stmt=stmt.on_conflict_do_update(
+        index_elements=[M.Usage.kind,M.Usage.key,M.Usage.region],
+        set_={"count":M.Usage.count+1,
+              "sum_abs_fitness":M.Usage.sum_abs_fitness+stmt.excluded.sum_abs_fitness,
+              "last_at":now})
     with SessionLocal() as db:
-        for kind, keys in (("operator", operators), ("field", fields)):
-            for k in keys:
-                row = db.scalar(select(M.Usage).where(
-                    M.Usage.kind == kind, M.Usage.key == k, M.Usage.region == region))
-                if row:
-                    row.count += 1
-                    row.sum_abs_fitness += abs(fitness or 0)
-                    row.last_at = now
-                else:
-                    db.add(M.Usage(kind=kind, key=k, region=region, count=1,
-                                   sum_abs_fitness=abs(fitness or 0), last_at=now))
-        db.commit()
+        db.execute(stmt);db.commit()
 
 
 def estimate_exact_cache(*, expressions, region, delay, universes, neutralizations, decay, truncation,
                          test_period, pasteurization, unit_handling, nan_handling, max_trade, visualization,
                          check_submission=False, get_pnl=False, get_stats=False, instrument="EQUITY") -> dict:
+    """Estimate exact semantic reuse with one bulk SQLite lookup instead of N DB sessions."""
     test_period=normalize_test_period(test_period)
     exprs,_=_dedup_expressions([e.strip() for e in expressions if e and e.strip()])
-    queue=[]
+    queue=[]; lookups=[]
     for expr in exprs:
         for universe in universes:
             for neutralization in neutralizations:
@@ -191,11 +199,21 @@ def estimate_exact_cache(*, expressions, region, delay, universes, neutralizatio
                     decay=decay,truncation=truncation,test_period=test_period,pasteurization=pasteurization,unit_handling=unit_handling,
                     nan_handling=nan_handling,max_trade=max_trade,visualization=visualization,check_submission=check_submission,get_pnl=get_pnl,get_stats=get_stats,
                     simulation_version="ace-sim-v2")
-                hit=xrepo.cached_trial(expr,cfg) if get_policy().get("exact_cache", True) else None
-                queue.append({"expression":expr,"universe":universe,"neutralization":neutralization,"cached":bool(hit),
-                              "trial_fingerprint":(hit or {}).get("trial_fingerprint","")})
-    return {"configurations":len(queue),"cache_hits":sum(1 for x in queue if x["cached"]),
-            "fresh":sum(1 for x in queue if not x["cached"]),"queue":queue}
+                fp=trial_fingerprint(expr,cfg)
+                queue.append({"expression":expr,"universe":universe,"neutralization":neutralization,"cached":False,
+                              "trial_fingerprint":fp})
+                lookups.append((expr,cfg))
+    hits={}
+    if get_policy().get("exact_cache", True) and lookups:
+        if len(lookups)==1:
+            one=xrepo.cached_trial(*lookups[0])
+            if one:hits[str(one.get("trial_fingerprint") or queue[0]["trial_fingerprint"])]=one
+        else:
+            hits=xrepo.cached_trials(lookups)
+    for item in queue:
+        item["cached"]=item["trial_fingerprint"] in hits
+    cache_hits=sum(1 for x in queue if x["cached"])
+    return {"configurations":len(queue),"cache_hits":cache_hits,"fresh":len(queue)-cache_hits,"queue":queue}
 
 
 def run_simulation(*, expressions, region, delay, universes, neutralizations, decay, truncation,
@@ -205,7 +223,7 @@ def run_simulation(*, expressions, region, delay, universes, neutralizations, de
                    check_submission, get_pnl, get_stats, progress, should_cancel, instrument="EQUITY",
                    randomize=False, range_from=0, range_to=0, transfer_study_id=0, random_seed=None, experiment_id="",
                    reuse_cache=False, force_refresh=False, cache_policy="", brain_batch_timeout=1800,
-                   resource_profile="custom", adaptive_orchestration=True) -> dict:
+                   resource_profile="custom", adaptive_orchestration=True, explicit_configs=None) -> dict:
     import multiprocessing
     import threading
     test_period = normalize_test_period(test_period)
@@ -218,9 +236,18 @@ def run_simulation(*, expressions, region, delay, universes, neutralizations, de
     elif resolved_cache_policy not in {"fresh", "prefer_cache", "cache_only"}:
         resolved_cache_policy = "prefer_cache" if reuse_cache else "fresh"
     cache_only = resolved_cache_policy == "cache_only"
+    raw_explicit = [x for x in (explicit_configs or []) if isinstance(x, dict)]
+    explicit_valid_universes = []
+    explicit_valid_neutralizations = []
     if not cache_only:
-        universes = _valid_universes(instrument, region, delay, universes, progress)
-        neutralizations = _valid_neuts(instrument, region, neutralizations, progress)
+        if raw_explicit:
+            requested_universes = list(dict.fromkeys(str(x.get("universe") or "") for x in raw_explicit if x.get("universe")))
+            requested_neuts = list(dict.fromkeys(str(x.get("neutralization") or "") for x in raw_explicit if x.get("neutralization")))
+            explicit_valid_universes = _valid_universes(instrument, region, delay, requested_universes, progress)
+            explicit_valid_neutralizations = _valid_neuts(instrument, region, requested_neuts, progress)
+        else:
+            universes = _valid_universes(instrument, region, delay, universes, progress)
+            neutralizations = _valid_neuts(instrument, region, neutralizations, progress)
     exprs = [e.strip() for e in expressions if e.strip()]
     exprs, _pruned = _dedup_expressions(exprs)
     if _pruned:
@@ -228,8 +255,35 @@ def run_simulation(*, expressions, region, delay, universes, neutralizations, de
         except Exception: pass
     if not exprs: raise RuntimeError("No expressions to simulate.")
 
-    requested = [{"expr": expr, "universe": u, "neutralization": n}
-                 for expr in exprs for u in universes for n in neutralizations]
+    if raw_explicit:
+        expr_by_key = {re.sub(r"\s+", "", e).lower(): e for e in exprs}
+        requested = []
+        seen_configs = set()
+        valid_u = set(explicit_valid_universes) if (not cache_only and explicit_valid_universes) else None
+        valid_n = set(explicit_valid_neutralizations) if (not cache_only and explicit_valid_neutralizations) else None
+        for cfg in raw_explicit:
+            raw_expr = str(cfg.get("expr") or "").strip()
+            expr = expr_by_key.get(re.sub(r"\s+", "", raw_expr).lower())
+            universe = str(cfg.get("universe") or "").strip()
+            neutralization = str(cfg.get("neutralization") or "").strip()
+            if not expr or not universe or not neutralization:
+                continue
+            if valid_u is not None and universe not in valid_u:
+                continue
+            if valid_n is not None and neutralization not in valid_n:
+                continue
+            key = (re.sub(r"\s+", "", expr).lower(), universe, neutralization)
+            if key in seen_configs:
+                continue
+            seen_configs.add(key)
+            requested.append({"expr": expr, "universe": universe, "neutralization": neutralization})
+        if not requested:
+            raise RuntimeError("No valid explicit simulation configurations remain after BRAIN option validation.")
+        universes = list(dict.fromkeys(x["universe"] for x in requested))
+        neutralizations = list(dict.fromkeys(x["neutralization"] for x in requested))
+    else:
+        requested = [{"expr": expr, "universe": u, "neutralization": n}
+                     for expr in exprs for u in universes for n in neutralizations]
     seed = int(random_seed if random_seed is not None else 0)
     if randomize:
         import random
@@ -251,22 +305,35 @@ def run_simulation(*, expressions, region, delay, universes, neutralizations, de
     held_leases=[]
     alpha_list=[]; cached_rows=[]; coalesced_rows=[]; lease_errors=[]; cache_misses=[]
     use_exact_cache=bool(resolved_cache_policy in {"prefer_cache", "cache_only"} and get_policy().get("exact_cache", True))
-    session=None
+    # Normalize configuration fingerprints once.  Large prefer-cache runs then perform one bounded
+    # bulk query instead of opening a DB session for every candidate/context pair.
+    cache_lookup=[]
     for item in requested:
-        cfg_payload = configuration_payload(
+        item["_cfg_payload"] = configuration_payload(
             instrument=instrument, region=region, delay=delay, universe=item["universe"],
             neutralization=item["neutralization"], decay=decay, truncation=truncation,
             test_period=test_period, pasteurization=pasteurization, unit_handling=unit_handling,
             nan_handling=nan_handling, max_trade=max_trade, visualization=visualization,
             check_submission=check_submission, get_pnl=get_pnl, get_stats=get_stats,
             simulation_version="ace-sim-v2")
-        cached = xrepo.cached_trial(item["expr"], cfg_payload) if use_exact_cache else None
+        if use_exact_cache:cache_lookup.append((item["expr"],item["_cfg_payload"]))
+    cache_hits_by_fp={}
+    if use_exact_cache and cache_lookup:
+        if len(cache_lookup)==1:
+            one=xrepo.cached_trial(*cache_lookup[0])
+            if one:
+                cache_hits_by_fp[str(one.get("trial_fingerprint") or trial_fingerprint(*cache_lookup[0]))]=one
+        else:
+            cache_hits_by_fp=xrepo.cached_trials(cache_lookup)
+    session=None
+    for item in requested:
+        cfg_payload=item.pop("_cfg_payload")
+        tfp=trial_fingerprint(item["expr"],cfg_payload)
+        cached = cache_hits_by_fp.get(tfp) if use_exact_cache else None
         if cached:
             row=dict(cached); row.setdefault("expr", item["expr"]); row.setdefault("region", region); row.setdefault("delay", delay)
             row.setdefault("universe", item["universe"]); row.setdefault("neutralization", item["neutralization"]); row["cache_hit"] = True
             cached_rows.append(row)
-            try: xrepo.audit("trial.cache_hit", experiment_id=experiment_id, trial=row.get("trial_fingerprint", ""), payload={"expression":item["expr"]})
-            except Exception: pass
             continue
         if cache_only:
             cache_misses.append({"expr": item["expr"], "region": region, "delay": delay,
@@ -277,7 +344,6 @@ def run_simulation(*, expressions, region, delay, universes, neutralizations, de
         # failure could strand leases and make later jobs appear stuck.
         if session is None:
             session = engine.require_session()
-        tfp=trial_fingerprint(item["expr"],cfg_payload)
         if not xrepo.acquire_lease(tfp,lease_owner,ttl_seconds=max(900,int(brain_batch_timeout)+300)):
             # Another local job owns this exact evaluation. Never silently skip it. Wait visibly
             # for the owner to publish the result, then reuse that completed BRAIN result.
@@ -303,7 +369,7 @@ def run_simulation(*, expressions, region, delay, universes, neutralizations, de
         else:
             held_leases.append(tfp)
         try:
-            alpha = ace.generate_alpha(item["expr"], alpha_type="REGULAR", region=region, universe=item["universe"], delay=delay,
+            alpha = ace.generate_alpha(item["expr"], alpha_type=simulation_alpha_type(region), region=region, universe=item["universe"], delay=delay,
                                decay=decay, neutralization=item["neutralization"], truncation=truncation,
                                pasteurization=pasteurization, test_period=test_period,
                                unit_handling=unit_handling, nan_handling=nan_handling,
@@ -315,6 +381,12 @@ def run_simulation(*, expressions, region, delay, universes, neutralizations, de
             if tfp in held_leases: held_leases.remove(tfp)
             raise
 
+    if cached_rows:
+        try:
+            xrepo.audit("trial.cache_reuse_batch",experiment_id=experiment_id,
+                        payload={"count":len(cached_rows),"configurations":len(requested)})
+        except Exception:
+            pass
     try:
         progress(message=f"prepared {len(alpha_list)} fresh BRAIN evaluation(s)", phase="prepared",
                  log=f"prepared: {len(alpha_list)} fresh · {len(cached_rows)} explicit cache reuse · {len(coalesced_rows)} coalesced")
@@ -346,8 +418,11 @@ def run_simulation(*, expressions, region, delay, universes, neutralizations, de
     progress(total=len(requested), done=len(cached_rows)+len(coalesced_rows),
              message=(f"{len(requested)} configs · {len(alpha_list)} fresh · "
                       f"{plan.profile} policy · batch ×{effective_multi} · conc {effective_conc}"),
-             log=(f"{len(exprs)} expr × {len(universes)} universe × {len(neutralizations)} neut = "
-                  f"{len(requested)} selected configs · orchestration={plan.profile}"),
+             log=((f"explicit balanced schedule · {len(exprs)} expr across {len(universes)} universe(s) / "
+                   f"{len(neutralizations)} neutralization(s) = {len(requested)} selected configs · orchestration={plan.profile}")
+                  if raw_explicit else
+                  (f"{len(exprs)} expr × {len(universes)} universe × {len(neutralizations)} neut = "
+                   f"{len(requested)} selected configs · orchestration={plan.profile}")),
              resource_profile=plan.profile, effective_batch_size=effective_multi,
              effective_concurrency=effective_conc, retry_limit=plan.retry_limit)
 
@@ -568,6 +643,7 @@ def run_simulation(*, expressions, region, delay, universes, neutralizations, de
 
     thr_sharpe, thr_fit = min_sharpe, min_fitness
     rows, passed, tagged = [], 0, 0
+    sim_result_rows=[]
     for r in result:
         aid = r.get("alpha_id")
         cfg = r.get("simulate_data", {}) or {}
@@ -636,8 +712,7 @@ def run_simulation(*, expressions, region, delay, universes, neutralizations, de
         evidence = ({"submission_tests": check_records,
                      "self": {"focus": self_c}, "production": {"focus": prod_c},
                      "powerpool": {"focus": pool_c}} if check_submission else {})
-        with SessionLocal() as db:
-            db.add(M.SimResult(alpha_id=aid or "", expression=expr, region=region, delay=delay,
+        sim_result_rows.append(M.SimResult(alpha_id=aid or "", expression=expr, region=region, delay=delay,
                                universe=settings.get("universe", ""), neutralization=settings.get("neutralization", ""),
                                sharpe=sharpe, fitness=fitness, turnover=turn, returns=returns,
                                margin=margin, drawdown=drawdown,
@@ -649,7 +724,6 @@ def run_simulation(*, expressions, region, delay, universes, neutralizations, de
                                evidence_json=json.dumps(evidence, default=str),
                                metrics_json=json.dumps({k: (_num(v) if hasattr(v, "item") else v)
                                                         for k, v in d.items()}, default=str)))
-            db.commit()
 
         if fitness is not None and fitness > 0:
             try:
@@ -681,6 +755,14 @@ def run_simulation(*, expressions, region, delay, universes, neutralizations, de
             if saved_tfp in held_leases: held_leases.remove(saved_tfp)
         except Exception:
             pass
+
+    # Persist the read-side simulation ledger in one transaction per completed stats batch rather
+    # than one writer transaction per alpha. Trial/evidence persistence remains independently
+    # durable, while this removes a major source of SQLite writer lock churn.
+    if sim_result_rows:
+        with SessionLocal() as db:
+            for obj in sim_result_rows:db.add(obj)
+            db.commit()
 
     release_all_leases()
     rows.extend(cached_rows); rows.extend(coalesced_rows)

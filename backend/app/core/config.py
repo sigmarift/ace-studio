@@ -13,6 +13,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from app import __version__
 
 
 def _asset_root() -> Path:
@@ -47,7 +48,7 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="ACE_", env_file=".env", extra="ignore")
 
     app_name: str = "ACE Studio"
-    version: str = "2.3.6"
+    version: str = __version__
 
     host: str = "127.0.0.1"
     # v2 runs on 8766 so it never collides with the legacy studio/ app on 8765.

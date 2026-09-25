@@ -40,9 +40,14 @@ def _registry(scope: str = "REGULAR") -> V.OperatorRegistry:
     # it first so syntax validation never depends on network availability; use BRAIN only before
     # the Atlas has been seeded.
     import pandas as pd
-    with SessionLocal() as db:
-        rows=db.scalars(select(M.OperatorRef).where(M.OperatorRef.scope==scope)).all()
-        ops=pd.DataFrame([{"name":x.name,"scope":x.scope,"definition":x.signature} for x in rows])
+    try:
+        with SessionLocal() as db:
+            rows=db.scalars(select(M.OperatorRef).where(M.OperatorRef.scope==scope)).all()
+            ops=pd.DataFrame([{"name":x.name,"scope":x.scope,"definition":x.signature} for x in rows])
+    except Exception:
+        # Clean installs/tests and partially migrated databases must still validate safely from the
+        # bundled syntax seed rather than failing before AutoPilot can reject a bad candidate.
+        ops=pd.DataFrame()
     if ops.empty:
         try:
             ops = engine.operators_df()
@@ -160,7 +165,7 @@ def _same_ast(a, b) -> bool:
     return repr(a) == repr(b)
 
 
-def operator_issues(expr: str, specs: dict) -> list:
+def operator_issues(expr: str, specs: dict, arity_specs: dict | None = None) -> list:
     """Metadata-driven checks the vendored validator doesn't do: keyword params must be passed
     by keyword (not positionally), plus the semantic rules for bucket/densify/ts_regression.
     Returns a list of (code, message)."""
@@ -168,6 +173,8 @@ def operator_issues(expr: str, specs: dict) -> list:
         ast = V.parse(expr)
     except Exception:
         return []
+    if arity_specs is None:
+        arity_specs = _strict_arity_specs()
     issues, stack = [], [(ast, None)]
     while stack:
         node, parent = stack.pop()
@@ -175,6 +182,29 @@ def operator_issues(expr: str, specs: dict) -> list:
             nm = node.name
             pos_args = [a for a in node.args if not isinstance(a, V.KwArg)]
             kw_args = [a for a in node.args if isinstance(a, V.KwArg)]
+            # Independent strict arity check.  This deliberately does not trust only the same
+            # local registry used by the parser/validator: stale Operator Atlas rows must not let
+            # required-input operators through with zero/missing arguments.
+            arity = (arity_specs or {}).get(nm)
+            if arity:
+                supplied_kw = {str(getattr(kw, "name", "")) for kw in kw_args}
+                required_pos = list(arity.get("required_positional") or [])
+                missing = []
+                for idx, pname in enumerate(required_pos):
+                    if idx < len(pos_args) or pname in supplied_kw:
+                        continue
+                    missing.append(pname)
+                required_kw = set(arity.get("required_keywords") or set())
+                missing_kw = sorted(required_kw - supplied_kw)
+                if missing or missing_kw:
+                    names = missing + missing_kw
+                    issues.append(("MISSING_REQUIRED_ARGS",
+                                   f"{nm}: missing required argument(s): {', '.join(names)}"))
+                max_pos = len(arity.get("positional_names") or [])
+                if not arity.get("variadic") and len(pos_args) > max_pos:
+                    issues.append(("TOO_MANY_POSITIONAL_ARGS",
+                                   f"{nm}: expected at most {max_pos} positional argument(s), got {len(pos_args)}"))
+
             spec = specs.get(nm)
             if spec:
                 if len(pos_args) > spec["positional"]:
@@ -230,6 +260,92 @@ def _param_specs() -> dict:
         return opsvc.param_spec_map()
     except Exception:
         return {}
+
+
+def _strict_arity_specs() -> dict:
+    """Independent required-argument contracts for final candidate validation.
+
+    The Operator Atlas is normally authoritative, but a stale/partially seeded local row can carry
+    an empty signature.  AutoPilot must never turn that metadata defect into an expression such as
+    ``greater_equal()``.  We therefore merge the live/local contract with the bundled conservative
+    REGULAR signatures and use the bundled signature as a *minimum arity floor* when it knows that
+    an operator requires inputs.  Unknown/platform-varying operators remain unconstrained.
+    """
+    try:
+        from app.operators import service as opsvc
+        from app.operators.offline_seed import dataframe as offline_operator_dataframe
+    except Exception:
+        return {}
+
+    fallback = {}
+    try:
+        for _, row in offline_operator_dataframe("REGULAR").iterrows():
+            name = str(row.get("name") or "").strip()
+            sig = str(row.get("definition") or "").strip()
+            if name:
+                fallback[name] = sig
+    except Exception:
+        fallback = {}
+
+    rows = []
+    try:
+        rows = _regular_operator_catalog()
+    except Exception:
+        rows = []
+    by_name = {str(x.get("name") or ""): x for x in rows if x.get("name")}
+    names = set(by_name) | set(fallback)
+    out = {}
+    for name in names:
+        row = by_name.get(name) or {}
+        params = [dict(x) for x in (row.get("params") or [])]
+        # Reparse the declared signature when params_json was not populated.
+        if not params and row.get("signature"):
+            try:
+                params = opsvc._parse_definition(str(row.get("signature") or ""))
+            except Exception:
+                params = []
+        fallback_params = []
+        if fallback.get(name):
+            try:
+                fallback_params = opsvc._parse_definition(fallback[name])
+            except Exception:
+                fallback_params = []
+
+        def meaningful(ps):
+            return [p for p in ps if str(p.get("name") or "").strip() not in {"..", "..."}]
+        def required_count(ps):
+            return sum(1 for p in meaningful(ps)
+                       if str(p.get("kind") or "positional") == "positional" and bool(p.get("required", True)))
+
+        # If local metadata claims zero required arguments but the conservative canonical seed says
+        # the operator requires inputs, use the canonical params. This specifically protects logical
+        # comparators, arithmetic operators, ts/group operators, etc. from stale empty Atlas rows.
+        if required_count(params) < required_count(fallback_params):
+            params = fallback_params
+        params = meaningful(params)
+        if not params:
+            continue
+        keyword_only = set(getattr(opsvc, "KEYWORD_ONLY_PARAMS", {}).get(name, set()))
+        positional = [str(p.get("name") or "") for p in params
+                      if str(p.get("kind") or "positional") == "positional"
+                      and str(p.get("name") or "") not in keyword_only]
+        required_pos = [str(p.get("name") or "") for p in params
+                        if str(p.get("kind") or "positional") == "positional"
+                        and bool(p.get("required", True))
+                        and str(p.get("name") or "") not in keyword_only]
+        required_kw = {str(p.get("name") or "") for p in params
+                       if str(p.get("name") or "") in keyword_only and bool(p.get("required", True))}
+        # Ellipsis is stripped above; detect it from either source before stripping.
+        variadic = any(str(p.get("name") or "").strip() in {"..", "..."} for p in (row.get("params") or []))
+        if fallback_params and any(str(p.get("name") or "").strip() in {"..", "..."} for p in fallback_params):
+            variadic = True
+        out[name] = {
+            "positional_names": positional,
+            "required_positional": required_pos,
+            "required_keywords": required_kw,
+            "variadic": variadic,
+        }
+    return out
 
 
 # ── diversity engine ─────────────────────────────────────────────────────────────────
@@ -777,10 +893,13 @@ def run_generation(*, mode, prompt, region, delay, instrument, universe, dataset
 def validate_expressions(exprs: list, fields: list, max_operators: int, multi_field: bool) -> dict:
     val = _validator(fields, max_operators, multi_field)
     specs = _param_specs()
+    arity_specs = _strict_arity_specs()
     results = []
     for e in exprs:
         r = val.validate(e)
-        extra = operator_issues(e, specs) if r.ok else []
+        # Run strict arity checks even when the registry validator reports OK.  AutoPilot's final
+        # candidate gate must be independent of possibly stale local operator signatures.
+        extra = operator_issues(e, specs, arity_specs) if r.ok else []
         ok = r.ok and not extra
         issues = [{"code": i.code, "message": i.message} for i in r.issues] + \
                  [{"code": c, "message": m} for c, m in extra]
@@ -1548,6 +1667,309 @@ def clear_prompts() -> dict:
         n = db.query(M.Prompt).delete()
         db.commit()
     return {"deleted": int(n or 0)}
+
+# ── Operator-Atlas autonomous proposals ─────────────────────────────────────────────
+
+_ATLAS_WINDOWS = (5, 10, 20, 60, 120, 252)
+_ATLAS_GROUPS = ("subindustry", "industry", "sector", "market")
+
+
+def _regular_operator_catalog() -> list[dict]:
+    """Return the complete locally-known REGULAR operator catalog, including signatures.
+
+    Operator Atlas is authoritative when it has been synchronized from BRAIN. Clean installs and
+    tests fall back to the bundled REGULAR syntax seed, so AutoPilot never collapses to a tiny
+    hard-coded operator list just because the database/network is unavailable.
+    """
+    from app.operators import service as opsvc
+    try:
+        rows = opsvc.list_ops("REGULAR")
+        if rows:
+            # Repair stale/partial Atlas parameter metadata from the bundled conservative signatures.
+            # This does not replace healthy live signatures; it only supplies a minimum required-
+            # argument contract when a local row incorrectly claims an input operator takes none.
+            try:
+                from app.operators.offline_seed import dataframe as offline_operator_dataframe
+                fallback = {str(r.get("name") or "").strip(): str(r.get("definition") or "").strip()
+                            for _, r in offline_operator_dataframe("REGULAR").iterrows()}
+                repaired = []
+                for raw in rows:
+                    row = dict(raw)
+                    name = str(row.get("name") or "").strip()
+                    params = [dict(x) for x in (row.get("params") or [])]
+                    live_required = sum(1 for p in params
+                                        if str(p.get("name") or "").strip() not in {"..", "..."}
+                                        and str(p.get("kind") or "positional") == "positional"
+                                        and bool(p.get("required", True)))
+                    fb_sig = fallback.get(name, "")
+                    fb_params = opsvc._parse_definition(fb_sig) if fb_sig else []
+                    fb_required = sum(1 for p in fb_params
+                                      if str(p.get("name") or "").strip() not in {"..", "..."}
+                                      and str(p.get("kind") or "positional") == "positional"
+                                      and bool(p.get("required", True)))
+                    if fb_required > live_required:
+                        semantic = []
+                        for p in fb_params:
+                            nm = str(p.get("name") or "").lower()
+                            role = (
+                                "window" if nm in opsvc._WINDOW_PARAM_NAMES else
+                                "group" if nm in opsvc._GROUP_PARAM_NAMES or "group" in nm else
+                                "lag" if nm == "lag" else
+                                "threshold" if nm in {"threshold", "limit", "lower", "upper"} else
+                                "regression setting" if nm in {"rettype", "lambda"} else
+                                "input"
+                            )
+                            p["semantic_role"] = role
+                            semantic.append(role)
+                        contract = opsvc._type_contract(name, fb_params)
+                        row["params"] = contract["params"]
+                        row["return_type"] = contract["return_type"]
+                        row["semantic_roles"] = sorted(set(semantic))
+                        row["contract_repaired_from_fallback"] = True
+                    repaired.append(row)
+                return repaired
+            except Exception:
+                return rows
+    except Exception:
+        pass
+    try:
+        from app.operators.offline_seed import dataframe as offline_operator_dataframe
+        out = []
+        for _, row in offline_operator_dataframe("REGULAR").iterrows():
+            name = str(row.get("name") or "").strip()
+            signature = str(row.get("definition") or "").strip()
+            params = opsvc._parse_definition(signature)  # same canonical parser used by Operator Atlas
+            semantic = []
+            for raw in params:
+                nm = str(raw.get("name") or "").lower()
+                role = (
+                    "window" if nm in opsvc._WINDOW_PARAM_NAMES else
+                    "group" if nm in opsvc._GROUP_PARAM_NAMES or "group" in nm else
+                    "lag" if nm == "lag" else
+                    "threshold" if nm in {"threshold", "limit", "lower", "upper"} else
+                    "regression setting" if nm in {"rettype", "lambda"} else
+                    "input"
+                )
+                raw["semantic_role"] = role
+                semantic.append(role)
+            contract = opsvc._type_contract(name, params)
+            out.append({
+                "name": name,
+                "scope": "REGULAR",
+                "signature": signature,
+                "params": contract["params"],
+                "return_type": contract["return_type"],
+                "semantic_roles": sorted(set(semantic)),
+            })
+        return out
+    except Exception:
+        return []
+
+
+def _atlas_default_literal(param: dict, rng) -> str:
+    name = str(param.get("name") or "").lower()
+    role = str(param.get("semantic_role") or "").lower()
+    default = str(param.get("default") or "").strip()
+    if role == "window" or name in {"d", "days", "window", "lookback", "period", "periods", "l", "length"}:
+        return str(rng.choice(_ATLAS_WINDOWS))
+    if role == "group" or name in {"group", "g", "by"}:
+        return rng.choice(_ATLAS_GROUPS)
+    if name == "k":
+        return "5"
+    if name in {"lag", "rettype", "constant"}:
+        return "0"
+    if name in {"lower"}:
+        return "-1"
+    if name in {"upper", "scale", "rate"}:
+        return "1"
+    if name in {"std"}:
+        return "4"
+    if name in {"threshold", "limit"}:
+        return "0"
+    if name in {"dense", "usestd"}:
+        return "false"
+    if default:
+        return default
+    return "1"
+
+
+def _atlas_scalar_field(field: dict, reducers: list[str], rng) -> str | None:
+    fid = str(field.get("id") or "").strip()
+    if not fid:
+        return None
+    if str(field.get("type") or "MATRIX").upper() == "VECTOR":
+        if not reducers:
+            return None
+        return f"{rng.choice(reducers)}({fid})"
+    return fid
+
+
+def _atlas_direct_expression(op: dict, primary: dict, secondary: dict, available: set[str], reducers: list[str], rng) -> str | None:
+    """Construct one signature-aware expression that deliberately exercises *op*.
+
+    It is intentionally conservative: the normal validator remains the final authority.  The goal
+    is breadth over the complete REGULAR operator catalog without guessing positional/keyword
+    shapes or feeding VECTOR fields into scalar operators.
+    """
+    name = str(op.get("name") or "").strip()
+    if not name or name.startswith("group_cartesian_product"):
+        return None
+    params = [dict(x) for x in (op.get("params") or []) if str(x.get("name") or "") not in {"..", "..."}]
+    base = _atlas_scalar_field(primary, reducers, rng)
+    other = _atlas_scalar_field(secondary, reducers, rng)
+    raw_primary = str(primary.get("id") or "")
+    primary_is_vector = str(primary.get("type") or "MATRIX").upper() == "VECTOR"
+    if not base:
+        return None
+
+    # Group-producing operators are useful as components, never as the final alpha.
+    if name == "bucket":
+        if "group_neutralize" not in available:
+            return None
+        return f'group_neutralize({base}, bucket(rank({base}), range="0,1,0.1"))'
+    if name == "densify":
+        if "group_neutralize" not in available:
+            return None
+        return f"group_neutralize({base}, densify(subindustry))"
+
+    # Vector reducers must receive the raw vector field, not a scalarized expression.
+    if name.startswith("vec_"):
+        if not primary_is_vector:
+            return None
+        return f"{name}({raw_primary})"
+
+    condition = f"greater({base}, 0)" if "greater" in available else f"not_equal({base}, 0)"
+
+    def input_value(p: dict, input_index: int) -> str:
+        nm = str(p.get("name") or "").lower()
+        accepted = set(p.get("accepted_types") or ["ANY"])
+        if "BOOL" in accepted:
+            return condition
+        if "NUMBER" in accepted:
+            return _atlas_default_literal(p, rng)
+        if "GROUP" in accepted:
+            return rng.choice(_ATLAS_GROUPS)
+        if "VECTOR" in accepted and primary_is_vector:
+            return raw_primary
+        if nm in {"condition", "cond", "trigger"}:
+            return condition
+        if nm in {"true_value", "alpha"}:
+            return base
+        if nm in {"false_value", "exit"}:
+            return f"-({base})" if nm == "false_value" else "-1"
+        if nm in {"weight", "w"}:
+            return "1"
+        if nm in {"x", "x1", "a", "y", "y1"} and input_index > 0:
+            # Single-field mode can still construct a non-degenerate two-input operator by using a
+            # transformed version of the same source field. Multi-field mode receives `other`.
+            if other and other != base:
+                return other
+            if "ts_delay" in available:
+                return f"ts_delay({base}, 5)"
+        return base
+
+    args: list[str] = []
+    input_index = 0
+    for p in params:
+        role = str(p.get("semantic_role") or "").lower()
+        kind = str(p.get("kind") or "positional")
+        nm = str(p.get("name") or "").strip()
+        if not nm:
+            continue
+        accepted = set(p.get("accepted_types") or ["ANY"])
+        if role == "group" or "GROUP" in accepted:
+            value = rng.choice(_ATLAS_GROUPS)
+        elif role in {"window", "lag", "threshold", "regression setting"} or "NUMBER" in accepted:
+            value = _atlas_default_literal(p, rng)
+        else:
+            value = input_value(p, input_index)
+            input_index += 1
+        if kind == "keyword":
+            # Keyword parameters in the live Operator Atlas are configuration arguments (rate,
+            # dense, lag, rettype, k, bounds, etc.), not alpha inputs. Preserve the declared default
+            # where available and otherwise use a role-aware literal; never feed a datafield merely
+            # because the raw signature did not annotate the keyword's semantic role.
+            args.append(f"{nm}={_atlas_default_literal(p, rng)}")
+        else:
+            args.append(value)
+
+    # A few catalog operators intentionally have no field input. Tie them back to the candidate's
+    # field so field diversity is still meaningful.
+    call = f"{name}({', '.join(args)})"
+    if not params:
+        call = f"{name}()"
+    if name == "ts_step" and "multiply" in available:
+        call = f"multiply({base}, {call})"
+
+    # Boolean results are components, not alpha outputs. Convert them into a scalar branch.
+    if str(op.get("return_type") or "").upper() == "BOOL" or name in {"and", "or", "not", "equal", "not_equal", "greater", "greater_equal", "less", "less_equal"}:
+        if "if_else" not in available:
+            return None
+        call = f"if_else({call}, {base}, -({base}))"
+    return call
+
+
+def _operator_atlas_proposals(fields: list[dict], mode: str, max_operators: int, n: int, seed: int = 731) -> list[str]:
+    """Generate candidates across the *complete* available REGULAR Operator Atlas.
+
+    `max_operators` is a ceiling, not a target: the pool deliberately contains 1..N operator
+    structures. Fields and target operators are rotated before reuse, then normal ACE validation
+    removes anything whose live BRAIN signature/type contract is not satisfied.
+    """
+    import random
+    rng = random.Random(int(seed or 0) ^ 0xA710)
+    catalog = [x for x in _regular_operator_catalog() if str(x.get("scope") or "REGULAR").upper() == "REGULAR"]
+    if not catalog or not fields:
+        return []
+    available = {str(x.get("name") or "") for x in catalog}
+    reducers = [x for x in sorted(available) if x.startswith("vec_")]
+    wrappers = [x for x in ("rank", "zscore", "ts_rank", "ts_zscore", "ts_mean", "ts_delta", "ts_decay_linear", "group_neutralize") if x in available]
+    ops = list(catalog); rng.shuffle(ops)
+    field_order = list(fields); rng.shuffle(field_order)
+    target = max(int(n or 0), len(ops), len(field_order))
+    out: list[str] = []
+    seen: set[str] = set()
+    max_ops = _clamp_ops(max_operators)
+
+    for i in range(target * 3):
+        op = ops[i % len(ops)]
+        primary = field_order[i % len(field_order)]
+        if mode == "multi" and len(field_order) > 1:
+            secondary = field_order[(i + 1 + (i // max(1, len(field_order)))) % len(field_order)]
+            if secondary is primary:
+                secondary = field_order[(i + 1) % len(field_order)]
+        else:
+            secondary = primary
+        expr = _atlas_direct_expression(op, primary, secondary, available, reducers, rng)
+        if not expr:
+            continue
+        variants = [expr]
+        current = expr
+        used = set(_operators_in(current))
+        # Add progressively deeper variants; this is why max_operators=4 means candidates can have
+        # one, two, three OR four operators instead of being forced to exactly four.
+        for depth in range(2, max_ops + 1):
+            choices = [w for w in wrappers if w not in used]
+            if not choices:
+                break
+            wrap = choices[(i + depth) % len(choices)]
+            if wrap in {"rank", "zscore"}:
+                current = f"{wrap}({current})"
+            elif wrap in {"ts_rank", "ts_zscore", "ts_mean", "ts_delta"}:
+                current = f"{wrap}({current}, {rng.choice(_ATLAS_WINDOWS)})"
+            elif wrap == "ts_decay_linear":
+                current = f"ts_decay_linear({current}, {rng.choice((5,10,20,60))}, dense=false)"
+            elif wrap == "group_neutralize":
+                current = f"group_neutralize({current}, {rng.choice(_ATLAS_GROUPS)})"
+            used.add(wrap)
+            if len(_operators_in(current)) <= max_ops:
+                variants.append(current)
+        for candidate in variants:
+            if candidate not in seen and len(_operators_in(candidate)) <= max_ops:
+                seen.add(candidate); out.append(candidate)
+                if len(out) >= max(target * 4, target):
+                    return out
+    return out
 
 # ── Adaptive proposal ensemble ──────────────────────────────────────────────────────
 

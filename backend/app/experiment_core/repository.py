@@ -94,11 +94,12 @@ def ensure_alpha_dna(candidate_fp: str, expression: str, *, grammar: str = "regu
                                       payload_json=stable_json(payload), vector_json=stable_json(vector)))
             db.commit()
         else:
-            # DNA is derived from immutable canonical structure; refresh only when a newer implementation
-            # writes the same version during development or an older partial row is encountered.
-            row.payload_json = stable_json(payload)
-            row.vector_json = stable_json(vector)
-            db.commit()
+            # DNA is derived from immutable canonical structure.  Do not rewrite the same payload on
+            # every lookup; only repair a genuinely empty/partial legacy row.
+            if not (row.payload_json or "").strip() or row.payload_json in {"{}", "null"}:
+                row.payload_json = stable_json(payload)
+                row.vector_json = stable_json(vector)
+                db.commit()
     return {"payload": payload, "vector": vector}
 
 
@@ -219,31 +220,97 @@ def cached_trial(expression: str, configuration: dict) -> dict | None:
         return {**out,"trial_fingerprint":fp,"cache_hit":True,"alpha_id":row.alpha_id}
 
 
+def cached_trials(items: list[tuple[str, dict]]) -> dict[str, dict]:
+    """Bulk exact-cache lookup for simulation hot paths.
+
+    The previous implementation opened one SQLAlchemy session/query per configuration.  Large
+    simulation grids could therefore spend noticeable time doing local cache checks before BRAIN
+    work even started.  Fingerprints are computed once, then looked up in bounded IN() chunks.
+    """
+    fingerprints=[trial_fingerprint(expr,cfg) for expr,cfg in items]
+    if not fingerprints:
+        return {}
+    out: dict[str,dict] = {}
+    with SessionLocal() as db:
+        # Stay below conservative SQLite bind-variable limits on older runtimes.
+        for start in range(0,len(fingerprints),500):
+            chunk=fingerprints[start:start+500]
+            rows=db.query(M.Trial).filter(M.Trial.fingerprint.in_(chunk),M.Trial.status=="done").all()
+            for row in rows:
+                result=_loads(row.result_json,{})
+                out[row.fingerprint]={**result,"trial_fingerprint":row.fingerprint,"cache_hit":True,"alpha_id":row.alpha_id}
+    return out
+
+
 def record_trial(expression: str, configuration: dict, result: dict, *, experiment_id="", source="brain",
                  cache_hit=False, status="done", error_class="", error="", cost=1.0) -> str:
-    cand,_=upsert_candidate(expression); cfg=upsert_configuration(configuration); fp=trial_fingerprint(expression,configuration); now=time.time()
+    """Persist one normalized trial in a single SQLite transaction.
+
+    Older ACE versions opened/committed separate sessions for candidate, structural features, DNA,
+    configuration, trial metrics and audit rows.  That multiplied writer lock traffic during large
+    simulation batches.  The durable records are identical; they are now committed atomically.
+    """
+    grammar="regular-v1"
+    canonical=canonical_expression(expression)
+    cand=candidate_fingerprint(expression,grammar=grammar)
+    cfg=configuration_fingerprint(configuration)
+    fp=trial_fingerprint(expression,configuration)
+    now=time.time()
+    feature_payload,feature_vector=structural_features(canonical)
+    dna_payload,dna_vector=build_alpha_dna(expression,grammar=grammar)
+    audit_payload=stable_json({"source":source,"cache_hit":cache_hit,"cost":cost,"error_class":error_class})
     with SessionLocal() as db:
+        candidate=db.query(M.Candidate).filter_by(fingerprint=cand).one_or_none()
+        if candidate:
+            candidate.last_seen=now;candidate.expression=expression
+        else:
+            db.add(M.Candidate(fingerprint=cand,grammar=grammar,canonical_expression=canonical,
+                               expression=expression,semantic_json="{}",created_at=now,last_seen=now))
+        config=db.query(M.Configuration).filter_by(fingerprint=cfg).one_or_none()
+        if config is None:
+            db.add(M.Configuration(fingerprint=cfg,payload_json=stable_json(configuration),created_at=now))
+
+        existing_features={x.version:x for x in db.query(M.CandidateFeature).filter_by(candidate_fingerprint=cand).all()}
+        if "structural-v1" not in existing_features:
+            db.add(M.CandidateFeature(candidate_fingerprint=cand,version="structural-v1",
+                                      payload_json=stable_json(feature_payload),vector_json=stable_json(feature_vector)))
+        dna_row=existing_features.get(DNA_VERSION)
+        if dna_row is None:
+            db.add(M.CandidateFeature(candidate_fingerprint=cand,version=DNA_VERSION,
+                                      payload_json=stable_json(dna_payload),vector_json=stable_json(dna_vector)))
+        elif not (dna_row.payload_json or "").strip() or dna_row.payload_json in {"{}","null"}:
+            dna_row.payload_json=stable_json(dna_payload);dna_row.vector_json=stable_json(dna_vector)
+
         row=db.query(M.Trial).filter_by(fingerprint=fp).one_or_none()
         if row:
-            row.experiment_id=experiment_id or row.experiment_id; row.status=status; row.alpha_id=str(result.get("alpha_id") or row.alpha_id or "")
-            row.source=source; row.cache_hit=bool(cache_hit); row.cost=float(cost); row.error_class=error_class; row.error=error
-            row.result_json=stable_json(result); row.updated_at=now
+            row.experiment_id=experiment_id or row.experiment_id;row.status=status
+            row.alpha_id=str(result.get("alpha_id") or row.alpha_id or "")
+            row.source=source;row.cache_hit=bool(cache_hit);row.cost=float(cost)
+            row.error_class=error_class;row.error=error;row.result_json=stable_json(result);row.updated_at=now
         else:
             db.add(M.Trial(fingerprint=fp,experiment_id=experiment_id,candidate_fingerprint=cand,
                            configuration_fingerprint=cfg,status=status,alpha_id=str(result.get("alpha_id") or ""),
                            source=source,cache_hit=bool(cache_hit),cost=float(cost),error_class=error_class,error=error,
                            result_json=stable_json(result),created_at=now,updated_at=now))
-        metrics={k:result.get(k) for k in ["sharpe","fitness","turnover","returns","margin","drawdown","self_corr","prod_corr","powerpool_corr"]}
-        for name,value in metrics.items():
-            if value is None:continue
-            m=db.query(M.Metric).filter_by(trial_fingerprint=fp,name=name,source=source).one_or_none()
-            if m:m.value=float(value)
-            else:db.add(M.Metric(trial_fingerprint=fp,name=name,value=float(value),source=source))
-        db.commit()
-    audit("trial.completed" if status=="done" else "trial.failed",experiment_id=experiment_id,candidate=cand,trial=fp,
-          payload={"source":source,"cache_hit":cache_hit,"cost":cost,"error_class":error_class})
-    return fp
 
+        metric_values={k:result.get(k) for k in ["sharpe","fitness","turnover","returns","margin","drawdown","self_corr","prod_corr","powerpool_corr"]}
+        wanted=[name for name,value in metric_values.items() if value is not None]
+        existing_metrics={m.name:m for m in db.query(M.Metric).filter(
+            M.Metric.trial_fingerprint==fp,M.Metric.source==source,M.Metric.name.in_(wanted or ["__none__"])).all()}
+        for name in wanted:
+            value=float(metric_values[name])
+            metric=existing_metrics.get(name)
+            if metric:metric.value=value
+            else:db.add(M.Metric(trial_fingerprint=fp,name=name,value=value,source=source))
+
+        event_type="trial.completed" if status=="done" else "trial.failed"
+        event_id=uuid.uuid4().hex
+        db.add(M.AuditEvent(event_id=event_id,experiment_id=experiment_id,candidate_fingerprint=cand,
+                            trial_fingerprint=fp,actor="system",event_type=event_type,payload_json=audit_payload))
+        db.add(M.ResearchAudit(stage=event_type,experiment_id=experiment_id,fingerprint=cand or fp,
+                               payload_json=audit_payload,request_count=0))
+        db.commit()
+    return fp
 
 def record_evidence(subject_fp:str,kind:str,value:dict,*,trial_fp="",status="available",context=None,assumptions=None,uncertainty=None):
     ctx=configuration_fingerprint(context or {}) if context else "global"; now=time.time()

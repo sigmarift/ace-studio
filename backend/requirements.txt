@@ -9,6 +9,7 @@ sqlalchemy>=2.0
 alembic>=1.13
 requests>=2.31
 pandas>=2.2
+scipy>=1.13
 # tqdm is imported directly by the vendored engine (ace_lib). It was present transitively on the
 # dev/Windows build machines, so the gap only showed on a clean Linux venv — where its absence made
 # EVERY engine-dependent module (session, data, settings, simulate, …) fail to import and 404.

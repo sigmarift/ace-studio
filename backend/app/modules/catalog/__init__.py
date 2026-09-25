@@ -22,7 +22,7 @@ class PlanReq(BaseModel):
     coverage_min: float = 0
     value_min: float = 0
     request_budget: int = Field(0, ge=0, le=10000)  # retained for old clients; zero/unlimited is enforced
-    refresh_mode: str = "all"       # all|missing|stale
+    refresh_mode: str = "missing"   # missing|verify|stale|all
     stale_days: int = Field(30, ge=0, le=3650)
     sync_speed: str = "adaptive"     # safe|adaptive|fast
 
@@ -32,7 +32,7 @@ class CatalogImportReq(BaseModel):
 
 
 class GlobalCategoryReq(BaseModel):
-    refresh_mode: str = "missing"       # all|missing|stale
+    refresh_mode: str = "missing"       # missing|verify|stale|all
     stale_days: int = Field(30, ge=0, le=3650)
     coverage_min: float = 0
     value_min: float = 0
@@ -40,6 +40,13 @@ class GlobalCategoryReq(BaseModel):
     categories: list[str] = []
     discover_only: bool = False
     sync_speed: str = "adaptive"     # safe|adaptive|fast
+    delays: list[int] = []
+
+
+@router.post("/plan/preview")
+def plan_preview(req: PlanReq):
+    try: return service.plan_preview(req.model_dump())
+    except Exception as e: raise HTTPException(400, str(e))
 
 
 @router.post("/plan")
@@ -51,8 +58,9 @@ def plan(req: PlanReq):
 
 
 @router.get("/global-category/preview")
-def global_category_preview(refresh_mode: str = "missing", stale_days: int = 30):
-    try: return service.global_category_preview(refresh_mode, stale_days)
+def global_category_preview(refresh_mode: str = "missing", stale_days: int = 30, delays: str = ""):
+    parsed=[int(x) for x in delays.split(",") if x.strip() in {"0","1"}]
+    try: return service.global_category_preview(refresh_mode, stale_days, parsed)
     except Exception as e: raise HTTPException(400, str(e))
 
 
@@ -120,12 +128,16 @@ def datasets(instrument: str="EQUITY", region: str="USA", delay: int=1, universe
 
 @router.get("/fields")
 def fields(dataset_ids: str="", instrument: str="EQUITY", region: str="USA", delay: int=1,
-           universe: str="TOP3000", search: str="", data_type: str="ALL", field_ids: str=""):
+           universe: str="TOP3000", search: str="", data_type: str="ALL", field_ids: str="",
+           limit: int=20000, offset: int=0):
     selected = [x for x in dataset_ids.split(",") if x]
     status = service.context_status(instrument, region, delay, universe, selected)
+    lim=max(1,min(int(limit or 20000),20000)); off=max(0,int(offset or 0))
     rows = service.local_fields(selected, instrument, region, delay, universe,
-                                search, data_type, [x for x in field_ids.split(",") if x]) if status["fields_ready"] else []
-    return {"count": len(rows), "fields": rows, "source": "local", "catalog": status}
+                                search, data_type, [x for x in field_ids.split(",") if x],
+                                limit=lim, offset=off) if status["fields_ready"] else []
+    return {"count": len(rows), "fields": rows, "source": "local", "catalog": status,
+            "limit":lim,"offset":off,"page_full":bool(rows and len(rows)>=lim)}
 
 
 @router.get("/compatible/{field_id}")

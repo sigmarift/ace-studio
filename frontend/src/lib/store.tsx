@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api } from "./api";
 
 // The research context that flows into every screen: market coordinates plus the working
@@ -7,7 +7,7 @@ import { api } from "./api";
 export interface Ctx { instrument: string; region: string; delay: number; universe: string; }
 export interface Dataset {
   id: string; name?: string; description?: string; coverage?: number;
-  valueScore?: number; alphaCount?: number; category_id?: string; category_name?: string;
+  valueScore?: number; alphaCount?: number; category_id?: string; category_name?: string; fields_ready?: boolean; field_status?: "ready" | "missing";
 }
 export interface Field {
   id: string; description?: string; type?: string; alphaCount?: number;
@@ -50,21 +50,25 @@ const NORMAL_KEY = "ace2-normal-research";
 
 const ResearchCtx = createContext<Research>(null as unknown as Research);
 export const useResearch = () => useContext(ResearchCtx);
+const MarketCtx = createContext<Pick<Research, "ctx" | "transferStudy" | "exitTransferStudy">>(null!);
+export const useMarketContext = () => useContext(MarketCtx);
 
 function load(): any {
-  try { return JSON.parse(localStorage.getItem(KEY) || "{}"); } catch { return {}; }
+  try {
+    const {ctx, selDatasets, selFields, pending, flow} = JSON.parse(localStorage.getItem(KEY) || "{}");
+    return {ctx, selDatasets, selFields, pending, flow};
+  } catch { return {}; }
 }
 
 export function ResearchProvider({ children }: { children: ReactNode }) {
-  const saved = load();
+  const [saved] = useState(load);
   const [ctx, setCtxState] = useState<Ctx>({ ...DEFAULT_CTX, ...(saved.ctx || {}) });
-  const [options, setOptions] = useState<OptRecord[]>(saved.options || []);
-  // Drop a stale cached dataset list that predates category tags (none of the rows carry a
-  // category) so it can't hide the category badges — it'll be re-fetched fresh on demand.
-  const _rawDs: Dataset[] = saved.datasets || [];
-  const _freshDs = _rawDs.length && !_rawDs.some((d: any) => d.category_id || d.category_name) ? [] : _rawDs;
-  const [datasets, setDatasets] = useState<Dataset[]>(_freshDs);
-  const [fields, setFields] = useState<Field[]>(saved.fields || []);
+  const [options, setOptions] = useState<OptRecord[]>([]);
+  // Dataset/field rows can be very large. SQLite is the durable cache, so never hydrate those
+  // arrays from localStorage. Persist only lightweight selection/context state and remount rows
+  // from the local backend when Data Explorer is opened.
+  const [datasets, setDatasets] = useState<Dataset[]>([]);
+  const [fields, setFields] = useState<Field[]>([]);
   const [selDatasets, setSelDatasets] = useState<string[]>(saved.selDatasets || []);
   const [selFields, setSelFields] = useState<string[]>(saved.selFields || []);
   const [pending, setPending] = useState<string[]>(saved.pending || []);
@@ -85,25 +89,44 @@ export function ResearchProvider({ children }: { children: ReactNode }) {
     });
   }, []);
 
-  // persist (skip the big datasets/fields arrays if they blow the quota)
+  // Persist only lightweight state. Serializing thousands of dataset/field objects on every
+  // selection change was a major source of browser stalls and memory pressure.
+  const snapshot = useRef<object | null>(null);
+  const dirty = useRef(false);
+  const flushResearch = () => {
+    if (!dirty.current || !snapshot.current) return;
+    try {
+      const encoded = JSON.stringify(snapshot.current);
+      localStorage.setItem(KEY, encoded);
+      localStorage.setItem(NORMAL_KEY, encoded);
+      dirty.current = false;
+    } catch { /* localStorage is optional; SQLite remains authoritative */ }
+  };
   useEffect(() => {
-    const snap = { ctx, options, selDatasets, selFields, datasets, fields, pending, flow };
-    if(transferStudy)return;
-    try { localStorage.setItem(KEY, JSON.stringify(snap)); localStorage.setItem(NORMAL_KEY,JSON.stringify(snap)); }
-    catch { try { localStorage.setItem(KEY, JSON.stringify({ ctx, selDatasets, selFields, pending, flow })); } catch {} }
-  }, [ctx, options, selDatasets, selFields, datasets, fields, pending, flow,transferStudy]);
+    if (transferStudy) return;
+    snapshot.current = { ctx, selDatasets, selFields, pending, flow };
+    dirty.current = true;
+    const timer = window.setTimeout(flushResearch, 300);
+    return () => window.clearTimeout(timer);
+  }, [ctx, selDatasets, selFields, pending, flow, transferStudy]);
+  useEffect(() => {
+    const hide = () => { if (document.hidden) flushResearch(); };
+    window.addEventListener("pagehide", flushResearch);
+    document.addEventListener("visibilitychange", hide);
+    return () => { flushResearch(); window.removeEventListener("pagehide", flushResearch); document.removeEventListener("visibilitychange", hide); };
+  }, []);
 
   const setCtx = (patch: Partial<Ctx>) => setCtxState((c) => ({ ...c, ...patch }));
   const setFlow = (patch: Partial<Flow>) => setFlowState((f) => ({ ...f, ...patch }));
   const clearFlow = () => setFlowState(EMPTY_FLOW);
   const setTransferStudy=(study:TransferStudy|null)=>{
-    if(study&&!transferStudy){try{localStorage.setItem(NORMAL_KEY,JSON.stringify({ctx,options,selDatasets,selFields,datasets,fields,pending,flow}))}catch{}}
+    if(study&&!transferStudy){snapshot.current={ctx,selDatasets,selFields,pending,flow};dirty.current=true;flushResearch();}
     setTransferStudyState(study); if(!study)return;
     if(study.contexts?.[0])setCtxState(c=>({...c,...study.contexts[0],instrument:study.instrument||c.instrument||"EQUITY"}));
     setDatasets(study.datasets||[]);setFields(study.fields||[]);
     setSelDatasets(study.selected_dataset_ids||[]);setSelFields(study.selected_field_ids||[]);
   };
-  const exitTransferStudy=async()=>{const closing=transferStudy;if(closing)await api.post(`/regions/studies/${closing.id}/deactivate`);let normal:any={};try{normal=JSON.parse(localStorage.getItem(NORMAL_KEY)||localStorage.getItem(KEY)||"{}")}catch{}setTransferStudyState(null);if(normal.ctx)setCtxState(normal.ctx);setDatasets(normal.datasets||[]);setFields(normal.fields||[]);setSelDatasets(normal.selDatasets||[]);setSelFields(normal.selFields||[]);setPending(normal.pending||[]);if(normal.flow)setFlowState(normal.flow);if(closing)localStorage.removeItem(`ace2-transfer-sim:${closing.id}`)};
+  const exitTransferStudy=async()=>{const closing=transferStudy;if(closing)await api.post(`/regions/studies/${closing.id}/deactivate`);let normal:any={};try{normal=JSON.parse(localStorage.getItem(NORMAL_KEY)||localStorage.getItem(KEY)||"{}")}catch{}setTransferStudyState(null);if(normal.ctx)setCtxState(normal.ctx);setDatasets([]);setFields([]);setSelDatasets(normal.selDatasets||[]);setSelFields(normal.selFields||[]);setPending(normal.pending||[]);if(normal.flow)setFlowState(normal.flow);if(closing)localStorage.removeItem(`ace2-transfer-sim:${closing.id}`)};
   useEffect(()=>{if(transferStudy&&pending.length)api.post(`/regions/studies/${transferStudy.id}/candidates`,{expressions:pending,origin:"research-handoff"})},[pending,transferStudy?.id]);
   useEffect(()=>{if(transferStudy&&evolutionPending.length)api.post(`/regions/studies/${transferStudy.id}/candidates`,{expressions:evolutionPending,origin:"evolution-handoff"})},[evolutionPending,transferStudy?.id]);
   // Keep a transfer comparison alive and synchronized even while the user works on another route.
@@ -145,5 +168,9 @@ export function ResearchProvider({ children }: { children: ReactNode }) {
     },
   }), [ctx, options, datasets, fields, selDatasets, selFields, pending, evolutionPending, flow,transferStudy]);
 
-  return <ResearchCtx.Provider value={value}>{children}</ResearchCtx.Provider>;
+  // Header market information does not subscribe to large field/selection/expression updates.
+  const exitRef = useRef(exitTransferStudy);
+  exitRef.current = exitTransferStudy;
+  const market = useMemo(() => ({ctx, transferStudy, exitTransferStudy: () => exitRef.current()}), [ctx, transferStudy]);
+  return <MarketCtx.Provider value={market}><ResearchCtx.Provider value={value}>{children}</ResearchCtx.Provider></MarketCtx.Provider>;
 }

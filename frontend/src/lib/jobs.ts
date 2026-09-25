@@ -5,7 +5,7 @@ export interface AceJob {
   id:string; trace_id?:string; kind:string; status:string; message?:string;
   total?:number; done?:number; result?:any; error?:string|null; created?:number;
 }
-export const terminal=(s?:string)=>["done","error","cancelled","interrupted"].includes(String(s||""));
+export const terminal=(s?:string)=>["done","error","failed","cancelled","interrupted"].includes(String(s||""));
 
 export async function getJob(id:string){ return api.get<AceJob>(`/meta/jobs/${id}`); }
 export async function cancelJob(id:string){ return api.post<{cancelled:boolean}>(`/meta/jobs/${id}/cancel`); }

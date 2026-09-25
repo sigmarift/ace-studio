@@ -106,3 +106,33 @@ def test_deterministic_rejection_is_not_retried(monkeypatch):
     assert calls==[1]
     assert out["simulated"]==0
     assert out["failure_summary"]["child_rejected"]==1
+
+
+def test_simulation_explicit_configs_avoid_cartesian_context_expansion(monkeypatch):
+    from app.simulation import service as sim
+    _wire_sim(monkeypatch, sim)
+    monkeypatch.setattr(sim, "_valid_universes", lambda instrument, region, delay, universes, progress=None: universes)
+    submitted = []
+    def simulate_multi(_session, batch, **kw):
+        submitted.extend(batch)
+        return [{"alpha_id": f"a{i}", "simulate_data": item} for i, item in enumerate(batch)]
+    monkeypatch.setattr(sim.ace, "simulate_multi_alpha", simulate_multi)
+
+    explicit = [
+        {"expr": "rank(field_a)", "universe": "TOP3000", "neutralization": "INDUSTRY"},
+        {"expr": "rank(field_b)", "universe": "TOP1000", "neutralization": "SECTOR"},
+    ]
+    out = sim.run_simulation(
+        expressions=["rank(field_a)", "rank(field_b)"], region="USA", delay=1,
+        universes=["TOP3000", "TOP1000"], neutralizations=["INDUSTRY", "SECTOR"],
+        explicit_configs=explicit, decay=4, truncation=.08, test_period="P0Y0M0D",
+        pasteurization="ON", unit_handling="VERIFY", nan_handling="OFF", max_trade="OFF",
+        visualization=False, concurrency=2, limit_of_multi=10, max_turnover=.7,
+        min_sharpe=1.58, min_fitness=1.0, max_corr=.7, tag="", winner_tag="",
+        winner_color="GREEN", tag_winners_above=2, check_submission=False, get_pnl=False,
+        get_stats=False, resource_profile="balanced", adaptive_orchestration=False,
+        progress=lambda **kw: None, should_cancel=lambda: False)
+    assert out["configs"] == 2
+    assert len(submitted) == 2
+    contexts = {(x["settings"]["universe"], x["settings"]["neutralization"]) for x in submitted}
+    assert contexts == {("TOP3000", "INDUSTRY"), ("TOP1000", "SECTOR")}

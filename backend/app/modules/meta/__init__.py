@@ -33,6 +33,7 @@ NAV = [
         # Research Lab merged into this unified workspace: hypotheses/papers -> composed instruction
         # -> validated alphas, all in one screen.
         {"id": "generate", "path": "/generate", "label": "Alpha Lab", "icon": "flask", "ready": True},
+        {"id": "autopilot", "path": "/autopilot", "label": "AutoPilot", "icon": "flask", "ready": True},
     ]},
     {"group": "Run", "items": [
         {"id": "simulate", "path": "/simulate", "label": "Simulation", "icon": "play", "ready": True},

@@ -38,6 +38,7 @@ class StudyReq(BaseModel):
     final_walk_forward: bool = False
     random_seed: int | None = None
     speed_profile: str = "fast"
+    concurrency: int = Field(3, ge=3, le=8)
     diversity_policy: str = "balanced"
     novelty_pressure: float = Field(.35, ge=0, le=1)
     memory_policy: str = "adaptive"       # observe | adaptive | avoid_failed
@@ -152,7 +153,7 @@ def _protocol(req: StudyReq) -> dict:
         "regime_policy": regime_policy,
         "regime_pressure": float(req.regime_pressure),
         "market_space": market_space,
-        "concurrency": 4 if speed_profile == "fast" else 3, "baselines": [], "direction": {"allowed_mutations": mutations,
+        "concurrency": max(3, min(8, int(req.concurrency))), "baselines": [], "direction": {"allowed_mutations": mutations,
             "operator_atlas": atlas, "windows": lookbacks or service.WINDOWS,
             "max_fields_per_expression": max_fields,
             "evolve_settings": True,
@@ -172,6 +173,7 @@ class BranchReq(BaseModel):
     generation: int = Field(0, ge=0, le=1000)
     candidate_count: int | None = Field(None, ge=4, le=400)
     speed_profile: str | None = None
+    concurrency: int | None = Field(None, ge=3, le=8)
     diversity_policy: str | None = None
     novelty_pressure: float | None = Field(None, ge=0, le=1)
     memory_policy: str | None = None

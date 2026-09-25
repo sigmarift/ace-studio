@@ -26,3 +26,11 @@ def sync(req:SyncReq):
 def report(quarter:str):
     try:return service.report(quarter)
     except ValueError as e:raise HTTPException(400,str(e))
+
+
+@router.get("/overview")
+def system_overview(refresh: bool = False):
+    state = engine.ui_session_status()
+    if not state.get("ok") or state.get("state") != "valid":
+        raise HTTPException(409, "System Overview waits until the BRAIN session is confirmed valid.")
+    return service.live_system_overview(force=refresh)

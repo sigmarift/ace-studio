@@ -152,7 +152,7 @@ def migrate_schema() -> None:
         if pk == ["name"]:
             with engine.begin() as conn:
                 conn.execute(text("ALTER TABLE operator_ref RENAME TO operator_ref_old"))
-            init_db()   # recreate operator_ref with the composite PK
+            init_db(force=True)   # recreate operator_ref after the explicit schema change
             with engine.begin() as conn:
                 conn.execute(text(
                     "INSERT OR IGNORE INTO operator_ref "

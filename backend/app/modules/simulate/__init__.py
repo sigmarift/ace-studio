@@ -96,18 +96,23 @@ def estimate(req: SimulationReq):
 def run(req: SimulationReq):
     if not req.expressions:
         raise HTTPException(400, "No expressions to simulate.")
-    cache_est=service.estimate_exact_cache(expressions=req.expressions,region=req.region,delay=req.delay,instrument=req.instrument,
-        universes=req.universes or ["TOP3000"],neutralizations=req.neutralizations or ["INDUSTRY"],decay=req.decay,truncation=req.truncation,
-        test_period=req.test_period,pasteurization=req.pasteurization,unit_handling=req.unit_handling,nan_handling=req.nan_handling,
-        max_trade=req.max_trade,visualization=req.visualization,check_submission=req.check_submission,get_pnl=req.get_pnl,get_stats=req.get_stats)
     policy = str(req.cache_policy or "").lower().strip()
     if req.force_refresh:
         policy = "fresh"
     elif policy not in {"fresh", "prefer_cache", "cache_only"}:
         policy = "prefer_cache" if req.reuse_cache else "fresh"
+    # Fresh simulation is the normal path and must start immediately: do not scan the local exact
+    # cache when the caller explicitly requested new BRAIN work. Prefer/cache-only modes still get
+    # one bulk local estimate so we know whether a BRAIN session is needed.
+    cache_est = None
+    if policy != "fresh":
+        cache_est=service.estimate_exact_cache(expressions=req.expressions,region=req.region,delay=req.delay,instrument=req.instrument,
+            universes=req.universes or ["TOP3000"],neutralizations=req.neutralizations or ["INDUSTRY"],decay=req.decay,truncation=req.truncation,
+            test_period=req.test_period,pasteurization=req.pasteurization,unit_handling=req.unit_handling,nan_handling=req.nan_handling,
+            max_trade=req.max_trade,visualization=req.visualization,check_submission=req.check_submission,get_pnl=req.get_pnl,get_stats=req.get_stats)
     # Fresh always needs BRAIN. Prefer-cache needs BRAIN only for misses. Cache-only never contacts
     # BRAIN and may therefore be used while the session is offline.
-    needs_brain = policy == "fresh" or (policy == "prefer_cache" and cache_est["fresh"] > 0)
+    needs_brain = policy == "fresh" or (policy == "prefer_cache" and bool(cache_est and cache_est["fresh"] > 0))
     if needs_brain:
         try: engine.require_session_window(600)
         except engine.SessionExpired as e: raise HTTPException(409, str(e))

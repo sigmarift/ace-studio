@@ -244,7 +244,7 @@ def generate_alpha(
     regular: Optional[str] = None,
     selection: Optional[str] = None,
     combo: Optional[str] = None,
-    alpha_type: Literal["REGULAR", "SUPER", "PYTHON"] = "REGULAR",
+    alpha_type: Literal["REGULAR", "REGION_AGNOSTIC", "SUPER", "PYTHON"] = "REGULAR",
     region: str = "USA",
     universe: str = "TOP3000",
     delay: Literal[0, 1] = 1,
@@ -295,7 +295,7 @@ def generate_alpha(
             "settings": settings,
             "regular": regular,
         }
-    elif alpha_type == "REGULAR":
+    elif alpha_type in {"REGULAR", "REGION_AGNOSTIC"}:
         settings["language"] = "FASTEXPR"
         settings["unitHandling"] = unit_handling
         settings["nanHandling"] = nan_handling
@@ -319,7 +319,7 @@ def generate_alpha(
             "selection": selection,
         }
     else:
-        logger.error("alpha_type should be REGULAR, SUPER, or PYTHON")
+        logger.error("alpha_type should be REGULAR, REGION_AGNOSTIC, SUPER, or PYTHON")
         return {}
     return simulation_data
 

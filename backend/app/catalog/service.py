@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import json
 import time
+import threading
 from collections import Counter
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 
 from sqlalchemy import and_, delete, desc, func, or_, select
 
@@ -177,16 +178,79 @@ def _field_sync_times(db, context_keys: list[str]) -> dict[tuple[str, str], floa
     return {(str(key), str(target)): float(updated or 0) for key, target, updated in rows}
 
 
-def global_category_preview(refresh_mode: str = "missing", stale_days: int = 30) -> dict:
+def _field_ids_for_dataset_context(db, context_key: str, dataset_id: str) -> set[str]:
+    instrument, region, delay, universe = _parse_ctx(context_key)
+    return set(str(x) for x in db.scalars(select(M.FieldAvailability.field_id).join(
+        M.FieldConcept, M.FieldConcept.field_id == M.FieldAvailability.field_id).where(
+        M.FieldConcept.dataset_id == str(dataset_id), M.FieldAvailability.instrument == instrument,
+        M.FieldAvailability.region == region, M.FieldAvailability.delay == int(delay),
+        M.FieldAvailability.universe == universe, M.FieldAvailability.available == True)).all())  # noqa: E712
+
+
+def _reuse_verified_local_fields(db, run_id: int, context_key: str, dataset_id: str) -> bool:
+    """Reuse only field availability that already exists for the target context and matches a completed donor.
+
+    This never assumes two universes are equivalent. It merely repairs missing sync metadata when the exact
+    target field set is already local and has previously matched a completed same-dataset field set.
+    """
+    target=_field_ids_for_dataset_context(db,context_key,dataset_id)
+    if not target:return False
+    donors=db.scalars(select(M.CatalogSyncTask).where(M.CatalogSyncTask.kind=="fields",
+        M.CatalogSyncTask.target_id==str(dataset_id),M.CatalogSyncTask.status.in_(["complete","empty"]),
+        M.CatalogSyncTask.context_key!=context_key).order_by(desc(M.CatalogSyncTask.updated_at)).limit(20)).all()
+    for donor in donors:
+        other=_field_ids_for_dataset_context(db,str(donor.context_key),dataset_id)
+        if other and other==target:
+            db.add(M.CatalogSyncTask(run_id=run_id,kind="fields",context_key=context_key,target_id=str(dataset_id),
+                status="complete",records=len(target),attempts=0,error="reused verified local field fingerprint",updated_at=time.time()))
+            return True
+    return False
+
+
+def plan_preview(scope: dict) -> dict:
+    """Local-only estimate of incremental work before a run is created."""
+    contexts=_account_contexts(scope)
+    refresh=str(scope.get("refresh_mode") or "missing").lower()
+    if refresh not in {"missing","verify","stale","all"}:refresh="missing"
+    stale_before=time.time()-max(0,int(scope.get("stale_days",30)))*86400
+    complete_contexts=0;dataset_requests=0;missing_field_requests=0;known_datasets=0
+    with SessionLocal() as db:
+        for c in contexts:
+            key=_ctx(*c);last=_full_dataset_sync_at(db,key)
+            fresh=last is not None and (refresh!="stale" or last>=stale_before)
+            if refresh in {"all","verify"} or not fresh:dataset_requests+=1
+            else:complete_contexts+=1
+            if scope.get("include_fields",True):
+                instrument,region,delay,universe=c
+                ids=set(db.scalars(select(M.DatasetAvailability.dataset_id).where(
+                    M.DatasetAvailability.instrument==instrument,M.DatasetAvailability.region==region,
+                    M.DatasetAvailability.delay==delay,M.DatasetAvailability.universe==universe,
+                    M.DatasetAvailability.available==True)).all())  # noqa: E712
+                known_datasets+=len(ids)
+                done=_field_sync_times(db,[key])
+                for did in ids:
+                    lastf=done.get((key,str(did)))
+                    needs=(refresh=="all" or lastf is None or (refresh=="stale" and lastf<stale_before))
+                    if refresh=="verify":needs=lastf is None
+                    if needs:missing_field_requests+=1
+    total_known=dataset_requests+missing_field_requests
+    baseline=max(1,len(contexts)+known_datasets)
+    return {"contexts":len(contexts),"complete_contexts":complete_contexts,"dataset_discovery_requests":dataset_requests,
+        "known_missing_field_requests":missing_field_requests,"known_datasets":known_datasets,
+        "known_remote_requests":total_known,"estimated_remote_work_pct":round(100*total_known/baseline,1),
+        "refresh_mode":refresh,"delays":sorted({c[2] for c in contexts})}
+
+
+def global_category_preview(refresh_mode: str = "missing", stale_days: int = 30, delays: list[int] | None = None) -> dict:
     """Describe the account-wide category crawl before the user commits to it.
 
     Exact field-request volume is unknowable until the discovery phase sees the latest datasets,
     so the preview intentionally reports a *known minimum* rather than inventing a wall-clock ETA.
     """
-    refresh_mode = refresh_mode if refresh_mode in {"all", "missing", "stale"} else "missing"
+    refresh_mode = refresh_mode if refresh_mode in {"all", "missing", "verify", "stale"} else "missing"
     stale_days = max(0, min(int(stale_days), 3650))
     stale_before = time.time() - stale_days * 86400
-    contexts = _account_contexts()
+    contexts = _account_contexts({"delays": list(delays or [])})
     keys = [_ctx(*c) for c in contexts]
     known: list[tuple[str, str, str]] = []  # context, dataset, category
     discovery_requests = 0
@@ -195,7 +259,7 @@ def global_category_preview(refresh_mode: str = "missing", stale_days: int = 30)
         for c, key in zip(contexts, keys):
             last = _full_dataset_sync_at(db, key)
             fresh = last is not None and (refresh_mode != "stale" or last >= stale_before)
-            if refresh_mode == "all" or not fresh:
+            if refresh_mode in {"all", "verify"} or not fresh:
                 discovery_requests += 1
             rows = db.execute(select(M.DatasetAvailability.dataset_id, M.DatasetConcept.category).join(
                 M.DatasetConcept, M.DatasetConcept.dataset_id == M.DatasetAvailability.dataset_id).where(
@@ -247,7 +311,7 @@ def plan_global_category(scope: dict | None = None) -> dict:
                                  key=str.casefold)
     discover_only = bool(requested.get("discover_only", False))
     requested.update({
-        "contexts": [], "instruments": [], "regions": [], "delays": [], "universes": [],
+        "contexts": [], "instruments": [], "regions": [], "delays": [int(x) for x in (requested.get("delays") or [])], "universes": [],
         "categories": selected_categories,
         "include_fields": not discover_only, "discover_only": discover_only, "global_category_sync": True,
         "include_uncategorized": bool(requested.get("include_uncategorized", True)),
@@ -263,7 +327,7 @@ def plan_global_category(scope: dict | None = None) -> dict:
     # Freeze the exact account-valid context matrix for reproducibility/resume. A later session
     # refresh must not silently change which regions/universes belong to this run.
     requested["_global_contexts"] = [_ctx(*c) for c in _account_contexts(requested)]
-    preview = global_category_preview(requested["refresh_mode"], requested["stale_days"])
+    preview = global_category_preview(requested["refresh_mode"], requested["stale_days"], requested.get("delays") or [])
     result = plan(requested)
     result["preview"] = preview
     result["mode"] = "global-category-discovery" if discover_only else "global-category-selected" if selected_categories else "global-category-all"
@@ -307,28 +371,31 @@ def _schedule_global_category_fields(db, run, scope: dict) -> tuple[int, list[st
             all_available.append((label, key, did))
             if (key, did) in existing: continue
             last = done_fields.get((key, did))
-            if refresh_mode == "missing" and last is not None: continue
+            if refresh_mode in {"missing", "verify"} and last is not None: continue
             if refresh_mode == "stale" and last is not None and last >= stale_before: continue
             candidates.append((label, region, instrument, int(delay), universe, did, key))
     # Deduplicate and then enforce one stable global category ordering across every region/context.
     candidates = sorted(set(candidates), key=lambda x: (x[0] == "Uncategorized", x[0].casefold(),
         x[1].casefold(), x[2].casefold(), x[3], x[4].casefold(), x[5].casefold()))
     categories = sorted({x[0] for x in all_available}, key=lambda x: (x == "Uncategorized", x.casefold()))
+    remote_candidates = 0
     for _, _, _, _, _, did, key in candidates:
-        db.add(M.CatalogSyncTask(run_id=run.id, kind="fields", context_key=key, target_id=did))
+        if not _reuse_verified_local_fields(db, run.id, key, did):
+            db.add(M.CatalogSyncTask(run_id=run.id, kind="fields", context_key=key, target_id=did))
+            remote_candidates += 1
     scope["_global_fields_planned"] = True
     scope["_global_categories"] = categories
     scope["_global_dataset_contexts"] = len(set((key, did) for _, key, did in all_available))
     run.scope_json = json.dumps(scope)
     run.updated_at = time.time()
     db.flush()
-    return len(candidates), categories, int(scope["_global_dataset_contexts"])
+    return remote_candidates, categories, int(scope["_global_dataset_contexts"])
 
 
 def plan(scope: dict) -> dict:
     contexts = _account_contexts(scope)
     global_mode = bool(scope.get("global_category_sync"))
-    refresh_mode = scope.get("refresh_mode", "all")
+    refresh_mode = str(scope.get("refresh_mode", "missing") or "missing").lower()
     stale_before = time.time() - max(0, int(scope.get("stale_days", 30))) * 86400
     with SessionLocal() as db:
         # Zero means run until every task in the selected scope is complete. Older
@@ -354,7 +421,8 @@ def plan(scope: dict) -> dict:
                         M.CatalogSyncTask.status.in_(["complete", "empty"])).group_by(M.CatalogSyncTask.target_id)).all()
                     done = {target for target, updated in done_rows if refresh_mode == "missing" or updated >= stale_before}
                     for did in sorted(ids - done):
-                        db.add(M.CatalogSyncTask(run_id=run.id, kind="fields", context_key=key, target_id=did)); scheduled += 1
+                        if not _reuse_verified_local_fields(db, run.id, key, str(did)):
+                            db.add(M.CatalogSyncTask(run_id=run.id, kind="fields", context_key=key, target_id=did)); scheduled += 1
                 continue
             db.add(M.CatalogSyncTask(run_id=run.id, kind="datasets", context_key=key)); scheduled += 1
         db.commit(); rid = run.id
@@ -412,27 +480,64 @@ def _update_sync_speed(scope: dict, errors: list[str]) -> None:
         scope["_clean_parallel_batches"] = clean
 
 
+_REMOTE_DEDUP_LOCK = threading.Lock()
+_REMOTE_INFLIGHT: dict[tuple, Future] = {}
+
+
+def _coalesced_remote(key: tuple, fetcher) -> tuple[dict, bool]:
+    """Share one HTTP call among identical requests that overlap in time.
+
+    The shared value contains only network payload, never run/task IDs, so every waiting task can
+    persist the same response under its own run safely. Completed calls are not cached here; durable
+    catalog tables remain the cache and Incremental planning decides whether a later call is needed.
+    """
+    with _REMOTE_DEDUP_LOCK:
+        future = _REMOTE_INFLIGHT.get(key)
+        owner = future is None
+        if owner:
+            future = Future()
+            _REMOTE_INFLIGHT[key] = future
+    assert future is not None
+    if owner:
+        try:
+            future.set_result(fetcher())
+        except BaseException as exc:  # preserve exact failure for every waiter
+            future.set_exception(exc)
+        finally:
+            with _REMOTE_DEDUP_LOCK:
+                if _REMOTE_INFLIGHT.get(key) is future:
+                    _REMOTE_INFLIGHT.pop(key, None)
+    return future.result(), not owner
+
+
 def _fetch_field_remote(info: dict) -> dict:
-    """Network-only part of a catalog field task. Database writes remain serialized."""
+    """Network-only part of a catalog field task, deduplicated across concurrent catalog jobs."""
     instrument, region, delay, universe = _parse_ctx(info["key"])
-    try:
-        df, _ = engine.fetch_fields([info["target"]], region=region, universe=universe, delay=delay,
-            instrument_type=instrument, data_type="ALL", search="", inter_dataset_sleep=0.0)
-        return {**info, "rows": _field_rows(df), "error": ""}
-    except Exception as exc:  # noqa: BLE001
-        return {**info, "rows": [], "error": str(exc).splitlines()[0][:500]}
+    remote_key = ("fields", instrument, region, int(delay), universe, str(info["target"]))
+    def fetch():
+        try:
+            df, _ = engine.fetch_fields([info["target"]], region=region, universe=universe, delay=delay,
+                instrument_type=instrument, data_type="ALL", search="", inter_dataset_sleep=0.0)
+            return {"rows": _field_rows(df), "error": ""}
+        except Exception as exc:  # noqa: BLE001
+            return {"rows": [], "error": str(exc).splitlines()[0][:500]}
+    payload, coalesced = _coalesced_remote(remote_key, fetch)
+    return {**info, **payload, "coalesced": coalesced}
 
 
 def _fetch_dataset_remote(info: dict, coverage_min: float, value_min: float) -> dict:
-    """Network-only discovery task used by the global account crawl."""
+    """Network-only discovery task, deduplicated when two jobs request the exact same scope."""
     instrument, region, delay, universe = _parse_ctx(info["key"])
-    try:
-        rows = engine.get_datasets(region=region, universe=universe, delay=delay,
-            instrument_type=instrument, coverage_min=coverage_min, value_min=value_min)
-        return {**info, "rows": rows, "error": ""}
-    except Exception as exc:  # noqa: BLE001
-        return {**info, "rows": [], "error": str(exc).splitlines()[0][:500]}
-
+    remote_key = ("datasets", instrument, region, int(delay), universe, round(float(coverage_min), 8), round(float(value_min), 8))
+    def fetch():
+        try:
+            rows = engine.get_datasets(region=region, universe=universe, delay=delay,
+                instrument_type=instrument, coverage_min=coverage_min, value_min=value_min)
+            return {"rows": rows, "error": ""}
+        except Exception as exc:  # noqa: BLE001
+            return {"rows": [], "error": str(exc).splitlines()[0][:500]}
+    payload, coalesced = _coalesced_remote(remote_key, fetch)
+    return {**info, **payload, "coalesced": coalesced}
 
 def execute(run_id: int, progress, should_cancel) -> dict:
     with SessionLocal() as db:
@@ -539,20 +644,20 @@ def execute(run_id: int, progress, should_cancel) -> dict:
                             did = str(dataset.get("id") or "")
                             if not did:
                                 continue
-                            if scope.get("refresh_mode") in {"missing", "stale"}:
+                            if scope.get("refresh_mode") in {"missing", "verify", "stale"}:
                                 last = db.scalar(select(func.max(M.CatalogSyncTask.updated_at)).where(
                                     M.CatalogSyncTask.kind == "fields", M.CatalogSyncTask.context_key == context_key,
                                     M.CatalogSyncTask.target_id == did,
                                     M.CatalogSyncTask.status.in_(["complete", "empty"])))
                                 stale_before = time.time() - max(0, int(scope.get("stale_days", 30))) * 86400
-                                if scope.get("refresh_mode") == "missing" and last is not None:
+                                if scope.get("refresh_mode") in {"missing", "verify"} and last is not None:
                                     continue
                                 if scope.get("refresh_mode") == "stale" and last is not None and last >= stale_before:
                                     continue
                             exists = db.scalar(select(M.CatalogSyncTask.id).where(
                                 M.CatalogSyncTask.run_id == run_id, M.CatalogSyncTask.kind == "fields",
                                 M.CatalogSyncTask.context_key == context_key, M.CatalogSyncTask.target_id == did))
-                            if not exists:
+                            if not exists and not _reuse_verified_local_fields(db, run_id, context_key, did):
                                 db.add(M.CatalogSyncTask(run_id=run_id, kind="fields", context_key=context_key, target_id=did))
                     item = db.get(M.CatalogSyncTask, result["id"]); item.status = "complete" if rows else "empty"
                     item.records = len(rows); item.error = ""; item.updated_at = time.time(); db.commit()
@@ -611,8 +716,9 @@ def execute(run_id: int, progress, should_cancel) -> dict:
             message=f"{prefix}{kind}: {region} D{delay} {universe}{' · ' + target if target else ''}")
         try:
             if kind == "datasets":
-                rows = engine.get_datasets(region=region, universe=universe, delay=delay,
-                    instrument_type=instrument, coverage_min=coverage_min, value_min=value_min)
+                remote = _fetch_dataset_remote({"id": tid, "key": key, "target": target, "attempts": 1}, coverage_min, value_min)
+                if remote.get("error"): raise RuntimeError(remote["error"])
+                rows = remote.get("rows") or []
                 if categories and not global_mode:
                     rows = [r for r in rows if str(r.get("category_id") or r.get("category_name") or "Uncategorized").casefold() in categories]
                 ingest_datasets(instrument, region, delay, universe, rows)
@@ -620,24 +726,26 @@ def execute(run_id: int, progress, should_cancel) -> dict:
                     with SessionLocal() as db:
                         for r in rows:
                             did = str(r.get("id") or "")
-                            if scope.get("refresh_mode") in {"missing", "stale"}:
+                            if scope.get("refresh_mode") in {"missing", "verify", "stale"}:
                                 last = db.scalar(select(func.max(M.CatalogSyncTask.updated_at)).where(
                                     M.CatalogSyncTask.kind == "fields", M.CatalogSyncTask.context_key == key,
                                     M.CatalogSyncTask.target_id == did,
                                     M.CatalogSyncTask.status.in_(["complete", "empty"])))
                                 stale_before = time.time() - max(0, int(scope.get("stale_days", 30))) * 86400
-                                if scope.get("refresh_mode") == "missing" and last is not None: continue
+                                if scope.get("refresh_mode") in {"missing", "verify"} and last is not None: continue
                                 if scope.get("refresh_mode") == "stale" and last is not None and last >= stale_before: continue
                             exists = db.scalar(select(M.CatalogSyncTask.id).where(M.CatalogSyncTask.run_id == run_id,
                                 M.CatalogSyncTask.kind == "fields", M.CatalogSyncTask.context_key == key,
                                 M.CatalogSyncTask.target_id == did))
-                            if did and not exists: db.add(M.CatalogSyncTask(run_id=run_id, kind="fields", context_key=key, target_id=did))
+                            if did and not exists:
+                                if not _reuse_verified_local_fields(db,run_id,key,did):
+                                    db.add(M.CatalogSyncTask(run_id=run_id, kind="fields", context_key=key, target_id=did))
                         db.commit()
                 count = len(rows)
             else:
-                df, _ = engine.fetch_fields([target], region=region, universe=universe, delay=delay,
-                    instrument_type=instrument, data_type="ALL", search="", inter_dataset_sleep=0.0)
-                rows = _field_rows(df); ingest_fields(instrument, region, delay, universe, target, rows); count = len(rows)
+                remote = _fetch_field_remote({"id": tid, "key": key, "target": target, "attempts": 1})
+                if remote.get("error"): raise RuntimeError(remote["error"])
+                rows = remote.get("rows") or []; ingest_fields(instrument, region, delay, universe, target, rows); count = len(rows)
             with SessionLocal() as db:
                 task = db.get(M.CatalogSyncTask, tid); task.status = "complete" if count else "empty"
                 task.records = count; task.error = ""; task.updated_at = time.time(); db.commit()
@@ -804,12 +912,22 @@ def local_datasets(instrument, region, delay, universe, category="", search=""):
         if search:
             like = f"%{search}%"; q = q.where(or_(M.DatasetConcept.dataset_id.ilike(like), M.DatasetConcept.name.ilike(like), M.DatasetConcept.description.ilike(like)))
         rows = db.execute(q.order_by(desc(M.DatasetAvailability.value_score))).all()
+        dataset_ids = [c.dataset_id for c, _ in rows]
+        ready_ids = set()
+        if dataset_ids:
+            ready_ids = set(db.scalars(select(M.FieldConcept.dataset_id).join(
+                M.FieldAvailability, M.FieldAvailability.field_id == M.FieldConcept.field_id).where(
+                M.FieldConcept.dataset_id.in_(dataset_ids),
+                M.FieldAvailability.instrument == instrument, M.FieldAvailability.region == region,
+                M.FieldAvailability.delay == int(delay), M.FieldAvailability.universe == universe
+            ).distinct()).all())
     return [{"id": c.dataset_id, "name": c.name, "description": c.description, "category_id": c.category,
         "coverage": a.coverage, "valueScore": a.value_score, "alphaCount": a.alpha_count,
-        "last_verified": a.last_verified} for c, a in rows]
+        "last_verified": a.last_verified, "fields_ready": c.dataset_id in ready_ids,
+        "field_status": "ready" if c.dataset_id in ready_ids else "missing"} for c, a in rows]
 
 
-def local_fields(dataset_ids, instrument, region, delay, universe, search="", data_type="ALL", field_ids=None):
+def local_fields(dataset_ids, instrument, region, delay, universe, search="", data_type="ALL", field_ids=None, limit: int = 20000, offset: int = 0):
     with SessionLocal() as db:
         q = select(M.FieldConcept, M.FieldAvailability, M.DatasetConcept).join(M.FieldAvailability,
             M.FieldAvailability.field_id == M.FieldConcept.field_id).where(
@@ -821,7 +939,9 @@ def local_fields(dataset_ids, instrument, region, delay, universe, search="", da
         if data_type != "ALL": q = q.where(M.FieldConcept.type == data_type.upper())
         if search:
             like = f"%{search}%"; q = q.where(or_(M.FieldConcept.field_id.ilike(like), M.FieldConcept.description.ilike(like)))
-        rows = db.execute(q.limit(20000)).all()
+        lim = max(1, min(int(limit or 20000), 20000))
+        off = max(0, int(offset or 0))
+        rows = db.execute(q.offset(off).limit(lim)).all()
     return [{"id": c.field_id, "dataset_id": c.dataset_id, "description": c.description, "type": c.type,
         "prefix": c.prefix, "nature": c.nature, "coverage": a.coverage,
         "dateCoverage": a.date_coverage, "alphaCount": a.alpha_count,

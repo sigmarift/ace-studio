@@ -36,7 +36,7 @@ def summary() -> dict:
             select(M.SimResult.delay, func.count()).group_by(M.SimResult.delay)).all()
         best = db.scalars(select(M.SimResult).where(M.SimResult.passed_gate.is_(True))
                           .order_by(desc(M.SimResult.fitness)).limit(8)).all()
-        rows = db.scalars(select(M.SimResult)).all()
+        operator_rows = db.scalars(select(M.Usage).where(M.Usage.kind == "operator", M.Usage.count >= 2)).all()
         funnel = {
             "fields": db.scalar(select(func.count()).select_from(M.FieldConcept)) or 0,
             "hypotheses": db.scalar(select(func.count()).select_from(M.SavedHypothesis)) or 0,
@@ -46,20 +46,13 @@ def summary() -> dict:
             "simulations": n_all, "useful": n_pass,
         }
 
-    # Operator evidence rewards positive realised fitness. Negative results are retained as
-    # inversion candidates but do not teach generation that the original direction worked.
-    agg = defaultdict(lambda: {"n": 0, "sum": 0.0})
-    regions_used = set()
-    for r in rows:
-        regions_used.add(r.region)
-        if r.fitness is None:
-            continue
-        for op in set(_operators_in(r.expression or "")):
-            agg[op]["n"] += 1
-            agg[op]["sum"] += r.fitness
-    insights = [{"operator": k, "count": v["n"], "avg_fitness": round(v["sum"] / v["n"], 4)}
-                for k, v in agg.items() if v["n"] >= 2]
+    # Simulation writes maintain a durable operator-usage aggregate, so the Overview does not need
+    # to materialize the entire simulation table on every refresh.
+    insights = [{"operator": x.key, "count": int(x.count or 0),
+                 "avg_fitness": round(float(x.sum_abs_fitness or 0.0) / max(1, int(x.count or 0)), 4)}
+                for x in operator_rows]
     insights.sort(key=lambda x: -x["avg_fitness"])
+    regions_used={str(r) for r,_c,_p in by_region if r}
 
     return {
         "total": n_all, "passed": n_pass,
@@ -69,7 +62,7 @@ def summary() -> dict:
         "best": [{"alpha_id": b.alpha_id, "expr": b.expression, "sharpe": b.sharpe,
                   "fitness": b.fitness, "region": b.region, "delay": b.delay} for b in best],
         "operator_insights": insights,
-        "diversity": {"operators": len(agg), "regions": len(regions_used)},
+        "diversity": {"operators": len(operator_rows), "regions": len(regions_used)},
         "funnel": funnel,
         "validation_yield": round(n_pass / max(1, funnel["expressions"]), 3),
     }

@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { api } from "../../lib/api";
-import { useResearch } from "../../lib/store";
+import { useMarketContext } from "../../lib/store";
 import { useSession } from "../../lib/session";
 import { THEMES, useTheme } from "../../lib/useTheme";
 import { HeaderJobs } from "../HeaderJobs";
@@ -11,7 +11,7 @@ import type { NavGroup } from "../types";
 
 export function Header({ nav }: { nav: NavGroup[] }) {
   const { pathname } = useLocation(), navigate = useNavigate();
-  const { ctx, transferStudy, exitTransferStudy } = useResearch();
+  const { ctx, transferStudy, exitTransferStudy } = useMarketContext();
   const { s: session, openLogin, refresh } = useSession();
   const { theme, setTheme } = useTheme();
   const [supportOpen,setSupportOpen]=useState(false),[profileOpen,setProfileOpen]=useState(false);

@@ -236,7 +236,7 @@ export function Simulation() {
     const raw=sessionStorage.getItem("ace2:my-alphas-sim-handoff"); if(!raw)return;
     sessionStorage.removeItem("ace2:my-alphas-sim-handoff");
     try{const h=JSON.parse(raw);setMyAlphasImport(h);setTestPeriod(h.test_period||"P2Y0M0D");
-      if(h.mode==="original"&&Array.isArray(h.queue)&&h.queue.length){setQueue(h.queue);setQueueRes(null);toast(`Loaded ${h.queue.length} original-setting group(s) from My Alphas. Run the Batch Queue to preserve each group's settings.`,"ok")}
+      if(h.mode==="original"&&Array.isArray(h.queue)&&h.queue.length){setQueue(h.queue);setQueueRes(null);toast(`Loaded ${h.queue.length} region-safe setting group(s) from My Alphas. Run the Batch Queue to preserve each alpha's own-region settings.`,"ok")}
       else toast(`Loaded ${Array.isArray(h.alpha_ids)?h.alpha_ids.length:0} alpha(s) from My Alphas. Shared settings are editable below; test period is preset to 2 years.`,"ok");
     }catch{}
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -282,14 +282,14 @@ export function Simulation() {
     <span className={"pill" + (on ? " on" : "")} onClick={onClick} title={title}>{label}</span>;
 
   return (
-    <div className="dx-split simulation-page route-workspace" style={{ flex: 1, minHeight: 0 }}>
+    <div className="simulation-workspace route-workspace">
+      <header className="simulation-commandbar"><div><span className="eyebrow">BRAIN EXECUTION WORKBENCH</span><h1>Simulation</h1><p>Define market settings, resource policy and evidence gates on the left. Results and follow-up studies stay isolated on the right.</p></div><div className="simulation-command-actions"><span><b>{exprs.length}</b> expressions</span><span><b>{R.ctx.region}</b> · D{R.ctx.delay}</span><button className="btn ghost sm" onClick={estimateRun}>Estimate & inspect queue</button></div></header>
       {/* settings */}
-      <div className="panel" style={{ padding: 14 }}>
-        <div className="dx-head"><b>Simulation</b>
+      <div className="panel simulation-control-pane">
+        <div className="dx-head simulation-pane-head"><b>Configuration</b>
           <span className="mut">{transferStudy?`${transferStudy.contexts.length}-context transfer study`: `${R.ctx.region} · D${R.ctx.delay}`} · {exprs.length}{exprs.length !== allExprs.length ? ` of ${allExprs.length}` : ""} expr</span>
-          <button className="btn ghost sm" style={{marginLeft:"auto"}} onClick={estimateRun}>Estimate & inspect queue</button>
           {busy ? <span className="badge ok" style={{ marginLeft: "auto" }}>running</span> : null}</div>
-        {myAlphasImport?<div className="sim-import-banner"><b>My Alphas rerun</b><span>{myAlphasImport.mode==="original"?`${queue.length} original-setting group(s) loaded. Use Batch Queue to rerun each with its own settings.`:"All imported expressions use the shared settings you choose on this screen."}</span><strong>Test period · 2 years</strong></div>:null}
+        {myAlphasImport?<div className="sim-import-banner"><b>My Alphas rerun</b><span>{myAlphasImport.mode==="original"?`${queue.length} own-region setting group(s) loaded. Use Batch Queue to rerun each only with settings available in its original region.`:"All imported expressions use the shared settings you choose on this screen."}</span><strong>Test period · 2 years</strong></div>:null}
         {transferStudy?<div className="cost-readout"><b>{transferStudy.mode==="regions"?"Cross-region":"D0/D1"} automatic mode · {transferStudy.contexts.length} contexts · {transferStudy.selected_field_ids.length} common fields</b><span>Choose the simulation universes and neutralizations independently below. The shared fields remain fixed.</span></div>:null}
         {estimate?<div className="cost-readout"><b>{estimate.expressions} expressions × {transferStudy?estimate.context_configurations:`${unis.length} universes × ${neuts.length} neutralizations`} = {estimate.configurations} configurations</b><span>{estimate.new_configurations??0} not cached · {estimate.reusable??0} exact local matches · cache policy {cachePolicy.replace("_"," ")}</span></div>:null}
         <label className="fld"><span>Expressions (One Per Line — From Generation)</span>
@@ -297,7 +297,7 @@ export function Simulation() {
 
         {!transferStudy?<><label style={{ fontSize: 11, color: "var(--mut)", marginTop: 8, display: "block" }}>Universes</label><div className="dx-filters wrap">{universes.map((u) => <span key={u} className={"pill" + (unis.includes(u) ? " on" : "")} onClick={() => toggle(unis, u, setUnis)}>{u}</span>)}</div><label style={{ fontSize: 11, color: "var(--mut)" }}>Neutralizations</label><div className="dx-filters wrap">{neutOpts.map((nu) =><span key={nu} className={"pill" + (neuts.includes(nu) ? " on" : "")} onClick={() => toggle(neuts, nu, setNeuts)}>{nu}</span>)}</div></>:<><div className="transfer-config-summary"><div>{transferSettings.map(x=><button type="button" key={transferKey(x.region,x.delay)} onClick={()=>setTransferSheetOpen(true)} title={`Configure ${x.region} D${x.delay}`}><b>{x.region} D{x.delay}</b>{x.universes.length}U × {x.neutralizations.length}N <i>›</i></button>)}</div><button className="btn sm" onClick={()=>setTransferSheetOpen(true)}>Configure all markets ({transferStudy.contexts.length})</button></div>{transferSheetOpen?<div className="transfer-sheet-backdrop" onMouseDown={()=>setTransferSheetOpen(false)}><aside className="transfer-sheet" onMouseDown={e=>e.stopPropagation()}><header><div><b>Transfer simulation configurations</b><span>Select one or more universes and neutralizations for every region or delay. Choices save automatically.</span></div><button className="btn ghost sm" onClick={()=>setTransferSheetOpen(false)}>Done</button></header><div className="transfer-sim-grid">{transferStudy.contexts.map((ctx:any,i:number)=>{const key=transferKey(ctx.region,ctx.delay),choice=transferChoices[key]||{universes:[ctx.universe],neutralizations:ctx.neutralizations||[]},availableU=contextUniverses(ctx.region,ctx.delay),availableN=contextNeuts(ctx.region,ctx.delay);return <section key={key}><header><i>{i+1}</i><b>{ctx.region} · D{ctx.delay}</b><span>{choice.universes.length*choice.neutralizations.length} configs / expression</span></header><label>Universes</label><div className="sheet-select-actions"><button onClick={()=>setTransferChoices(v=>({...v,[key]:{...choice,universes:availableU}}))}>All</button><button onClick={()=>setTransferChoices(v=>({...v,[key]:{...choice,universes:[ctx.universe]}}))}>Reference only</button></div><div className="dx-filters wrap">{availableU.map(u=><span key={u} className={"pill"+(choice.universes.includes(u)?" on":"")} onClick={()=>toggleTransfer(key,"universes",u)}>{u}</span>)}</div><label>Neutralizations</label><div className="sheet-select-actions"><button onClick={()=>setTransferChoices(v=>({...v,[key]:{...choice,neutralizations:availableN}}))}>All</button></div><div className="dx-filters wrap">{availableN.map(n=><span key={n} className={"pill"+(choice.neutralizations.includes(n)?" on":"")} onClick={()=>toggleTransfer(key,"neutralizations",n)}>{n}</span>)}</div>{!availableU.length||!availableN.length?<small className="bad">Account options are unavailable for this context. Refresh the BRAIN session and reopen this sheet.</small>:null}</section>})}</div></aside></div>:null}</>}
 
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(4,1fr)", gap: 8, marginTop: 8 }}>
+        <div className="simulation-parameter-grid">
           <label className="fld"><span>Decay</span><NumberInput min={0} fallback={4} value={decay} onChange={setDecay} /></label>
           <label className="fld"><span>Truncation</span><NumberInput step="0.01" min={0} fallback={0.08} value={trunc} onChange={setTrunc} /></label>
           <label className="fld"><span>Concurrency (1–8)</span><NumberInput min={1} max={8} fallback={3} value={conc} onChange={setConc} /></label>
@@ -329,7 +329,7 @@ export function Simulation() {
         </div>
 
         <div className="section" style={{ fontSize: 11, color: "var(--mut)", textTransform: "uppercase", letterSpacing: ".5px", marginTop: 10 }}>Tags (Your Own) & Checks</div>
-        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr auto", gap: 8 }}>
+        <div className="simulation-tag-grid">
           <label className="fld"><span>Tag Every Alpha</span><input value={tag} onChange={(e) => setTag(e.target.value)} placeholder="e.g. my_news" /></label>
           <label className="fld"><span>Winner Tag</span><input value={winnerTag} onChange={(e) => setWinnerTag(e.target.value)} placeholder="e.g. my_winner" /></label>
           <label className="fld"><span>Winner |fit| ≥</span><NumberInput step="0.1" min={0} fallback={2} value={winAbove} onChange={setWinAbove} style={{ width: 80 }} /></label>
@@ -347,7 +347,7 @@ export function Simulation() {
 
         <div className="section" style={{ fontSize: 11, color: "var(--mut)", textTransform: "uppercase", letterSpacing: ".5px", marginTop: 10 }}>
           Simulate A Range Of Configs (Of {totalConfigs} = {allExprs.length} expr × {transferStudy?`${transferConfigCount} transfer settings`:`${unis.length} univ × ${neuts.length} neut`})</div>
-        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr auto", gap: 8, alignItems: "end" }}>
+        <div className="simulation-range-grid">
           <label className="fld"><span>From index (0-based)</span><NumberInput min={0} fallback={0} value={rangeFrom} onChange={setRangeFrom} /></label>
           <label className="fld"><span>To index (exclusive)</span><NumberInput min={1} max={Math.max(1,totalConfigs)} fallback={Math.max(1,totalConfigs)} value={rangeTo||totalConfigs} onChange={setRangeTo} /></label>
           <button className="btn ghost sm" onClick={() => { setRangeFrom(0); setRangeTo(totalConfigs); }}>All</button>
@@ -357,12 +357,12 @@ export function Simulation() {
             title="Shuffle ALL configs (expr × universe × neutralization) before applying the range — so the range is a RANDOM sample of the whole config space, not the first N in order.">Randomize configs{rnd ? " ✓" : ""}</span>
         </div>
 
-        <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
-          <button className="btn" style={{ flex: 1 }} onClick={() => run()} disabled={busy}>
+        <div className="simulation-runbar">
+          <button className="btn simulation-run-primary" onClick={() => run()} disabled={busy}>
             {busy ? <><span className="spin" /> Simulating…</> : "▶ Run Simulation"}</button>
           {busy ? <button className="btn ghost" onClick={stop}>Stop</button> : null}
         </div>
-        {prog ? <div style={{ marginTop: 9, padding: "8px 10px", border: "1px solid var(--line)", borderRadius: 8, background: "var(--bg2)" }}>
+        {prog ? <div className="simulation-progress-card">
           <div className="mut" style={{ fontSize: 12 }}><span className="spin" /> {prog.msg}</div>
           {prog.batchTotal ? <div className="mut" style={{ fontSize: 11, marginTop: 5, display: "flex", gap: 10, flexWrap: "wrap" }}>
             <span><b>{prog.batchComplete ?? 0}/{prog.batchTotal}</b> batches complete</span>
@@ -382,8 +382,8 @@ export function Simulation() {
       </div>
 
       {/* results */}
-      <div className="panel" style={{ padding: 14 }}>
-        <div className="dx-head"><b>Results</b>
+      <div className="panel simulation-results-pane">
+        <div className="dx-head simulation-pane-head"><b>Results</b>
           {res ? <span className="mut">{res.passed} passed · {res.fresh_simulated ?? res.simulated ?? 0} fresh{res.reused ? ` · ${res.reused} reused` : ""}{res.coalesced ? ` · ${res.coalesced} joined` : ""}</span> : null}
           {res && res.results?.some((r: any) => !r.passed) ?
             <button className="btn ghost sm" style={{ marginLeft: "auto" }} onClick={retryFailed} disabled={busy}>

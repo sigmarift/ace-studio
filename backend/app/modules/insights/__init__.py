@@ -38,10 +38,18 @@ def overview():
 @router.get("/fields")
 def field_insights(region:str="",delay:int|None=None,universe:str=""):
     with SessionLocal() as db:
-        rows=db.scalars(select(M.FieldConcept)).all(); av=db.scalars(select(M.FieldAvailability)).all()
+        rows=db.scalars(select(M.FieldConcept)).all()
+        q=select(M.FieldAvailability)
+        if region:
+            q=q.where(M.FieldAvailability.region==region)
+        if delay is not None:
+            q=q.where(M.FieldAvailability.delay==delay)
+        if universe:
+            q=q.where(M.FieldAvailability.universe==universe)
+        av=db.scalars(q).all()
     availability=defaultdict(list)
     for x in av:
-        if (not region or x.region==region) and (delay is None or x.delay==delay) and (not universe or x.universe==universe): availability[x.field_id].append(x)
+        availability[x.field_id].append(x)
     buckets=defaultdict(list)
     for x in rows:
         key=" ".join(sorted(set((x.description or "").lower().split())))[:180]; buckets[key].append(x.field_id)
@@ -55,8 +63,11 @@ def field_insights(region:str="",delay:int|None=None,universe:str=""):
     return {"fields":out,"near_duplicates":duplicates,"capacity":sum(max(1,4-min(3,x["saturation"]//100)) for x in out)}
 
 @router.get("/results")
-def result_intelligence():
-    with SessionLocal() as db: rows=db.scalars(select(M.SimResult).order_by(desc(M.SimResult.created_at))).all()
+def result_intelligence(limit:int=5000):
+    sample_limit=max(100,min(int(limit or 5000),10000))
+    with SessionLocal() as db:
+        total=int(db.scalar(select(func.count()).select_from(M.SimResult)) or 0)
+        rows=db.scalars(select(M.SimResult).order_by(desc(M.SimResult.created_at)).limit(sample_limit)).all()
     from app.experiment_core.identity import structural_family_fingerprint, structural_family_signature
     fam=defaultdict(list)
     signatures={}
@@ -71,8 +82,9 @@ def result_intelligence():
         sharpes=[x.sharpe for x in xs if x.sharpe is not None]; fits=[x.fitness for x in xs if x.fitness is not None]
         families.append({"id":key,"signature":signatures.get(key,"unparsed"),"trials":len(xs),"best_sharpe":max(sharpes or [None]),"best_fitness":max(fits or [None]),"expression":xs[0].expression})
     warnings=[]
-    if len(rows)>500: warnings.append(f"{len(rows)} simulations are stored; treat isolated winners as multiple-testing risks.")
-    return {"families":sorted(families,key=lambda x:x["best_fitness"] or -99,reverse=True)[:100],"warnings":warnings,"trial_count":len(rows)}
+    if total>500: warnings.append(f"{total} simulations are stored; treat isolated winners as multiple-testing risks.")
+    if total>len(rows): warnings.append(f"Family intelligence is computed from the latest {len(rows)} of {total} simulations to keep the dashboard responsive.")
+    return {"families":sorted(families,key=lambda x:x["best_fitness"] or -99,reverse=True)[:100],"warnings":warnings,"trial_count":total,"sampled_trials":len(rows)}
 
 class SnapshotReq(BaseModel): name:str="Catalog snapshot"
 @router.post("/catalog/snapshot")

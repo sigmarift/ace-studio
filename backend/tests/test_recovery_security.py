@@ -42,7 +42,7 @@ def test_alembic_adopts_legacy_database_and_adds_compat_columns(tmp_path):
     con.close()
     assert {'margin','drawdown','test_period','inversion_candidate','evidence_json','metrics_json','transfer_study_id'} <= sim
     assert 'date_coverage' in cat
-    assert head=='20260919_06'
+    assert head=='20260924_09'
     con=sqlite3.connect(db); assert 'brain_calls' in {r[0] for r in con.execute("select name from sqlite_master where type='table'")}; con.close()
 
 

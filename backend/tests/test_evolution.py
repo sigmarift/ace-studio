@@ -273,14 +273,17 @@ def test_deep_live_neutralization_is_balanced_and_not_learned_by_tpe():
     counts = [neuts.count(n) for n in ("INDUSTRY", "SECTOR", "MARKET")]
     assert max(counts) - min(counts) <= 1
 
-def test_fast_protocol_raises_concurrency_and_caps_robustness():
+def test_fast_protocol_uses_user_concurrency_minimum_and_caps_robustness():
     from app.modules import evolve as api
     req = api.StudyReq(expressions=["rank(field_a)"], fields=[FIELDS[0]], candidate_count=60,
                        universes=["TOP3000", "TOP1000"], neutralizations=["INDUSTRY", "SECTOR"],
                        speed_profile="fast")
     protocol = api._protocol(req)
     assert protocol["speed_profile"] == "fast"
-    assert protocol["concurrency"] == 4
+    assert protocol["concurrency"] == 3
+    req2 = api.StudyReq(expressions=["rank(field_a)"], fields=[FIELDS[0]], candidate_count=60,
+                        universes=["TOP3000"], neutralizations=["INDUSTRY"], speed_profile="fast", concurrency=6)
+    assert api._protocol(req2)["concurrency"] == 6
     assert protocol["robustness_config_limit"] == 1
     assert protocol["direction"]["settings_group_limit"] == 1
 

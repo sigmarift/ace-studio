@@ -136,14 +136,14 @@ if _DIST.is_dir() and (_DIST / "assets").is_dir() and (_DIST / "index.html").is_
     # Hash-named assets can cache forever; index.html must not (SPA freshness).
     app.mount("/assets", StaticFiles(directory=_DIST / "assets"), name="assets")
 
-    @app.get("/{full_path:path}")
+    @app.get("/{full_path:path}", include_in_schema=False)
     def spa(full_path: str):
         candidate = _DIST / full_path
         if full_path and candidate.is_file():
             return FileResponse(candidate)
         return FileResponse(_DIST / "index.html", headers=_NO_STORE)
 else:
-    @app.get("/")
+    @app.get("/", include_in_schema=False)
     def _dev_notice():
         return {"message": "Backend up. In dev, open the Vite server at "
                            f"{settings.frontend_dev_origin}. In prod, build the frontend first."}

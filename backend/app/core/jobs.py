@@ -13,6 +13,11 @@ import time
 import traceback
 import uuid
 
+_MEMORY_JOB_LIMIT = 64
+_LOG_LIMIT = 100
+_SNAPSHOT_INTERVAL = 1.5
+_EVENT_INTERVAL = 5.0
+
 
 class JobManager:
     def __init__(self) -> None:
@@ -27,9 +32,16 @@ class JobManager:
             now=time.time()
             with SessionLocal() as db:
                 for row in db.query(M.JobRun).filter(M.JobRun.status.in_(["queued","running","cancelling"])).all():
-                    row.status="interrupted"; row.message="Backend restarted; this job can be resumed by its feature."; row.updated_at=now
+                    row.status="interrupted"
+                    resumable = row.kind not in {"autopilot"}
+                    row.message=(
+                        "Backend restarted; this AutoPilot run is no longer active. Start a new run."
+                        if row.kind == "autopilot"
+                        else "Backend restarted; this job can be resumed by its feature."
+                    )
+                    row.updated_at=now
                     db.add(M.JobEvent(job_id=row.id,seq=self._next_seq(db,M,row.id),level="warning",event_type="interrupted",
-                                      payload_json=json.dumps({"reason":"process_restart"})))
+                                      payload_json=json.dumps({"reason":"process_restart","recoverable":resumable})))
                 db.commit()
             self._ready=True
         except Exception:
@@ -46,7 +58,7 @@ class JobManager:
             from app.db.base import SessionLocal
             from app.db import models as M
             with SessionLocal() as db:
-                row=db.query(M.JobRun).filter_by(id=jid).one_or_none()
+                row=db.get(M.JobRun,jid)
                 if row:
                     for k,v in fields.items():
                         if hasattr(row,k):setattr(row,k,v)
@@ -69,8 +81,11 @@ class JobManager:
                 db.add(M.JobRun(id=jid,trace_id=trace_id,kind=kind,status="running",checkpoint_json=json.dumps(checkpoint or {}),created_at=now,updated_at=now,heartbeat_at=now));db.commit()
         except Exception:pass
 
-        last_persist=[0.0]
+        last_snapshot=[0.0]; last_event=[0.0]; last_phase=[""]
         def progress(message=None, log=None, total=None, done=None, checkpoint=None, **details):
+            # UI progress is always updated in memory immediately. Durable SQLite writes are
+            # deliberately coalesced so a fast simulation worker is never throttled by hundreds
+            # of tiny progress transactions.
             with self._lock:
                 if message is not None:job["message"]=message
                 if total is not None:job["total"]=int(total)
@@ -79,15 +94,24 @@ class JobManager:
                     if key in {"generation","generation_total","target_candidates","generated_candidates","rejected_candidates","simulated_candidates","accepted_candidates","strategy","phase","category",
                                 "batch_total","batch_complete","batch_active","batch_queued","batch_failed","longest_active_seconds",
                                 "inflight_configs","queued_configs","worker_total","worker_active","configs_succeeded","configs_failed","configs_retried","configs_recovered",
-                                "throughput_per_min","avg_batch_seconds","effective_batch_size","effective_concurrency","resource_profile","throttle_events","wave_count","retry_limit"}:job[key]=value
+                                "throughput_per_min","avg_batch_seconds","effective_batch_size","effective_concurrency","resource_profile","throttle_events","wave_count","retry_limit",
+                                "autopilot_stage","sample","sample_candidates","strategy_allocation","proposal_count","validated_count","survivor_count"}:job[key]=value
                 if log is not None:
-                    job["log"].append({"t":time.time(),"msg":str(log)[:500]});job["log"][:]=job["log"][-200:]
-            now2=time.time()
-            if log is not None or now2-last_persist[0]>=.5:
-                last_persist[0]=now2
-                fields={"message":job.get("message", ""),"total":job.get("total",0),"done":job.get("done",0),"status":job.get("status","running")}
-                if checkpoint is not None:fields["checkpoint_json"]=json.dumps(checkpoint,default=str)
-                self._persist(jid,event_type="progress",payload={"message":message,"log":str(log)[:500] if log is not None else None,"done":done,"total":total,**details},**fields)
+                    job["log"].append({"t":time.time(),"msg":str(log)[:500]});job["log"][:]=job["log"][-_LOG_LIMIT:]
+                snapshot={"message":job.get("message", ""),"total":job.get("total",0),"done":job.get("done",0),"status":job.get("status","running")}
+            now2=time.time(); phase=str(details.get("phase") or "")
+            phase_changed=bool(phase and phase!=last_phase[0])
+            need_snapshot=(now2-last_snapshot[0]>=_SNAPSHOT_INTERVAL) or phase_changed or checkpoint is not None
+            need_event=phase_changed or (log is not None and now2-last_event[0]>=_EVENT_INTERVAL)
+            if not need_snapshot and not need_event:
+                return
+            last_snapshot[0]=now2
+            if checkpoint is not None:snapshot["checkpoint_json"]=json.dumps(checkpoint,default=str)
+            event_type="progress" if need_event else None
+            payload={"message":message,"log":str(log)[:500] if (log is not None and need_event) else None,"done":done,"total":total,**details}
+            self._persist(jid,event_type=event_type,payload=payload,**snapshot)
+            if need_event:last_event[0]=now2
+            if phase_changed:last_phase[0]=phase
 
         def run():
             try:
@@ -97,7 +121,7 @@ class JobManager:
                     _brain_engine.set_trace_id(trace_id)
                 except Exception:
                     pass
-                last_session_check=[0.0]; protected=kind in {"simulate","batch-queue","cross-region-sweep","walk-forward","evolution-study","robustness-plan","super-search","research-controller","catalog-sync","catalog-global-category"}
+                last_session_check=[0.0]; protected=kind in {"simulate","batch-queue","cross-region-sweep","walk-forward","evolution-study","robustness-plan","super-search","research-controller","catalog-sync","catalog-global-category","autopilot"}
                 def guarded_cancel():
                     if protected and not ev.is_set() and time.time()-last_session_check[0]>=15:
                         last_session_check[0]=time.time()
@@ -121,7 +145,17 @@ class JobManager:
                     _brain_engine.set_trace_id("")
                 except Exception:
                     pass
+                self._prune_memory()
         threading.Thread(target=run,daemon=True,name=f"ace-job-{jid}").start();return jid
+
+    def _prune_memory(self) -> None:
+        """Keep only a small hot working set; durable history lives in SQLite."""
+        with self._lock:
+            terminal=[j for j in self._jobs.values() if j.get("status") not in {"running","queued","cancelling"}]
+            terminal.sort(key=lambda x:float(x.get("created") or 0),reverse=True)
+            keep={j.get("id") for j in terminal[:_MEMORY_JOB_LIMIT]}
+            for old_id in [jid for jid,j in self._jobs.items() if j.get("status") not in {"running","queued","cancelling"} and jid not in keep]:
+                self._jobs.pop(old_id,None);self._cancels.pop(old_id,None)
 
     def get(self,jid:str)->dict:
         with self._lock:
@@ -133,13 +167,20 @@ class JobManager:
             from app.db.base import SessionLocal
             from app.db import models as M
             with SessionLocal() as db:
-                row=db.query(M.JobRun).filter_by(id=jid).one_or_none()
+                row=db.get(M.JobRun,jid)
                 if not row:return {}
-                events=db.query(M.JobEvent).filter_by(job_id=jid).order_by(M.JobEvent.seq.desc()).limit(200).all()[::-1]
+                events=db.query(M.JobEvent).filter_by(job_id=jid).order_by(M.JobEvent.seq.desc()).limit(_LOG_LIMIT).all()[::-1]
                 try:result=json.loads(row.result_json or "null")
                 except Exception:result=None
                 return {"id":row.id,"trace_id":row.trace_id,"kind":row.kind,"status":row.status,"message":row.message,"total":row.total,"done":row.done,"result":result,"error":row.error or None,"created":row.created_at,"log":[{"t":e.created_at,"msg":(json.loads(e.payload_json or "{}").get("log") or json.loads(e.payload_json or "{}").get("message") or e.event_type)} for e in events]}
         except Exception:return {}
+
+
+    def is_active(self,jid:str)->bool:
+        """Return True only when this process still owns a live in-memory worker for the job."""
+        with self._lock:
+            job=self._jobs.get(jid)
+            return bool(job and job.get("status") in {"running","cancelling"} and jid in self._cancels)
 
     def events(self,jid:str,after:int=0,limit:int=200)->list[dict]:
         self._db_ready()

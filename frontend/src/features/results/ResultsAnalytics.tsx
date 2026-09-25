@@ -6,6 +6,7 @@ import { useToast } from "../../lib/toast";
 import { useResearch } from "../../lib/store";
 import { waitForJob } from "../../lib/jobs";
 import "./results.css";
+import { LedgerPager, LEDGER_PAGE_SIZE } from "../../components/LedgerPager";
 
 const n=(v:any,d=2)=>v==null?"—":Number(v).toFixed(d);
 const corr4=(v:any)=>v==null?"—":Number(v).toFixed(4);
@@ -25,6 +26,10 @@ export function ResultsAnalytics(){
  useEffect(()=>{load()},[]);
  useEffect(()=>{if(R.transferStudy)setOnly("transfer")},[R.transferStudy?.id]);
  const view=useMemo(()=>rows.filter(r=>(only==="all"||only==="transfer"&&!!R.transferStudy&&r.transfer_study_id===R.transferStudy.id||only==="useful"&&useful(r)||only==="negative"&&r.inversion_candidate||only==="passed"&&r.passed||only==="failed"&&!r.passed&&!r.inversion_candidate)&&(`${r.alpha_id} ${r.expr} ${r.region}`).toLowerCase().includes(q.toLowerCase())).sort((a,b)=>sort==="sharpe"?(b.sharpe??-99)-(a.sharpe??-99):sort==="recent"?0:(b.fitness??-99)-(a.fitness??-99)),[rows,q,only,sort,R.transferStudy?.id]);
+ const [requestedPage,setPage]=useState(0);
+ const page=Math.min(requestedPage,Math.max(0,Math.ceil(view.length/LEDGER_PAGE_SIZE)-1));
+ const pageRows=view.slice(page*LEDGER_PAGE_SIZE,(page+1)*LEDGER_PAGE_SIZE);
+ useEffect(()=>setPage(0),[q,only,sort,R.transferStudy?.id]);
  const hold=sel?holds.find(x=>x.test_alpha_id===sel.alpha_id):null;
  const transferSummary=useMemo(()=>{if(!R.transferStudy)return null;const rr=rows.filter(x=>x.transfer_study_id===R.transferStudy!.id),groups=new Map<string,Row[]>();rr.forEach(x=>groups.set(x.expr,[...(groups.get(x.expr)||[]),x]));const stable=[...groups.values()].filter(xs=>xs.length>=R.transferStudy!.contexts.length&&xs.every(x=>x.passed)).length,consistent=[...groups.values()].filter(xs=>{const s=xs.map(x=>x.sharpe).filter(x=>x!=null);return s.every(x=>x>=0)||s.every(x=>x<=0)}).length;return{runs:rr.length,families:groups.size,stable,consistent}},[rows,R.transferStudy?.id]);
  async function open(r:Row){setAnalysisOpen(false);setSel(r);setBusy("pnl");setPnl(null);setYearly([]);setDossier(null);setDiagnostics(null);const [d,nd]=await Promise.all([api.get<any>(`/analytics/alpha/${r.alpha_id}/pnl`),api.get<any>(`/experiments/alpha/${r.alpha_id}`)]);if(!nd.error){setDossier(nd);const fp=nd?.candidate?.fingerprint;if(fp){const dx=await api.get<any>(`/experiments/candidates/${fp}/diagnostics`);if(!dx.error)setDiagnostics(dx)}}setBusy("");if(d.error)return toastErr(d.error);setPnl(d.pnl);setYearly(d.yearly||[])}
@@ -55,7 +60,7 @@ export function ResultsAnalytics(){
   {transferSummary?<div className="ra-ledger">Transfer #{R.transferStudy!.id}: {transferSummary.runs} context runs · {transferSummary.families} expression families · {transferSummary.consistent} direction-consistent · {transferSummary.stable} passed every required context.</div>:null}
   <div className="ra-main">
    <section className="ra-list"><div className="ra-row ra-head"><span>Alpha / configuration</span><span>Mode</span><span>Sharpe</span><span>Fitness</span><span>Return</span><span>Turn</span><span>Margin</span><span>DD</span><span>Self</span><span>Prod</span><span>Pool</span><span>Status</span></div>
-    <div className="ra-scroll">{view.map((r,i)=><button key={`${r.alpha_id}-${i}`} className={`ra-row ${sel?.alpha_id===r.alpha_id?"selected":""}`} onClick={()=>open(r)}>
+    <LedgerPager total={view.length} page={page} onPage={setPage}/><div className="ra-scroll" key={page}>{pageRows.map((r,i)=><button key={`${r.alpha_id}-${i}`} className={`ra-row ${sel?.alpha_id===r.alpha_id?"selected":""}`} onClick={()=>open(r)}>
       <span className="ra-alpha"><b>{r.alpha_id||"local"}{r.transfer_study_id?<i> · transfer #{r.transfer_study_id}</i>:null}</b><AlphaCell expr={r.expr} max={52}/><small>{r.region} · D{r.delay} · {r.universe} · {r.neutralization||"—"}</small></span>
       <span><i className={`mode ${baseline(r.test_period)?"base":"hold"}`}>{baseline(r.test_period)?"Baseline":r.test_period}</i></span><span>{n(r.sharpe)}</span><span>{n(r.fitness)}</span><span>{pc(r.returns)}</span><span>{pc(r.turnover)}</span><span>{bps(r.margin)}</span><span>{pc(r.drawdown)}</span><span>{corr4(focus(r,"self"))}</span><span>{corr4(focus(r,"production"))}</span><span>{corr4(r.powerpool_corr)}</span><span className={r.passed?"good":r.inversion_candidate?"warn":"bad"}>{r.passed?"Metric pass":r.inversion_candidate?"Invert & test":"Rejected"}</span>
     </button>)}</div>
