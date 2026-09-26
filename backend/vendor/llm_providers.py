@@ -498,7 +498,8 @@ class GeminiProvider(Provider):
         resp = client.models.generate_content(
             model=self.model,
             contents=prompt,
-            config={"response_mime_type": "application/json"},
+            config={"response_mime_type": "application/json",
+                    "automatic_function_calling": {"disable": True}},
         )
         return extract_list(getattr(resp, "text", "") or "")
 

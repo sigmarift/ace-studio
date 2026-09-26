@@ -76,6 +76,8 @@ export function AutoPilot({portfolioReview=false}:{portfolioReview?:boolean} = {
   const [job, setJob] = useState<Any>(null);
   const [result, setResult] = useState<Any>(null);
   const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState<string>("");
+  const [connectionError, setConnectionError] = useState("");
   const [stopping, setStopping] = useState(false);
   const [previewLoading, setPreviewLoading] = useState(false);
   const [preview, setPreview] = useState<Any>(null);
@@ -109,12 +111,14 @@ export function AutoPilot({portfolioReview=false}:{portfolioReview?:boolean} = {
 
   async function start() {
     if (!selectedDatasets.length) return toast("Select at least one dataset first in Data Explorer.", "warn");
+    setFailure("");
     setBusy(true);
     setResult(null);
     setJob(null);
     const d = await api.post<Any>("/forge/run", payload);
     if (d.error || !d.job_id) {
       setBusy(false);
+      setFailure(String(d.error || "Could not start AutoPilot."));
       return toastErr(d.error || "Could not start AutoPilot.");
     }
     setJobId(d.job_id);setRunId(d.run_id);setPage(0);
@@ -124,12 +128,16 @@ export function AutoPilot({portfolioReview=false}:{portfolioReview?:boolean} = {
   async function poll(id: string) {
     const epoch=++pollEpoch.current;
     while (mounted.current && epoch===pollEpoch.current) {
-      const d = await api.get<Any>(`/forge/jobs/${id}`);
+      const d = await api.getTimed<Any>(`/forge/jobs/${id}`, 15000);
+      if(!mounted.current || epoch!==pollEpoch.current)return;
       if (d.error && !d.status) {
+        setConnectionError(d.httpStatus === 404 ? "This job is no longer available. Select its saved experiment and Resume." : "Connection interrupted. Retrying job status; do not start a duplicate run.");
+        if(d.httpStatus === 404){setBusy(false);setJobId("");void reloadHistory();break;}
         await new Promise(r=>setTimeout(r,3000));
         continue;
       }
       if(!mounted.current || epoch!==pollEpoch.current)return;
+      setConnectionError("");
       setJob(d);
       const status = String(d.status || "");
       const active = d.active === true && ["running", "cancelling"].includes(status);
@@ -141,6 +149,7 @@ export function AutoPilot({portfolioReview=false}:{portfolioReview?:boolean} = {
           setResult(d.result);
           toast(`AutoPilot finished · ${d.result?.results?.length || 0} ranked candidates.`, "ok");
         } else if (["error", "failed"].includes(status)) {
+          setFailure(String(d.error || "AutoPilot failed."));
           toastErr(d.error || "AutoPilot failed.");
         }
         void reloadHistory();
@@ -191,6 +200,8 @@ export function AutoPilot({portfolioReview=false}:{portfolioReview?:boolean} = {
       </div>
     </header>
 
+    {failure && <section className="ap-interrupted" role="alert"><div><b>AutoPilot stopped with an error</b><small>Experiment: {runId || "not created"} · Job: {job?.id || "not started"}</small><details open><summary>Failure details</summary><pre style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere"}}>{failure}</pre></details><small>Share these details with Support. A failed job does not mean the whole application has stopped.</small></div><button className="btn ghost sm" onClick={()=>setFailure("")}>Dismiss</button></section>}
+    {connectionError && <div role="status" className="muted">{connectionError}</div>}
     <div className="ap-two-pane"><aside className="ap-tools">
     <section className="ap-steps" aria-label="AutoPilot workflow">
       {["Prepare", "Screen", "Validate", "Rank"].map((label, i) => <div key={label} className={`ap-step ${activeStep === i + 1 ? "active" : ""} ${activeStep > i + 1 ? "done" : ""}`}><span>{i + 1}</span><b>{label}</b></div>)}

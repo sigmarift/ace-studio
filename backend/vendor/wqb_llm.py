@@ -91,6 +91,7 @@ def _gemini_generate_with_retry(client, prompt, primary_model, fallback_models=N
                 response = client.models.generate_content(
                     model=model_name,
                     contents=prompt,
+                    config={"automatic_function_calling": {"disable": True}},
                 )
                 return response, model_name
 

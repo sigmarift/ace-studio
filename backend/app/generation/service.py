@@ -1769,7 +1769,8 @@ def _regular_operator_catalog() -> list[dict]:
 def _atlas_default_literal(param: dict, rng) -> str:
     name = str(param.get("name") or "").lower()
     role = str(param.get("semantic_role") or "").lower()
-    default = str(param.get("default") or "").strip()
+    default = str(param.get("default") or "").strip().translate(
+        str.maketrans({"“": '"', "”": '"', "‘": "'", "’": "'"}))
     if role == "window" or name in {"d", "days", "window", "lookback", "period", "periods", "l", "length"}:
         return str(rng.choice(_ATLAS_WINDOWS))
     if role == "group" or name in {"group", "g", "by"}:

@@ -36,6 +36,34 @@ def test_zero_metrics_and_missing_corr_are_distinct():
     assert s._number(float("nan")) is None
 
 
+def test_http_start_poll_and_ledger(experiment, monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from app.modules import forge
+    request, _ = experiment
+    saved = {}
+    def submit(kind, task, **kwargs):
+        result = task(lambda **_: None, lambda: False)
+        saved.update(id="test-job", status="done", result=result,
+                     run_id=kwargs["checkpoint"]["run_id"])
+        return "test-job"
+    monkeypatch.setattr(forge.jobs, "submit", submit)
+    monkeypatch.setattr(forge.jobs, "get", lambda _: dict(saved))
+    monkeypatch.setattr(forge.jobs, "is_active", lambda _: False)
+    app = FastAPI()
+    app.include_router(forge.router, prefix="/api/forge")
+    with TestClient(app) as client:
+        started = client.post("/api/forge/run", json=request)
+        assert started.status_code == 200, started.text
+        run_id = started.json()["run_id"]
+        status = client.get("/api/forge/jobs/test-job")
+        assert status.status_code == 200, status.text
+        assert status.json()["status"] == "done"
+        ledger = client.get(f"/api/forge/runs/{run_id}/ledger")
+        assert ledger.status_code == 200, ledger.text
+        assert ledger.json()["total"] == 40
+
+
 def test_unique_contexts_and_holdout_never_change_selection_score():
     row=dict(expr="rank(x)",sharpe=2,fitness=1.2,universe="U1",neutralization="N1")
     baseline=s._aggregate([row])[0]

@@ -6,6 +6,7 @@ from collections import Counter, defaultdict
 from typing import Any
 
 import numpy as np
+import validator as V
 
 from app.brain import engine
 from app.catalog import service as catalog
@@ -131,7 +132,15 @@ def _proposal_pool(fields: list[dict], mode: str, target: int, seed: int, max_op
     # Recombine compatible subtrees from independently generated families. All children
     # still pass the same datatype, operator-count and single/multi-field validator.
     from app.experiment_core.typed_ir import typed_crossover
-    parents = list(dict.fromkeys(e for values in pools.values() for e in values))
+    parents = []
+    for expression in dict.fromkeys(e for values in pools.values() for e in values):
+        try:
+            V.parse(expression)
+        except V.ParseError:
+            # Keep invalid proposals in their original pool for the rejection ledger,
+            # but never use them as parents for typed subtree crossover.
+            continue
+        parents.append(expression)
     rng.shuffle(parents)
     children = []
     for i in range(min(target * 2, len(parents))):
@@ -141,7 +150,7 @@ def _proposal_pool(fields: list[dict], mode: str, target: int, seed: int, max_op
             child, reason = typed_crossover(parents[i], rng.choice(parents), fields, rng)
             if child != parents[i]:
                 children.append(child)
-        except (ValueError, TypeError, AttributeError):
+        except (V.ParseError, ValueError, TypeError, AttributeError):
             continue
     pools["typed_crossover"] = children
     for values in pools.values():
