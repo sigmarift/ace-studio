@@ -630,15 +630,18 @@ def run_simulation(*, expressions, region, delay, universes, neutralizations, de
 
     def fetch(x):
         try:
-            return ace.get_specified_alpha_stats(s, x["alpha_id"], x["simulate_data"], **sim_cfg)
+            from app.simulation.evidence import fetch_evidence
+            return fetch_evidence(s, x["alpha_id"], x["simulate_data"], base_url=ace.brain_api_url,
+                get_pnl=get_pnl,get_stats=get_stats,check_submission=check_submission,should_cancel=should_cancel)
         except Exception:
             return {"alpha_id": x.get("alpha_id"), "simulate_data": x.get("simulate_data"),
                     "is_stats": None, "is_tests": None}
 
     stats_list = []
     with ThreadPool(plan.stats_concurrency) as pool:
-        for r in pool.imap(fetch, ok):
+        for r in pool.imap_unordered(fetch, ok):
             stats_list.append(r)
+            progress(phase="fetching_stats", message=f"Evidence {len(stats_list)}/{len(ok)} · {r.get('alpha_id')}" + (f" · {r['evidence_error']}" if r.get('evidence_error') else ""))
     result = ace._delete_duplicates_from_result(stats_list)
 
     thr_sharpe, thr_fit = min_sharpe, min_fitness
@@ -669,6 +672,8 @@ def run_simulation(*, expressions, region, delay, universes, neutralizations, de
 
         turn = _norm_turnover(turnover)
         reasons = []
+        if r.get("evidence_error"):
+            reasons.append(r["evidence_error"])
         # A strong negative result is research evidence even though it cannot pass the
         # positive-direction gate.  Fitness is not consistently signed by every BRAIN
         # response, so assess its magnitude and require the Sharpe itself to be negative.

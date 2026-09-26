@@ -181,7 +181,7 @@ def test_autopilot_tiny_run_gets_different_second_context_when_possible():
     assert first["rank(x)"] != second["rank(x)"]
 
 
-def test_autopilot_run_compares_common_baseline_and_common_alternate(monkeypatch):
+def test_autopilot_run_randomizes_baseline_and_changes_survivor_context(monkeypatch):
     fields = [{"id": "a", "type": "MATRIX"}, {"id": "b", "type": "MATRIX"}]
     exprs = ["rank(a)", "zscore(a)", "rank(b)", "zscore(b)"]
     monkeypatch.setattr(service.catalog, "local_fields", lambda *a, **k: fields)
@@ -213,13 +213,13 @@ def test_autopilot_run_compares_common_baseline_and_common_alternate(monkeypatch
                       progress=lambda **k: None, should_cancel=lambda: False)
     assert len(calls) == 3
     stage1, stage2, holdout = calls
-    assert len({(x["universe"], x["neutralization"]) for x in stage1}) == 1
+    assert len({(x["universe"], x["neutralization"]) for x in stage1}) == 4
     first = {x["expr"]: (x["universe"], x["neutralization"]) for x in stage1}
     second = {x["expr"]: (x["universe"], x["neutralization"]) for x in stage2}
     assert all(first[e] != second[e] for e in second)
     assert out["configurations_reserved"] <= out["configuration_budget"]
-    assert out["diversity"]["context_pairs_used_total"] == 2
-    assert len({(c["universe"],c["neutralization"]) for c in stage2}) == 1
+    assert out["diversity"]["context_pairs_used_total"] == 4
+    assert all((c["universe"],c["neutralization"]) == first[c["expr"]] for c in holdout)
 
 
 

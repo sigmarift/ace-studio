@@ -85,7 +85,7 @@ def ledger(run_id: str, offset: int=0, limit: int=50):
         raise HTTPException(404,str(exc))
     items=state.get("ledger",[])
     start=max(0,offset)
-    return {"total":len(items),"items":items[start:start+max(1,min(limit,100))],
+    return {"total":len(items),"items":[dict(x, evidence=[r for r in state.get("rows",[]) if r.get("expr")==x.get("expr")], source=x.get("source") or state.get("sources",{}).get(x.get("expr"),"local")) for x in items[start:start+max(1,min(limit,100))]],
             "status":state.get("status"),"spent":state.get("spent",0)}
 
 @router.get("/runs/{run_id}/result")

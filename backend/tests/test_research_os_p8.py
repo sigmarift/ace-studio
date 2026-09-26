@@ -45,7 +45,7 @@ def _wire_sim(monkeypatch, sim):
         "delay":kw["delay"],"decay":kw["decay"],"neutralization":kw["neutralization"],"truncation":kw["truncation"]},
         "regular":expr,
     })
-    monkeypatch.setattr(sim.ace, "get_specified_alpha_stats", lambda _s, aid, data, **k: {
+    monkeypatch.setattr("app.simulation.evidence.fetch_evidence", lambda _s, aid, data, **k: {
         "alpha_id":aid,"simulate_data":data,
         "is_stats":pd.DataFrame([{"sharpe":1.8,"fitness":1.2,"turnover":.1,"returns":.01}]),
         "is_tests":pd.DataFrame(),

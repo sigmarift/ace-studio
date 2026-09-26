@@ -37,7 +37,7 @@ export function NumberInput({ value, onChange, min, max, fallback, ...rest }: Pr
         setText(t);
         if (t === "" || t === "-") return;             // allow an empty / partial field while typing
         const n = Number(t);
-        if (Number.isFinite(n)) onChange(clamp(n));
+        if (Number.isFinite(n) && (min == null || n >= min) && (max == null || n <= max)) onChange(n);
       }}
       onBlur={(e) => {
         const n = Number(text);

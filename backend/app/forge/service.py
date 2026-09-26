@@ -68,27 +68,22 @@ def _context_pairs(contexts: dict) -> list[tuple[str, str]]:
 
 
 def _assign_contexts(expressions: list[str], pairs: list[tuple[str, str]],
-                     prior: dict[str, tuple[str, str]] | None = None) -> list[dict]:
-    """Assign one balanced context to each expression.
-
-    Stage 1 cycles through every pair before reuse. Stage 2 passes `prior`, which
-    forces each surviving expression onto a different pair whenever at least two
-    valid contexts exist. This means even a one-expression research run receives
-    cross-context validation when BRAIN exposes more than one context.
-    """
-    if not pairs:
-        return []
-    index = {pair: i for i, pair in enumerate(pairs)}
+                     prior: dict[str, tuple[str, str]] | None = None, seed: int = 731) -> list[dict]:
+    """Seeded shuffled decks balance coverage without contiguous setting blocks."""
+    rng = random.Random(seed)
+    deck = []
     out = []
-    for i, expr in enumerate(expressions):
-        if prior and expr in prior and len(pairs) > 1:
-            previous = prior[expr]
-            start = (index.get(previous, i % len(pairs)) + 1) % len(pairs)
-            pair = pairs[start]
-            if pair == previous:
-                pair = pairs[(start + 1) % len(pairs)]
-        else:
-            pair = pairs[i % len(pairs)]
+    for expr in expressions:
+        choices = [p for p in pairs if not prior or p != prior.get(expr)] or pairs
+        if not choices:
+            continue
+        available = [p for p in deck if p in choices]
+        if not available:
+            deck = list(pairs)
+            rng.shuffle(deck)
+            available = [p for p in deck if p in choices]
+        pair = available[0]
+        deck.remove(pair)
         out.append({"expr": expr, "universe": pair[0], "neutralization": pair[1]})
     return out
 
@@ -115,7 +110,7 @@ def preview(*, dataset_ids: list[str], region: str, delay: int, universe: str, i
 def _proposal_pool(fields: list[dict], mode: str, target: int, seed: int, max_operators: int, scope: str = "") -> tuple[list[str], dict[str, str], dict[str, int]]:
     rng = random.Random(seed)
     target = max(12, min(int(target), 2000))
-    arms = ["operator_atlas", "typed_grammar", "enumeration", "template", "historical_neighbor"]
+    arms = ["operator_atlas", "typed_grammar", "enumeration", "template", "historical_neighbor", "typed_crossover"]
     priors = checkpoints.priors(arms, scope)
     bandit = ThompsonBandit(arms, priors, seed=seed)
     allocation = {a: 1 for a in arms}
@@ -133,6 +128,22 @@ def _proposal_pool(fields: list[dict], mode: str, target: int, seed: int, max_op
         "template": generation._template_proposals(fields, mode, max_operators, max(target, allocation["template"] * 5)),
         "historical_neighbor": generation._historical_neighbor_proposals(fields, max(target, allocation["historical_neighbor"] * 5)),
     }
+    # Recombine compatible subtrees from independently generated families. All children
+    # still pass the same datatype, operator-count and single/multi-field validator.
+    from app.experiment_core.typed_ir import typed_crossover
+    parents = list(dict.fromkeys(e for values in pools.values() for e in values))
+    rng.shuffle(parents)
+    children = []
+    for i in range(min(target * 2, len(parents))):
+        if len(parents) < 2:
+            break
+        try:
+            child, reason = typed_crossover(parents[i], rng.choice(parents), fields, rng)
+            if child != parents[i]:
+                children.append(child)
+        except (ValueError, TypeError, AttributeError):
+            continue
+    pools["typed_crossover"] = children
     for values in pools.values():
         rng.shuffle(values)
     chosen: list[str] = []
@@ -356,7 +367,7 @@ def run(*, dataset_ids: list[str], region: str, delay: int, universe: str, instr
             state.update(fields=fields,contexts=contexts,pairs=pairs,valid=valid,sources=sources,allocation=allocation,
                          ledger=checked["results"],configuration_budget=cap,scope=scope,
                          operator_contracts=generation._regular_operator_catalog(),
-                         baseline=[{"expr":e,"universe":pairs[0][0],"neutralization":pairs[0][1]} for e in valid])
+                         context_policy="seeded shuffled coverage", baseline=_assign_contexts(valid,pairs,seed=seed))
             save()
         fields, contexts, pairs, valid = state["fields"],state["contexts"],state["pairs"],state["valid"]
         cap = state["configuration_budget"]
@@ -386,12 +397,13 @@ def run(*, dataset_ids: list[str], region: str, delay: int, universe: str, instr
                     state["spent"] += len(batch) # Reserve logical config slots before external work.
                     save()
                 batch = entry["pending"]
+                samples = _candidate_samples([x["expr"] for x in batch],fields,state["sources"])
                 def telemetry(**details):
                     details.update(autopilot_stage="stage1" if name=="baseline" else "stage2",
                         run_id=run_id,proposal_count=len(state["ledger"]),validated_count=len(valid),
                         survivor_count=len(state.get("promoted",[])),configuration_budget=cap,
                         configurations_reserved=state["spent"],
-                        sample_candidates=_candidate_samples([x["expr"] for x in batch],fields,state["sources"]))
+                        sample_candidates=samples)
                     progress(**details)
                 telemetry(phase=name,message=f"{name.title()} · {offset}/{len(configs)} · budget {state['spent']}/{cap}")
                 output = simulation.run_simulation(expressions=[x["expr"] for x in batch],
@@ -419,7 +431,8 @@ def run(*, dataset_ids: list[str], region: str, delay: int, universe: str, instr
             proposed=[r["suggested_expression"] for r in negative[:max(1,candidate_budget//10)]]
             checked=generation.validate_expressions(proposed,fields,max_operators+1,multi_field=mode=="multi") if proposed else {"results":[]}
             accepted=[r["expr"] for r in checked["results"] if r.get("ok")]
-            state["inversions"]=[dict(state["baseline"][0],expr=e) for e in accepted]
+            originals={x["expr"]:x for x in state["baseline"]}
+            state["inversions"]=[dict(originals[n["expression"]],expr=n["suggested_expression"]) for n in negative if n["suggested_expression"] in accepted]
             state["ledger"].extend(dict(r,source="inversion",parent=next((n["expression"] for n in negative if n["suggested_expression"]==r["expr"]),"")) for r in checked["results"])
             state["sources"].update({e:"inversion" for e in accepted})
             save()
@@ -428,8 +441,7 @@ def run(*, dataset_ids: list[str], region: str, delay: int, universe: str, instr
             ranked=_aggregate(state["rows"])
             limit=min(max(1,candidate_budget//2),max(0,(cap-state["spent"])*2//3))
             state["promoted"]=_promote(ranked,fields,limit,seed)
-            # All promoted candidates share the same second context for fair comparisons.
-            state["robustness"]=[{"expr":e,"universe":pairs[1][0],"neutralization":pairs[1][1]} for e in state["promoted"]] if len(pairs)>1 else []
+            state["robustness"]=_assign_contexts(state["promoted"],pairs,prior=_assignment_map(state["baseline"]+state["inversions"]),seed=seed+1) if len(pairs)>1 else []
             save()
         stage("settings",state["robustness"])
         if "finalists" not in state:
@@ -439,7 +451,7 @@ def run(*, dataset_ids: list[str], region: str, delay: int, universe: str, instr
             save()
         if holdout_years or verify_finalists:
             stage("holdout" if holdout_years else "checks",
-                  [dict(state["baseline"][0],expr=e) for e in state["finalists"]],
+                  [x for x in state["baseline"]+state["inversions"] if x["expr"] in state["finalists"]],
                   period=f"P{holdout_years}Y0M0D",evidence=True)
         final=_frontier(_aggregate(state["rows"]))
         for r in final:

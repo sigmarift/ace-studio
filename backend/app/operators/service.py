@@ -164,11 +164,15 @@ def migrate_schema() -> None:
     init_db()
 
 
-def seed() -> dict:
+def seed(offline: bool = False) -> dict:
     """(Re)seed the reference from the live operator list, across ALL scopes (REGULAR, SELECTION,
     COMBO). The composite (name, scope) key lets the same operator name live under each scope.
     Protects user-edited rows."""
-    ops = engine.operators_df()   # requires a session; cached after first call
+    if offline:
+        from app.operators.offline_seed import dataframe
+        ops = dataframe("REGULAR")
+    else:
+        ops = engine.operators_df()   # explicit account refresh only
     name_col, def_col, scope_col = _cols(ops)
     if not name_col:
         return {"error": "operator list has no name column"}
@@ -228,12 +232,12 @@ def seed() -> dict:
 
 
 def _ensure_seeded():
-    """Populate on first use if empty and a session is available (best-effort)."""
+    """Seed local syntax immediately; never probe a session from a reference read."""
     with SessionLocal() as db:
         n = db.scalar(select(M.OperatorRef).limit(1))
     if n is None:
         try:
-            seed()
+            seed(offline=True)
         except Exception:
             pass
 

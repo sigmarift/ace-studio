@@ -1,3 +1,4 @@
+import "../forge/forge.css";
 import {useEffect,useMemo,useState} from "react";
 import {api} from "../../lib/api";
 import {usePersistentState} from "../../lib/persist";

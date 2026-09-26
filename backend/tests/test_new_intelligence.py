@@ -165,7 +165,7 @@ def test_run_simulation_defaults_to_fresh_brain_work(monkeypatch):
         calls["simulate"]+=1; calls["payload"]=batch
         return [{"alpha_id":"fresh-alpha","simulate_data":batch[0]}]
     monkeypatch.setattr(sim.ace,"simulate_multi_alpha",simulate_multi)
-    monkeypatch.setattr(sim.ace,"get_specified_alpha_stats",lambda *a,**k:{
+    monkeypatch.setattr("app.simulation.evidence.fetch_evidence",lambda *a,**k:{
         "alpha_id":"fresh-alpha","simulate_data":a[2],
         "is_stats":pd.DataFrame([{"sharpe":1.7,"fitness":0.0,"turnover":0.1,"returns":0.01}]),
         "is_tests":pd.DataFrame(),
@@ -252,7 +252,7 @@ def test_parallel_simulation_progress_is_aggregate_and_monotonic(monkeypatch):
             time.sleep(.03)
         return [{"alpha_id":f"a-{n}-{i}","simulate_data":item} for i,item in enumerate(batch)]
     monkeypatch.setattr(sim.ace, "simulate_multi_alpha", simulate_multi)
-    monkeypatch.setattr(sim.ace, "get_specified_alpha_stats", lambda _s, aid, data, **k: {
+    monkeypatch.setattr("app.simulation.evidence.fetch_evidence", lambda _s, aid, data, **k: {
         "alpha_id":aid,"simulate_data":data,
         "is_stats":pd.DataFrame([{"sharpe":1.7,"fitness":1.2,"turnover":.1,"returns":.01}]),
         "is_tests":pd.DataFrame(),

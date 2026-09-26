@@ -4,15 +4,15 @@ Both editions use the same deterministic AutoPilot engine. Choose an exact catal
 datasets/fields, a candidate count and single/multiple fields per expression. Single means one
 distinct field in each expression, while the run explores the selected field pool.
 
-1. Typed Atlas, grammar, enumeration, template and historical generators propose candidates.
+1. Typed Atlas, grammar, enumeration, template, historical and subtree-crossover generators propose candidates.
    Regional/delay/universe outcome priors influence the mix with an exploration floor. Actual
    contracts, proposals, rejections, seed and configuration settings are frozen in SQLite.
-2. Every initial candidate uses the same universe/neutralization baseline. Parsing and validation
+2. Initial candidates receive reproducibly shuffled universe/neutralization settings. Parsing and validation
    reject duplicate ASTs, invalid signatures, keywords and datatype combinations before simulation.
 3. Promising negative candidates (Sharpe <= -1, absolute Fitness >= .8) receive separate negated
    simulations within the budget. Negative metrics are never flipped into positive evidence.
 4. Positive candidates advance through quality slots and a diversity reserve. All promoted
-   candidates share an alternate context when available. Weak populations need not fill a quota.
+   candidates receive a different context when available. Weak populations need not fill a quota.
 5. Finalists receive the selected BRAIN test period (default one year; configurable zero to six),
    PnL/yearly retrieval and optional fresh submission checks. Test-period results are displayed
    separately and do not feed back into promotion. Missing BRAIN test metrics remain unavailable.
@@ -30,7 +30,7 @@ external request whose result was never received cannot be guaranteed exactly-on
 
 Stop safely and use Saved experiments → Resume after stopping, session renewal or backend restart.
 Resume uses frozen proposals and settings, skipping completed batches. Failed configurations
-remain recorded as failed. Live progress is a sample; the ledger retains all proposals and
+remain recorded as failed. The right-side ledger exposes all proposals and
 validation reasons. Results and ledger pages are bounded in the UI. The database, rather than
 localStorage, holds research output.
 
@@ -55,3 +55,15 @@ then use the allocator's separate eligibility/evidence workflow.
 Historical candidate selection and settings exploration can overfit. Settings robustness is not
 temporal validation, BRAIN IS/test retention does not prove OS performance, and a local ranking
 is not submission approval. Review actual BRAIN checks and history in Results & Analytics.
+
+
+## Randomized settings and observable evidence
+New runs assign a seeded shuffled deck of account-valid universe/neutralization pairs per expression. Each deck covers every pair before reuse. Promoted expressions receive a different pair. Negations and temporal tests retain their parent/reference context so sign and period comparisons remain interpretable. Earlier saved runs retain their frozen assignments. Scores across different settings are exploratory, not controlled head-to-head comparisons.
+
+The six proposal arms include Atlas operators, typed grammar, enumeration, templates, historical neighbors and typed subtree crossover. All proposals still pass the shared validator; arbitrary combinations are not automatically valid.
+
+AutoPilot has independently scrolling tools and candidate panes, with paginated access to every proposal, rejection and completed evaluation. Saved experiments are selected and resumed at the top. Temporary polling failures no longer discard the active job.
+
+Simulation evidence requests have explicit connection/read timeouts and a per-alpha deadline. Long Retry-After responses defer evidence without issuing an early retry. Completed numeric metrics are retained when later optional evidence fails. Deferred evidence is marked in the result reasons; inspect and refresh it in Results later. This does not remove BRAIN limits or guarantee an API response. An interrupted in-flight simulation that never returned an alpha ID may still require reconciliation; completed local configurations are reused.
+
+Empty Operator Atlas reads now seed the bundled regular syntax locally. They do not repeatedly probe authentication or fetch operator definitions while generating candidates. Use Rebuild from Account in Operator Atlas for account-specific definitions.
