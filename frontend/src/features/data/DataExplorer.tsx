@@ -133,34 +133,62 @@ export function DataExplorer() {
   // request/deserialize/render every field in one giant response and also serialize the whole array
   // into localStorage, which could freeze the browser tab. SQLite remains authoritative; the client
   // mounts a bounded browsing window while AutoPilot and backend research can still use every field.
+  // Mounted fields are tracked per dataset: deselecting a dataset unmounts only its fields (and
+  // their selections) immediately, without re-fetching the datasets that stay selected.
+  const mountedFields = useRef<{key:string;byDs:Map<string,{limit:number;fields:any[]}>}>({key:"",byDs:new Map()});
   useEffect(() => {
     const requestId=++fieldRequest.current;
     const selected=[...R.selDatasets];
-    if (!selected.length) { R.setFields([]); setBusyF(false); setMountProgress({done:0,total:0,mounted:0,perDataset:0}); return; }
-    let cancelled=false;
-    setBusyF(true); setFPrefix([]); setFieldRenderLimit(500);
+    if(mountedFields.current.key!==contextKey)mountedFields.current={key:contextKey,byDs:new Map()};
+    const byDs=mountedFields.current.byDs;
+    const keep=new Set(selected);
+    const removed=[...byDs.keys()].filter(id=>!keep.has(id));
+    if(removed.length){
+      const gone=new Set(removed.flatMap(id=>byDs.get(id)!.fields.map((f:any)=>f.id)));
+      removed.forEach(id=>byDs.delete(id));
+      const still=new Set([...byDs.values()].flatMap(v=>v.fields.map((f:any)=>f.id)));
+      const kept=selected.length?R.selFields.filter(id=>!gone.has(id)||still.has(id)):[];
+      if(kept.length!==R.selFields.length)R.setSelFields(kept);
+    }
+    if (!selected.length) { byDs.clear(); R.setFields([]); setBusyF(false); setMountProgress({done:0,total:0,mounted:0,perDataset:0}); return; }
     const CLIENT_FIELD_BUDGET=12000;
     const perDataset=Math.max(25,Math.min(1500,Math.floor(CLIENT_FIELD_BUDGET/Math.max(1,selected.length))));
-    setMountProgress({done:0,total:selected.length,mounted:0,perDataset});
-    (async()=>{
+    // A larger selection lowers the per-dataset budget; trimming the first N rows equals fetching with limit N.
+    for(const entry of byDs.values())if(entry.limit>perDataset){entry.fields=entry.fields.slice(0,perDataset);entry.limit=perDataset;}
+    const publish=()=>{
       const byId=new Map<string,any>();
-      for(let i=0;i<selected.length;i++){
+      for(const id of selected)for(const f of byDs.get(id)?.fields||[])byId.set(f.id,f);
+      R.setFields([...byId.values()]);
+      return byId.size;
+    };
+    const missing=selected.filter(id=>!byDs.has(id));
+    const alreadyMounted=selected.length-missing.length;
+    const mountedNow=publish();
+    setMountProgress({done:alreadyMounted,total:selected.length,mounted:mountedNow,perDataset});
+    if(!missing.length){setBusyF(false);return;}
+    let cancelled=false;
+    setBusyF(true); setFPrefix([]); setFieldRenderLimit(500);
+    (async()=>{
+      for(let i=0;i<missing.length;i++){
         if(cancelled||requestId!==fieldRequest.current)return;
-        const did=selected[i];
+        const did=missing[i];
         const q = new URLSearchParams({dataset_ids:did,instrument:R.ctx.instrument,region:R.ctx.region,
           delay:String(R.ctx.delay),universe:R.ctx.universe,limit:String(perDataset),offset:"0"});
         const d=await api.get<any>(`/catalog/fields?${q}`);
         if(cancelled||requestId!==fieldRequest.current)return;
-        if(!d.error){ for(const f of (d.fields||[])) byId.set(f.id,f); }
+        // A failed dataset stays unmounted so the next selection change retries it.
+        if(!d.error)byDs.set(did,{limit:perDataset,fields:d.fields||[]});
         // Update once per dataset and yield to the browser so paint/input events are never starved.
-        R.setFields([...byId.values()]);
-        setMountProgress({done:i+1,total:selected.length,mounted:byId.size,perDataset});
+        const mounted=publish();
+        setMountProgress({done:alreadyMounted+i+1,total:selected.length,mounted,perDataset});
         await new Promise<void>((resolve)=>requestAnimationFrame(()=>resolve()));
       }
       if(!cancelled&&requestId===fieldRequest.current)setBusyF(false);
     })();
     return()=>{cancelled=true};
-  }, [R.selDatasets.join("|"),R.ctx.instrument,R.ctx.region,R.ctx.delay,R.ctx.universe]);
+  // selFields is read only to drop selections of unmounted datasets; it must not trigger remounts.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [R.selDatasets.join("|"),contextKey]);
 
   // ── dataset list (text filter + category + coverage/value floors) ───────────────────
   const dsCategories = useMemo(() => [...new Set([...catalogCategories, ...R.datasets.map((d) => catOf(d)).filter(Boolean)])].sort(), [R.datasets,catalogCategories]);
