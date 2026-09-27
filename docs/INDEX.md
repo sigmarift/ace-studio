@@ -19,6 +19,7 @@ This directory is the documentation hub for ACE Studio. Start with the guide tha
 - [ACE Studio V2 Plan](ACE_STUDIO_V2_PLAN.md) — historical design plan. Some terminology is intentionally superseded by the running product.
 
 ## Release notes
+- [v2.4.1 — Data Explorer dataset unmounting](RELEASE_2.4.1.md)
 - [v2.4.0 — Database contention fix and version correction](RELEASE_2.4.0.md)
 - [v2.3.21 — Local workspace performance](RELEASE_2.3.21.md)
 - [v2.3.20 — DB-first performance and reliability](RELEASE_2.3.20.md)

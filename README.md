@@ -1,4 +1,4 @@
-> Latest release: **v2.4.0 No-Osmosis** — [Database contention fix and version correction](docs/RELEASE_2.4.0.md).
+> Latest release: **v2.4.1 No-Osmosis** — [Data Explorer dataset unmounting](docs/RELEASE_2.4.1.md).
 
 ## AutoPilot improvements
 
