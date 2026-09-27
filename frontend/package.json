@@ -1,7 +1,7 @@
 {
   "name": "ace-studio-frontend",
   "private": true,
-  "version": "2.3.25",
+  "version": "2.3.7",
   "type": "module",
   "scripts": {
     "dev": "vite",

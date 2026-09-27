@@ -1,3 +1,3 @@
 """ACE Studio v2 backend package."""
 
-__version__ = "2.3.25"
+__version__ = "2.3.7"
