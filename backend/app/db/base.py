@@ -4,7 +4,7 @@ ACE is a local, single-host application.  The database is therefore deliberately
 short read/write transactions rather than large in-process caches:
 
 * WAL permits readers to continue while a bounded writer commits.
-* a small QueuePool bounds SQLite page-cache memory across worker threads.
+* short-lived connections prevent background writers from exhausting a shared reader pool.
 * each connection receives a deliberately small page cache.
 * PRAGMA optimize is run after migrations/schema changes so SQLite has current planner stats.
 * a tiny critical-schema repair step protects long-lived user databases that were stamped by an
@@ -21,27 +21,23 @@ from contextlib import contextmanager
 
 from sqlalchemy import create_engine, event, inspect
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
-from sqlalchemy.pool import QueuePool
+from sqlalchemy.pool import NullPool
 
 from app.core.config import get_settings
 
 _settings = get_settings()
 
-# Keep pool/page-cache memory predictable.  SQLite serializes writes anyway, so a very large pool
-# creates memory/lock contention without increasing write throughput.
-_POOL_SIZE = max(1, min(8, int(os.environ.get("ACE_SQLITE_POOL_SIZE", "3") or 3)))
-_MAX_OVERFLOW = max(0, min(4, int(os.environ.get("ACE_SQLITE_MAX_OVERFLOW", "1") or 1)))
-_CACHE_KIB = max(1024, min(32768, int(os.environ.get("ACE_SQLITE_CACHE_KIB", "8192") or 8192)))
+# Do not reserve a tiny shared pool: workers waiting for SQLite's writer lock would
+# otherwise occupy every slot and prevent even WAL readers from checking job status.
+# NullPool closes each connection when its transaction/session finishes. Worker
+# concurrency remains bounded by the job and HTTP executors, and idle caches disappear.
+_CACHE_KIB = max(1024, min(32768, int(os.environ.get("ACE_SQLITE_CACHE_KIB", "2048") or 2048)))
 _BUSY_MS = max(1000, min(30000, int(os.environ.get("ACE_SQLITE_BUSY_MS", "30000") or 30000)))
 
 engine = create_engine(
     f"sqlite:///{_settings.db_path}",
     connect_args={"check_same_thread": False, "timeout": _BUSY_MS / 1000.0},
-    poolclass=QueuePool,
-    pool_size=_POOL_SIZE,
-    max_overflow=_MAX_OVERFLOW,
-    pool_timeout=30,
-    pool_use_lifo=True,
+    poolclass=NullPool,
     future=True,
 )
 SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False, future=True)
@@ -49,7 +45,7 @@ SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False
 
 @event.listens_for(engine, "connect")
 def _sqlite_pragmas(dbapi_connection, _connection_record):
-    """Apply bounded, concurrency-friendly SQLite settings to every pooled connection."""
+    """Apply bounded, concurrency-friendly SQLite settings to every connection."""
     cursor = dbapi_connection.cursor()
     try:
         cursor.execute("PRAGMA journal_mode=WAL")
@@ -79,6 +75,8 @@ _PERFORMANCE_INDEXES = [
     ("ix_fields_dataset_scope", "fields", ["dataset_id", "region", "delay"]),
     ("ix_dataset_availability_scope", "catalog_dataset_availability", ["instrument", "region", "delay", "universe", "available", "dataset_id"]),
     ("ix_field_availability_scope", "catalog_field_availability", ["instrument", "region", "delay", "universe", "available", "field_id"]),
+    ("ix_catalog_sync_task_context_kind_status", "catalog_sync_tasks", ["context_key", "kind", "status", "updated_at"]),
+    ("ix_catalog_sync_task_context_updated", "catalog_sync_tasks", ["context_key", "updated_at"]),
     ("ix_catalog_sync_task_run_status_kind", "catalog_sync_tasks", ["run_id", "status", "kind"]),
     ("ix_job_runs_status_kind_updated", "job_runs", ["status", "kind", "updated_at"]),
     ("ix_job_events_job_seq", "job_events", ["job_id", "seq"]),

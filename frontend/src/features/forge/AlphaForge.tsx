@@ -50,9 +50,21 @@ export function AutoPilot() {
   useEffect(()=>{
     if(!runId) return;
     let alive=true;
-    async function load(){ const snapshot=await api.get<Any>(`/forge/runs/${runId}/result`); if(alive && snapshot.result)setResult(snapshot.result); const d=await api.get<Any>(`/forge/runs/${runId}/ledger?offset=${page*50}&limit=50`); if(alive){setLedger(d);} }
-    void load(); const timer=window.setInterval(()=>void load(),4000);
-    return ()=>{alive=false;window.clearInterval(timer);};
+    let timer: number | undefined;
+    async function load(){
+      try {
+        const snapshot=await api.get<Any>(`/forge/runs/${runId}/result`);
+        if(!alive) return;
+        if(snapshot.result)setResult(snapshot.result);
+        const d=await api.get<Any>(`/forge/runs/${runId}/ledger?offset=${page*50}&limit=50`);
+        if(alive)setLedger(d);
+      } finally {
+        // Slow responses must not accumulate another pair of requests every four seconds.
+        if(alive)timer=window.setTimeout(()=>void load().catch(()=>{}),4000);
+      }
+    }
+    void load().catch(()=>{});
+    return ()=>{alive=false;window.clearTimeout(timer);};
   },[runId,page]);
   async function resumeRun(id:string) {
     setBusy(true);setRunId(id);setPage(0);setResult(null);

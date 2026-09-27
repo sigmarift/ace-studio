@@ -93,10 +93,9 @@ def ledger(run_id: str, offset: int=0, limit: int=50):
 @router.get("/runs/{run_id}/result")
 def result(run_id: str):
     try:
-        state=checkpoints.load(run_id)
+        return checkpoints.result_snapshot(run_id)
     except ValueError as exc:
         raise HTTPException(404,str(exc))
-    return {"result":state.get("result"),"status":state.get("status")}
 
 
 @router.get("/runs/{run_id}/bundle")

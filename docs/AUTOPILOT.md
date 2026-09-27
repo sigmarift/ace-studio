@@ -69,3 +69,5 @@ Simulation evidence requests have explicit connection/read timeouts and a per-al
 Empty Operator Atlas reads now seed the bundled regular syntax locally. They do not repeatedly probe authentication or fetch operator definitions while generating candidates. Use Rebuild from Account in Operator Atlas for account-specific definitions.
 
 Every Start AutoPilot click generates a fresh seed and records it with the experiment. Resume preserves the original seed, assignments and test period. The protocol disclosure shows the last start seed; replay uses the exported bundle. The ledger labels full-period and test-period trials separately. A selected test period does not guarantee usable returned evidence: failures and missing test metrics are shown explicitly.
+
+Local database reads release their connection before parsing checkpoint JSON. History and result polling use reduced projections, and polling cycles do not overlap.
