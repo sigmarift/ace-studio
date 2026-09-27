@@ -1,4 +1,4 @@
-> Latest release: **v2.3.24 No-Osmosis** — [AutoPilot controls and test-period improvements](docs/RELEASE_2.3.24.md).
+> Latest release: **v2.4.0 No-Osmosis** — [Database contention fix and version correction](docs/RELEASE_2.4.0.md).
 
 ## AutoPilot improvements
 
