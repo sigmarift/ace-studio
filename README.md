@@ -1,3 +1,5 @@
+> Latest release: **v2.3.24 No-Osmosis** — [AutoPilot controls and test-period improvements](docs/RELEASE_2.3.24.md).
+
 ## AutoPilot improvements
 
 AutoPilot now uses fair common-setting screening, adaptive promotion, separately simulated negations, saved experiment recovery, explicit configuration budgets and optional AI finalist commentary. See [the AutoPilot protocol](docs/AUTOPILOT.md) for usage and evidence limits.

@@ -4,6 +4,7 @@ from pydantic import BaseModel, Field
 from app.core.jobs import jobs
 from app.forge import service, checkpoints
 from threading import Lock
+import secrets
 from fastapi.responses import JSONResponse
 
 _resume_lock = Lock()
@@ -24,7 +25,7 @@ class ForgeReq(BaseModel):
     candidate_budget: int = Field(120, ge=12, le=1000)
     concurrency: int = Field(3, ge=3, le=8)
     max_operators: int = Field(6, ge=1, le=20)
-    seed: int = 731
+    seed: int = Field(default_factory=lambda: secrets.randbits(31), ge=0, le=2147483647)
     configuration_budget: int = Field(0, ge=0, le=10000)
     holdout_years: int = Field(1, ge=0, le=6)
     verify_finalists: bool = False
@@ -59,8 +60,9 @@ def _submit(run_id):
 
 @router.post("/run")
 def run(req: ForgeReq):
-    if req.configuration_budget and req.configuration_budget < req.candidate_budget:
-        raise HTTPException(400,"Configuration budget must cover the baseline candidate count.")
+    required=req.candidate_budget+(1 if req.holdout_years or req.verify_finalists else 0)
+    if req.configuration_budget and req.configuration_budget < required:
+        raise HTTPException(400,f"Configuration budget needs at least {required} slots for baseline and selected finalist validation.")
     return _submit(checkpoints.create(req.model_dump()))
 
 

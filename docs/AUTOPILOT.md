@@ -22,7 +22,7 @@ distinct field in each expression, while the run explores the selected field poo
 ## Budgets and recovery
 
 The default logical configuration cap is twice the candidate count. The advanced controls can
-set another cap, no smaller than the baseline count. Network retries, evidence requests and
+set another cap, no smaller than the baseline count plus one when finalist validation is requested. Network retries, evidence requests and
 submission checks are additional API requests; this is not an HTTP-request quota. A reserved
 batch counts against the cap before submission. Completed batches are checkpointed. An interrupted
 batch resumes through the simulation engine's exact-result cache and evaluation leases; an
@@ -67,3 +67,5 @@ AutoPilot has independently scrolling tools and candidate panes, with paginated 
 Simulation evidence requests have explicit connection/read timeouts and a per-alpha deadline. Long Retry-After responses defer evidence without issuing an early retry. Completed numeric metrics are retained when later optional evidence fails. Deferred evidence is marked in the result reasons; inspect and refresh it in Results later. This does not remove BRAIN limits or guarantee an API response. An interrupted in-flight simulation that never returned an alpha ID may still require reconciliation; completed local configurations are reused.
 
 Empty Operator Atlas reads now seed the bundled regular syntax locally. They do not repeatedly probe authentication or fetch operator definitions while generating candidates. Use Rebuild from Account in Operator Atlas for account-specific definitions.
+
+Every Start AutoPilot click generates a fresh seed and records it with the experiment. Resume preserves the original seed, assignments and test period. The protocol disclosure shows the last start seed; replay uses the exported bundle. The ledger labels full-period and test-period trials separately. A selected test period does not guarantee usable returned evidence: failures and missing test metrics are shown explicitly.

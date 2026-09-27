@@ -28,9 +28,7 @@ function pct(done: number, total: number) {
   return Math.max(0, Math.min(100, (done / total) * 100));
 }
 
-export function AutoPilot({portfolioReview=false}:{portfolioReview?:boolean} = {}) {
-  const [portfolio,setPortfolio]=useState<Any>(null);
-  const [portfolioBusy,setPortfolioBusy]=useState(false);
+export function AutoPilot() {
   const R = useResearch();
   const nav = useNavigate();
   const mounted = useRef(true);
@@ -115,7 +113,10 @@ export function AutoPilot({portfolioReview=false}:{portfolioReview?:boolean} = {
     setBusy(true);
     setResult(null);
     setJob(null);
-    const d = await api.post<Any>("/forge/run", payload);
+    let freshSeed=crypto.getRandomValues(new Uint32Array(1))[0] & 0x7fffffff;
+    if(freshSeed===seed)freshSeed=(freshSeed+1)&0x7fffffff;
+    setSeed(freshSeed);
+    const d = await api.post<Any>("/forge/run", {...payload,seed:freshSeed});
     if (d.error || !d.job_id) {
       setBusy(false);
       setFailure(String(d.error || "Could not start AutoPilot."));
@@ -249,14 +250,18 @@ export function AutoPilot({portfolioReview=false}:{portfolioReview?:boolean} = {
       </div>
     </section>
 
-    <details className="ap-details"><summary>Protocol, budget and reproducibility</summary><div className="ap-options">
-      <label>Configuration cap (0 = {Number(budget)*2})<NumberInput min={0} max={10000} disabled={busy} value={configBudget} onChange={setConfigBudget}/></label>
-      <label>Seed<NumberInput disabled={busy} value={seed} onChange={setSeed}/></label>
-      <button className="btn ghost sm" disabled={busy} onClick={()=>setSeed(Math.floor(Math.random()*2147483647))}>New exploration seed</button>
-      <label>Finalist test period<select disabled={busy} value={holdout} onChange={e=>setHoldout(Number(e.target.value))}>{[0,1,2,3,4,5,6].map(n=><option key={n} value={n}>{n ? `${n} year(s)` : "No test period"}</option>)}</select></label>
-      <label><input type="checkbox" disabled={busy} checked={verify} onChange={e=>setVerify(e.target.checked)}/>Fresh finalist submission checks</label>
-      <label><input type="checkbox" disabled={busy} checked={aiReview} onChange={e=>setAiReview(e.target.checked)}/>Optional AI finalist commentary (AI can make mistakes)</label>
-    </div><p>{budget} baseline candidates; up to {configBudget||Number(budget)*2} logical configuration evaluations including negations and finalist tests. Network retries and evidence retrieval are additional requests. Resume reuses completed exact configurations.</p></details>
+    <details className="ap-details ap-protocol"><summary><span>Research protocol</span><small>Budget · validation · replay</small></summary>
+      <div className="ap-protocol-grid">
+        <label>Configuration budget<NumberInput min={0} max={10000} disabled={busy} value={configBudget} onChange={setConfigBudget}/><small>0 uses {Number(budget)*2} evaluations automatically.</small></label>
+        <label>Finalist test period<select disabled={busy} value={holdout} onChange={e=>setHoldout(Number(e.target.value))}>{[0,1,2,3,4,5,6].map(n=><option key={n} value={n}>{n ? `${n} year${n>1?"s":""}` : "No test period"}</option>)}</select><small>Applied to finalist simulations; screening uses the full period.</small></label>
+      </div>
+      <div className="ap-protocol-switches">
+        <label><input type="checkbox" disabled={busy} checked={verify} onChange={e=>setVerify(e.target.checked)}/><span><b>Fresh submission checks</b><small>Checks finalists only; additional BRAIN requests.</small></span></label>
+        <label><input type="checkbox" disabled={busy} checked={aiReview} onChange={e=>setAiReview(e.target.checked)}/><span><b>AI finalist review</b><small>Optional commentary. AI can make mistakes.</small></span></label>
+      </div>
+      <div className="ap-seed-note"><span>New seed on every Start</span><code>Last start: {seed}</code><small>Resume keeps the experiment's seed and frozen settings. Export the experiment to reproduce it.</small></div>
+      <p className="ap-protocol-cost">{budget} baseline candidates · {configBudget||Number(budget)*2} configuration slots. Retries and evidence requests are additional.</p>
+    </details>
     {interrupted ? <section className="ap-interrupted"><div><span className="eyebrow">PREVIOUS RUN · INTERRUPTED</span><b>{job?.message || "The previous AutoPilot run is no longer active."}</b><small>Resume this experiment from Saved experiments when ready.</small></div><button className="btn ghost sm" onClick={() => setJob(null)}>Dismiss</button></section> : null}
 
     {jobActive ? <section className="ap-live">
@@ -278,9 +283,9 @@ export function AutoPilot({portfolioReview=false}:{portfolioReview?:boolean} = {
 
     </aside><main className="ap-evidence">
     <div className="ap-section-head"><b>Every candidate · {ledger?.total||0} proposals</b><input aria-label="Find candidate" placeholder="Find expression on this page" value={filter} onChange={e=>setFilter(e.target.value)}/></div>
-    {runId?<><div className="ap-ledger-actions"><a className="btn ghost sm" href={`/api/forge/runs/${runId}/bundle`} download>Export experiment</a><button className="btn ghost sm" disabled={!page} onClick={()=>setPage(page-1)}>Previous</button><span>{page+1} / {Math.max(1,Math.ceil((ledger?.total||0)/50))}</span><button className="btn ghost sm" disabled={(page+1)*50>=(ledger?.total||0)} onClick={()=>setPage(page+1)}>Next</button></div>{(ledger?.items||[]).filter((r:Any)=>!filter||r.expr.toLowerCase().includes(filter.toLowerCase())).map((r:Any,i:number)=><article className="ap-ledger-row" key={i}><small>#{page*50+i+1} · {r.ok?'Valid':'Rejected'} · {r.source||'Typed generation'}</small><code>{r.expr}</code>{(r.evidence||[]).map((v:Any,j:number)=><small key={j}>{v.stage} · {v.universe} · {v.neutralization} · Sharpe {v.sharpe??"—"} · Fitness {v.fitness??"—"} · {v.passed?"Pass":"Review"}</small>)}<small>{(r.issues||[]).map((x:Any)=>x.message||x.code||String(x)).join(' · ')}</small><button className="btn ghost sm" disabled={!r.ok} onClick={()=>handoff(r.expr)}>Simulate</button></article>)}</>:<p>All generated expressions and rejection reasons appear here as the saved run progresses.</p>}
+    {runId?<><div className="ap-ledger-actions"><a className="btn ghost sm" href={`/api/forge/runs/${runId}/bundle`} download>Export experiment</a><button className="btn ghost sm" disabled={!page} onClick={()=>setPage(page-1)}>Previous</button><span>{page+1} / {Math.max(1,Math.ceil((ledger?.total||0)/50))}</span><button className="btn ghost sm" disabled={(page+1)*50>=(ledger?.total||0)} onClick={()=>setPage(page+1)}>Next</button></div>{(ledger?.items||[]).filter((r:Any)=>!filter||r.expr.toLowerCase().includes(filter.toLowerCase())).map((r:Any,i:number)=><article className="ap-ledger-row" key={i}><small>#{page*50+i+1} · {r.ok?'Valid':'Rejected'} · {r.source||'Typed generation'}</small><code>{r.expr}</code>{(r.evidence||[]).map((v:Any,j:number)=><small key={j}>{v.stage} · {v.universe} · {v.neutralization} · {v.test_period&&v.test_period!=="P0Y0M0D"?`Test ${v.test_period}`:"Full period"} · Sharpe {v.sharpe??"—"} · Fitness {v.fitness??"—"} · {v.passed?"Pass":"Review"}</small>)}<small>{(r.issues||[]).map((x:Any)=>x.message||x.code||String(x)).join(' · ')}</small><button className="btn ghost sm" disabled={!r.ok} onClick={()=>handoff(r.expr)}>Simulate</button></article>)}</>:<p>All generated expressions and rejection reasons appear here as the saved run progresses.</p>}
     {result ? <>
-      {portfolioReview?<div className="ap-details"><button className="btn ghost sm" disabled={portfolioBusy} onClick={async()=>{setPortfolioBusy(true);try{const d=await api.get<Any>(`/osmosis/autopilot/${result.run_id}/review`);if(d.error)toastErr(d.error);else setPortfolio(d);}finally{setPortfolioBusy(false);}}}>{portfolioBusy?<span className="spin"/>:null}Review local portfolio overlap</button>{portfolio?<details open><summary>{portfolio.region} D{portfolio.delay} · {portfolio.existing_eligible} allocation-eligible alphas</summary><p>{portfolio.warning}</p>{portfolio.reports?.map((r:Any)=><div className="ap-ledger-row" key={r.expression}><code>{r.expression}</code><span>{r.allocation_eligible?"Eligible":"Research"}</span><small>{r.available_comparisons} comparable histories · {r.nearest?.map((n:Any)=>`${n.alpha_id}: ${n.correlation.toFixed(3)} (${n.observations} days)`).join(" · ")} · {r.next_step}</small></div>)}</details>:null}</div>:null}
+      {result.test_period_status&&<p className="ap-test-evidence">Test-period evidence: {result.test_period_status} · {result.test_period_configurations||0} configurations · {result.holdout_years||0} year(s).</p>}
       <p>{result.configurations_reserved}/{result.configuration_budget} configurations reserved · {result.reused||0} exact cached results reused. Many historical trials increase overfitting risk. Review test-period and BRAIN checks in Results before drawing conclusions.</p>
       {result.ai?<details className="ap-details"><summary>AI finalist review</summary><p>{result.ai.warning}</p>{result.ai.reviews?.map((r:Any)=><div key={r.expression}><code>{r.expression}</code><p>{r.review}</p></div>)}</details>:null}
       <section className="ap-summary">

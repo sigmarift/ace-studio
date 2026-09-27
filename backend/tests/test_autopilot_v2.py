@@ -164,3 +164,31 @@ def test_ai_review_requires_complete_ids_and_reuses_exact_audit(experiment,monke
     assert len(calls)==1
     with pytest.raises(ValueError,match="incomplete"):
         review.review(rows+[dict(rows[0],expression="zscore(x)")],"test",lambda:False)
+
+
+def test_requested_test_period_reaches_finalist_simulation_and_checkpoint(experiment,monkeypatch):
+    request,_=experiment
+    periods=[]
+    def simulate(**kw):
+        periods.append(kw['test_period'])
+        return {'results':[dict(c,sharpe=2.,fitness=1.3,test={'sharpe':1.8} if kw['test_period']=='P6Y0M0D' else None) for c in kw['explicit_configs']]}
+    monkeypatch.setattr(s.simulation,'run_simulation',simulate)
+    result=s.run(**{**request,'holdout_years':6})
+    assert 'P0Y0M0D' in periods and 'P6Y0M0D' in periods
+    saved=checkpoints.load(result['run_id'])
+    assert saved['stages']['holdout']['test_period']=='P6Y0M0D'
+    assert result['test_period_configurations']>0 and result['test_period_status']=='recorded'
+    assert all(r['test_period']=='P6Y0M0D' for r in saved['rows'] if r['stage']=='holdout')
+
+
+def test_no_silent_test_period_skip_with_insufficient_budget(experiment):
+    request,_=experiment
+    with pytest.raises(ValueError,match='finalist validation'):
+        s.run(**{**request,'configuration_budget':40,'holdout_years':2})
+
+
+def test_new_api_requests_have_fresh_seeds_and_explicit_seed_replays():
+    from app.modules.forge import ForgeReq
+    seeds={ForgeReq(dataset_ids=['test']).seed for _ in range(20)}
+    assert len(seeds)==20
+    assert ForgeReq(dataset_ids=['test'],seed=42).seed==42

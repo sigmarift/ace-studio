@@ -355,8 +355,9 @@ def run(*, dataset_ids: list[str], region: str, delay: int, universe: str, instr
             if not pairs:
                 raise ValueError("No valid universe/neutralization pairs for this scope.")
             cap = int(configuration_budget or candidate_budget*2)
-            if cap < candidate_budget:
-                raise ValueError("Configuration budget must cover the candidate baseline count.")
+            required=candidate_budget+(1 if holdout_years or verify_finalists else 0)
+            if cap < required:
+                raise ValueError(f"Configuration budget must cover {candidate_budget} baseline candidates plus at least one finalist validation ({required} minimum).")
             scope = f"{instrument}:{region}:D{delay}:{universe}"
             progress(phase="planning",autopilot_stage="planning",message="Building typed candidates and frozen research protocol",run_id=run_id)
             proposals, sources, allocation = _proposal_pool(fields,mode,candidate_budget*3,seed,max_operators,scope=scope)
@@ -391,7 +392,8 @@ def run(*, dataset_ids: list[str], region: str, delay: int, universe: str, instr
             save()
         common = state["simulation_settings"]
         def stage(name, assignments, *, period="P0Y0M0D", evidence=False):
-            entry = state["stages"].setdefault(name,{"assignments":assignments,"next":0})
+            entry = state["stages"].setdefault(name,{"assignments":assignments,"next":0,"test_period":period})
+            period=entry.setdefault("test_period",period)
             configs = entry["assignments"]
             while entry["next"] < len(configs):
                 if should_cancel():
@@ -475,6 +477,8 @@ def run(*, dataset_ids: list[str], region: str, delay: int, universe: str, instr
             save()
         ids={f["id"] for f in fields if f.get("id")}
         result=dict(run_id=run_id,region=region,delay=delay,universe=universe,instrument=instrument,mode=mode,
+            holdout_years=holdout_years,test_period_configurations=sum(1 for r in state["rows"] if r.get("stage")=="holdout"),
+            test_period_status=("not requested" if not holdout_years else "recorded" if any(r.get("stage")=="holdout" and r.get("test") for r in state["rows"]) else "requested; no returned test metrics — inspect failures or finalist eligibility"),
             dataset_ids=dataset_ids,seed=seed,generated=len(state["ledger"]),validated=len(valid),
             configuration_budget=cap,configurations_reserved=state["spent"],reused=state.get("reused",0),
             stage1_survivors=len(state["promoted"]),results=final,ledger=state["ledger"],sample=valid[:12],
