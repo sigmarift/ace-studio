@@ -124,7 +124,10 @@ def _proposal_pool(fields: list[dict], mode: str, target: int, seed: int, max_op
         "operator_atlas": generation._operator_atlas_proposals(
             fields, mode, max_operators, max(target, allocation["operator_atlas"] * 8), seed=seed
         ),
-        "typed_grammar": generation._grammar_proposals(fields, mode, max(target, allocation["typed_grammar"] * 6)),
+        # Data-aware plan: operators fit each field's values/events/counts and its data family
+        # (analyst, fundamental, price-volume, news, options, model); the run seed keeps resume exact.
+        "typed_grammar": generation._grammar_proposals(fields, mode, max(target, allocation["typed_grammar"] * 6),
+                                                       seed=seed ^ 0x6A7A, max_operators=max_operators),
         "enumeration": generation._enumeration_proposals(fields, mode, max(target, allocation["enumeration"] * 8)),
         "template": generation._template_proposals(fields, mode, max_operators, max(target, allocation["template"] * 5)),
         "historical_neighbor": generation._historical_neighbor_proposals(fields, max(target, allocation["historical_neighbor"] * 5)),
@@ -330,7 +333,7 @@ def _frontier(rows):
 
 def run(*, dataset_ids: list[str], region: str, delay: int, universe: str, instrument="EQUITY",
         mode="single", field_ids=None, candidate_budget=120, concurrency=3, max_operators=6, seed=731,
-        configuration_budget=0, holdout_years=1, verify_finalists=False, ai_review=False,
+        configuration_budget=0, holdout_years=3, verify_finalists=False, ai_review=False,
         run_id="", progress=lambda **_: None, should_cancel=lambda: False):
     request = dict(dataset_ids=dataset_ids,region=region,delay=delay,universe=universe,instrument=instrument,
                    mode=mode,field_ids=field_ids or [],candidate_budget=candidate_budget,concurrency=concurrency,

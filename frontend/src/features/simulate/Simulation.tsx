@@ -29,7 +29,7 @@ export function Simulation() {
   const [multi, setMulti] = usePersistentState("sim:multi", 10);
   const [resourceProfile, setResourceProfile] = usePersistentState<"custom"|"economy"|"balanced"|"aggressive">("sim:resource-profile", "custom");
   const [adaptiveOrchestration, setAdaptiveOrchestration] = usePersistentState("sim:adaptive-orchestration", true);
-  const [testPeriod, setTestPeriod] = usePersistentState("sim:testperiod", "P0Y0M0D");
+  const [testPeriod, setTestPeriod] = usePersistentState("sim:testperiod:v3", "P3Y0M0D");
   const [gate, setGate] = usePersistentState("sim:gate", { sharpe: 1.58, fitness: 1.0, max_turnover: 0.7, max_corr: 0.7 });
   const [winAbove, setWinAbove] = usePersistentState("sim:winabove", 2.0);
   const [checkSub, setCheckSub] = usePersistentState("sim:checksub", false);
@@ -235,7 +235,7 @@ export function Simulation() {
   useEffect(()=>{
     const raw=sessionStorage.getItem("ace2:my-alphas-sim-handoff"); if(!raw)return;
     sessionStorage.removeItem("ace2:my-alphas-sim-handoff");
-    try{const h=JSON.parse(raw);setMyAlphasImport(h);setTestPeriod(h.test_period||"P2Y0M0D");
+    try{const h=JSON.parse(raw);setMyAlphasImport(h);setTestPeriod(h.test_period||"P3Y0M0D");
       if(h.mode==="original"&&Array.isArray(h.queue)&&h.queue.length){setQueue(h.queue);setQueueRes(null);toast(`Loaded ${h.queue.length} region-safe setting group(s) from My Alphas. Run the Batch Queue to preserve each alpha's own-region settings.`,"ok")}
       else toast(`Loaded ${Array.isArray(h.alpha_ids)?h.alpha_ids.length:0} alpha(s) from My Alphas. Shared settings are editable below; test period is preset to 2 years.`,"ok");
     }catch{}

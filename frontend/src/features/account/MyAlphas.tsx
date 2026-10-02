@@ -78,7 +78,7 @@ export function MyAlphas(){
     const requestedNeutralization=String(original.neutralization||"INDUSTRY");
     const resolvedNeutralization=neutralizations.includes(requestedNeutralization)?requestedNeutralization:(neutralizations.includes("INDUSTRY")?"INDUSTRY":neutralizations[0]||"");
     if(!resolvedUniverse||!resolvedNeutralization)return null;
-    return {instrument,region:reg,delay:d,universes:[resolvedUniverse],neutralizations:[resolvedNeutralization],decay:Number(original.decay??4),truncation:Number(original.truncation??.08),pasteurization:original.pasteurization||"ON",nan_handling:original.nan_handling||"OFF",unit_handling:original.unit_handling||"VERIFY",max_trade:original.max_trade||"OFF",test_period:"P2Y0M0D"};
+    return {instrument,region:reg,delay:d,universes:[resolvedUniverse],neutralizations:[resolvedNeutralization],decay:Number(original.decay??4),truncation:Number(original.truncation??.08),pasteurization:original.pasteurization||"ON",nan_handling:original.nan_handling||"OFF",unit_handling:original.unit_handling||"VERIFY",max_trade:original.max_trade||"OFF",test_period:"P3Y0M0D"};
   }
   function regionalQueue(items:Any[]){
     const groups=new Map<string,Any>(),skipped:string[]=[];
@@ -97,7 +97,7 @@ export function MyAlphas(){
     if(!queue.length){toast("No selected alpha has simulation settings available in its own region.","warn");return false}
     if(skipped.length)toast(`${skipped.length} alpha(s) skipped because no valid settings exist in their own region.`,"warn");
     const first=queue[0]?.settings;if(first)R.setCtx({instrument:first.instrument,region:first.region,delay:first.delay,universe:first.universes[0]});
-    sessionStorage.setItem("ace2:my-alphas-sim-handoff",JSON.stringify({mode:"original",regional_only:true,test_period:"P2Y0M0D",queue}));
+    sessionStorage.setItem("ace2:my-alphas-sim-handoff",JSON.stringify({mode:"original",regional_only:true,test_period:"P3Y0M0D",queue}));
     R.setPending(queue.flatMap((g:Any)=>g.expressions));nav("/simulate");return true;
   }
   function toSimulation(){void handoffToSimulation(rerunnable)}

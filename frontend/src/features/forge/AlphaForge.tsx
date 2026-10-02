@@ -36,7 +36,7 @@ export function AutoPilot() {
   useEffect(() => { mounted.current=true; return () => { mounted.current=false; pollEpoch.current++; }; }, []);
   const [seed,setSeed] = usePersistentState("forge:seed",731);
   const [configBudget,setConfigBudget] = usePersistentState("forge:config-budget",0);
-  const [holdout,setHoldout] = usePersistentState("forge:holdout",1);
+  const [holdout,setHoldout] = usePersistentState("forge:holdout:v3",3);
   const [verify,setVerify] = usePersistentState("forge:verify",false);
   const [aiReview,setAiReview] = usePersistentState("forge:ai-review",false);
   const [runId,setRunId] = usePersistentState("forge:run-id","");
