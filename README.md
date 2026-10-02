@@ -1,4 +1,4 @@
-> Latest release: **v2.4.1 No-Osmosis** — [Data Explorer dataset unmounting](docs/RELEASE_2.4.1.md).
+> Latest release: **v2.4.2 No-Osmosis** — [Operator diversity and data-aware AutoPilot](docs/RELEASE_2.4.2.md).
 
 ## AutoPilot improvements
 

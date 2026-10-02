@@ -27,7 +27,7 @@ class ForgeReq(BaseModel):
     max_operators: int = Field(6, ge=1, le=20)
     seed: int = Field(default_factory=lambda: secrets.randbits(31), ge=0, le=2147483647)
     configuration_budget: int = Field(0, ge=0, le=10000)
-    holdout_years: int = Field(1, ge=0, le=6)
+    holdout_years: int = Field(3, ge=0, le=6)
     verify_finalists: bool = False
     ai_review: bool = False
 

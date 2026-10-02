@@ -18,7 +18,9 @@ Reuses the studio engine (validator, llm_providers, wqb_llm, keys) via the brain
 
 from __future__ import annotations
 
+import hashlib
 import json
+import re
 import time
 
 from app.brain import engine  # loads the vendored engine + gives cached operators
@@ -412,12 +414,30 @@ def winners_hint(region: str, field_ids: set | None = None, limit: int = 50) -> 
     return "\n=== WHAT HAS WORKED FOR YOU (favour these, but stay diverse) ===\n" + "; ".join(parts) + ".\n"
 
 
-def record_usage(region: str, operators: list, fields: list) -> None:
+def _idea_hash(key: str) -> str:
+    return hashlib.sha1(key.encode()).hexdigest()[:20]
+
+
+def previous_ideas(region: str) -> set[str]:
+    """Idea fingerprints generated in earlier runs (see operator_plan.idea_key), hashed."""
+    with SessionLocal() as db:
+        return {r.key for r in db.scalars(select(M.Usage).where(M.Usage.region == region, M.Usage.kind == "idea")).all()}
+
+
+def record_ideas(region: str, expressions: list[str], field_ids: set[str]) -> None:
+    """Remember generated ideas so later runs explore new ones before revisiting old ones."""
+    from app.generation import operator_plan as P
+    keys = {_idea_hash(P.idea_key(e, field_ids)) for e in expressions}
+    if keys:
+        record_usage(region, [], [], ideas=list(keys))
+
+
+def record_usage(region: str, operators: list, fields: list, ideas: list | None = None) -> None:
     """Credit this batch so the diversity engine keeps pushing the user outward. Called at
     generation time as a proxy for 'explored'; simulation results will later refine it."""
     now = time.time()
     with SessionLocal() as db:
-        for kind, keys in (("operator", operators), ("field", fields)):
+        for kind, keys in (("operator", operators), ("field", fields), ("idea", ideas or [])):
             for k in keys:
                 row = db.scalar(select(M.Usage).where(
                     M.Usage.kind == kind, M.Usage.key == k, M.Usage.region == region))
@@ -799,31 +819,89 @@ def _economic_review(expressions, fields, region, delay, instrument, chain, min_
 
 # ── run ──────────────────────────────────────────────────────────────────────────────
 
+LLM_BATCH = 20          # expressions per LLM call
+LLM_WORKERS = 4         # concurrent LLM calls per wave
+ECONOMIC_BATCH = 40     # candidates per economic-review call
+LLM_MAX_PER_RUN = 600   # ensemble LLM share for very large runs (30 calls); local planned arms fill the rest
+
+
+def _safe_generate(multi, val, text, repair_rounds) -> dict:
+    try:
+        return L.generate_valid(multi, val, text, repair_rounds=repair_rounds)
+    except Exception as exc:  # one failed batch must not discard the rest of the run
+        return {"error": str(exc) or exc.__class__.__name__}
+
+
 def run_generation(*, mode, prompt, region, delay, instrument, universe, dataset_names,
                    fields, categories, max_operators, n, repair_rounds, region_note, progress,
-                   raw_prompt=False, economic_review=True, economic_min=3, allowed_operators=None) -> dict:
+                   raw_prompt=False, economic_review=True, economic_min=3, allowed_operators=None,
+                   seed=None) -> dict:
     chain = L.default_chain(keymgr.get_preferred())
     if not chain:
         raise RuntimeError("No LLM providers set up. Add an API key in Settings.")
     progress(message=f"generating with {', '.join(p.name for p in chain)}…")
     val = _validator(fields, max_operators, multi_field=(mode == "multi"))
-    if raw_prompt and prompt.strip():
-        # A user-authored / auto-rewritten master prompt: send it as-is, only guaranteeing the
-        # output contract. Validation against the provided fields still applies.
-        full = prompt.strip()
-        if "json array" not in full.lower():
-            full += f"\n\nReturn ONLY a JSON array of exactly {n} expression strings."
-    else:
-        full = build_prompt(mode=mode, prompt=prompt, region=region, delay=delay, instrument=instrument,
-                            universe=universe, dataset_names=dataset_names, fields=fields,
-                            categories=categories, max_operators=max_operators, n=n, region_note=region_note,
-                            allowed_operators=allowed_operators)
-    multi = L.MultiLLM(chain)
-    out = L.generate_valid(multi, val, full, repair_rounds=repair_rounds)
-
-    valid = out.get("valid", [])
-    rejected = list(out.get("rejected", []))
+    import random
+    from concurrent.futures import ThreadPoolExecutor
+    from app.generation import operator_plan as P
+    seed = random.SystemRandom().getrandbits(32) if seed is None else int(seed)
     field_ids = {f["id"] for f in fields}
+
+    # A large request in one call makes the model fall back on a few familiar operators and
+    # truncate. Batches of LLM_BATCH each carry their own slice of a data-aware operator plan
+    # (every family, no operator repeated before the compatible catalog is used) plus the ideas
+    # already produced, so the whole run explores the toolbox without repeating itself.
+    names = [str(x.get("name")) for x in _regular_operator_catalog() if x.get("name")]
+    allow = {str(o).strip().lower() for o in (allowed_operators or []) if str(o).strip()}
+    plan_ops = ([x for x in names if x.lower() in allow] or names) if allow else names
+    slots = P.build_schedule(plan_ops, fields, n, seed=seed, mode=mode)
+    sizes = [min(LLM_BATCH, n - i) for i in range(0, n, LLM_BATCH)]
+
+    def batch_prompt(index: int, start: int, size: int, taken: list[str]) -> str:
+        if raw_prompt and prompt.strip():
+            # A user-authored / auto-rewritten master prompt is sent as-is apart from the plan and
+            # the output contract. Validation against the provided fields still applies.
+            body = prompt.strip()
+            if "json array" not in body.lower():
+                body += f"\n\nReturn ONLY a JSON array of exactly {size} expression strings."
+        else:
+            body = build_prompt(mode=mode, prompt=prompt, region=region, delay=delay, instrument=instrument,
+                                universe=universe, dataset_names=dataset_names, fields=fields,
+                                categories=categories, max_operators=max_operators, n=size, region_note=region_note,
+                                allowed_operators=allowed_operators)
+        body += P.plan_block(slots[start:start + size], _clamp_ops(max_operators))
+        if taken:
+            body += ("\n=== IDEAS ALREADY GENERATED IN THIS RUN (do not repeat or restate) ===\n"
+                     + "\n".join("  - " + e for e in taken[-40:]) + "\n")
+        return body
+
+    multi = L.MultiLLM(chain)
+    valid, rejected, provider, model = [], [], None, None
+    starts = [sum(sizes[:i]) for i in range(len(sizes))]
+    for wave in range(0, len(sizes), LLM_WORKERS):
+        idx = list(range(wave, min(len(sizes), wave + LLM_WORKERS)))
+        progress(message=f"generating batch {idx[-1] + 1}/{len(sizes)} · {len(valid)} valid so far")
+        prompts = [batch_prompt(i, starts[i], sizes[i], valid) for i in idx]
+        with ThreadPoolExecutor(max_workers=len(prompts)) as pool:
+            results = list(pool.map(lambda text: _safe_generate(multi, val, text, repair_rounds), prompts))
+        for out in results:
+            if out.get("error"):
+                rejected.append(("", [type("I", (), {"code": f"LLM batch failed: {out['error']}"[:160]})()]))
+                continue
+            provider = provider or out.get("provider"); model = model or out.get("model")
+            valid.extend(out.get("valid", [])); rejected.extend(out.get("rejected", []))
+    if not valid and rejected and all(not e for e, _ in rejected):
+        raise RuntimeError(getattr(rejected[0][1][0], "code", "LLM generation failed"))
+    # Same idea (same structure and fields, different numbers) counts once.
+    unique, keys = [], set()
+    for e in valid:
+        k = P.idea_key(e, field_ids)
+        if k in keys:
+            rejected.append((e, [type("I", (), {"code": "REPEATED_IDEA"})()]))
+        else:
+            keys.add(k); unique.append(e)
+    valid = unique
+    out = {"provider": provider, "model": model}
 
     # Operator keyword / semantic enforcement (keyword-required args, bucket-as-group,
     # densify-on-group, ts_regression x!=y) — reject anything the LLM got wrong.
@@ -862,8 +940,11 @@ def run_generation(*, mode, prompt, region, delay, instrument, universe, dataset
     # given what their fields measure, so simulation quota is never spent on nonsense. The reason is
     # surfaced in 'rejected' so the user sees WHY (and can turn the gate off).
     if economic_review and valid:
-        kept, dropped = _economic_review(valid, fields, region, delay, instrument, chain,
-                                         min_score=economic_min, progress=progress)
+        kept, dropped = [], []
+        for start in range(0, len(valid), ECONOMIC_BATCH):
+            k, d = _economic_review(valid[start:start + ECONOMIC_BATCH], fields, region, delay, instrument, chain,
+                                    min_score=economic_min, progress=progress)
+            kept += k; dropped += d
         for e, reason in dropped:
             rejected.append((e, [type("I", (), {"code": f"no economic sense: {reason}"[:140]})()]))
         valid = kept
@@ -879,7 +960,7 @@ def run_generation(*, mode, prompt, region, delay, instrument, universe, dataset
         except Exception:
             pass
 
-    progress(message=f"{len(valid)} valid via {out.get('provider')}")
+    progress(message=f"{len(valid)} valid via {out.get('provider')} · {len(set(all_ops))} distinct operators")
     return {
         "valid": valid,
         "rejected": [{"expr": e, "issues": [getattr(i, "code", str(i)) for i in iss]} for e, iss in rejected],
@@ -1910,123 +1991,137 @@ def _atlas_direct_expression(op: dict, primary: dict, secondary: dict, available
     return call
 
 
+class _WindowRng:
+    """Random source whose window draws come from the field's data-category lookbacks."""
+
+    def __init__(self, rng, windows):
+        self._rng, self._windows = rng, tuple(windows) or _ATLAS_WINDOWS
+
+    def choice(self, seq):
+        return self._rng.choice(self._windows if tuple(seq) == _ATLAS_WINDOWS else seq)
+
+    def __getattr__(self, name):
+        return getattr(self._rng, name)
+
+
+# One-input wrappers that add a second, *different* operator family to a core idea.
+_PLAN_WRAPPERS = {
+    "rank": "rank({x})", "zscore": "zscore({x})", "winsorize": "winsorize({x}, std=4)",
+    "group_rank": "group_rank({x}, {g})", "group_zscore": "group_zscore({x}, {g})",
+    "group_neutralize": "group_neutralize({x}, {g})", "ts_decay_linear": "ts_decay_linear({x}, {w}, dense=false)",
+    "ts_backfill": "ts_backfill({x}, {w})", "ts_mean": "ts_mean({x}, {w})", "ts_rank": "ts_rank({x}, {w})",
+    "ts_zscore": "ts_zscore({x}, {w})", "ts_delta": "ts_delta({x}, {w})", "ts_sum": "ts_sum({x}, {w})",
+    "sigmoid": "sigmoid({x})", "tanh": "tanh({x})", "s_log_1p": "s_log_1p({x})", "sign": "sign({x})",
+}
+
+
+def _plan_expressions(fields: list[dict], mode: str, max_operators: int, n: int, seed: int) -> list[str]:
+    """Data-aware composition: each slot's core operator, field and windows come from the plan."""
+    import random
+    from app.generation import operator_plan as P
+    catalog = [x for x in _regular_operator_catalog() if str(x.get("scope") or "REGULAR").upper() == "REGULAR"]
+    if not catalog or not fields:
+        return []
+    by_name = {str(x.get("name") or ""): x for x in catalog}
+    available = set(by_name)
+    reducers = [x for x in sorted(available) if x.startswith("vec_")]
+    field_by = {str(f.get("id")): f for f in fields if f.get("id")}
+    rng = random.Random(int(seed) & 0xFFFFFFFF)
+    max_ops = _clamp_ops(max_operators)
+    out: list[str] = []
+    seen: set[str] = set()
+    for slot in P.build_schedule(available, fields, max(1, int(n)), seed=seed, mode=mode):
+        primary = field_by.get(slot["field"])
+        secondary = field_by.get(slot["partner"] or "") or primary
+        wrng = _WindowRng(rng, slot["windows"])
+        expr = _atlas_direct_expression(by_name[slot["operator"]], primary, secondary, available, reducers, wrng)
+        if not expr:
+            continue
+        # Optionally add one helper from a different family that suits this field's data.
+        ops = _operators_in(expr)
+        helpers = [h for h in slot["companions"] if h in _PLAN_WRAPPERS and h not in ops]
+        if helpers and len(ops) < max_ops and rng.random() < .65:
+            h = rng.choice(helpers)
+            expr = _PLAN_WRAPPERS[h].format(x=expr, g=rng.choice(_ATLAS_GROUPS), w=rng.choice(slot["windows"]))
+            ops = ops + [h]
+        if expr not in seen and len(ops) <= max_ops:
+            seen.add(expr); out.append(expr)
+    return out
+
+
 def _operator_atlas_proposals(fields: list[dict], mode: str, max_operators: int, n: int, seed: int = 731) -> list[str]:
     """Generate candidates across the *complete* available REGULAR Operator Atlas.
 
-    `max_operators` is a ceiling, not a target: the pool deliberately contains 1..N operator
-    structures. Fields and target operators are rotated before reuse, then normal ACE validation
-    removes anything whose live BRAIN signature/type contract is not satisfied.
+    The operator plan pairs each field with operators that fit its data nature (values, counts,
+    sparse events, vectors) and data family (analyst, fundamental, price-volume, news, options,
+    model). Every operator family is visited and no compatible operator repeats before the rest
+    have been used. `max_operators` is a ceiling: candidates have one to N operators.
     """
     import random
     rng = random.Random(int(seed or 0) ^ 0xA710)
     catalog = [x for x in _regular_operator_catalog() if str(x.get("scope") or "REGULAR").upper() == "REGULAR"]
     if not catalog or not fields:
         return []
-    available = {str(x.get("name") or "") for x in catalog}
-    reducers = [x for x in sorted(available) if x.startswith("vec_")]
-    wrappers = [x for x in ("rank", "zscore", "ts_rank", "ts_zscore", "ts_mean", "ts_delta", "ts_decay_linear", "group_neutralize") if x in available]
-    ops = list(catalog); rng.shuffle(ops)
-    field_order = list(fields); rng.shuffle(field_order)
-    target = max(int(n or 0), len(ops), len(field_order))
-    out: list[str] = []
-    seen: set[str] = set()
+    target = max(int(n or 0), len(catalog), len(fields))
+    out = _plan_expressions(fields, mode, max_operators, target * 2, seed=rng.getrandbits(32))
+    # Deeper variants of the same ideas keep 1..N operator structures in the pool.
     max_ops = _clamp_ops(max_operators)
-
-    for i in range(target * 3):
-        op = ops[i % len(ops)]
-        primary = field_order[i % len(field_order)]
-        if mode == "multi" and len(field_order) > 1:
-            secondary = field_order[(i + 1 + (i // max(1, len(field_order)))) % len(field_order)]
-            if secondary is primary:
-                secondary = field_order[(i + 1) % len(field_order)]
-        else:
-            secondary = primary
-        expr = _atlas_direct_expression(op, primary, secondary, available, reducers, rng)
-        if not expr:
+    from app.generation import operator_plan as P
+    deeper = []
+    for expr in out[:target]:
+        if len(_operators_in(expr)) >= max_ops:
             continue
-        variants = [expr]
-        current = expr
-        used = set(_operators_in(current))
-        # Add progressively deeper variants; this is why max_operators=4 means candidates can have
-        # one, two, three OR four operators instead of being forced to exactly four.
-        for depth in range(2, max_ops + 1):
-            choices = [w for w in wrappers if w not in used]
-            if not choices:
-                break
-            wrap = choices[(i + depth) % len(choices)]
-            if wrap in {"rank", "zscore"}:
-                current = f"{wrap}({current})"
-            elif wrap in {"ts_rank", "ts_zscore", "ts_mean", "ts_delta"}:
-                current = f"{wrap}({current}, {rng.choice(_ATLAS_WINDOWS)})"
-            elif wrap == "ts_decay_linear":
-                current = f"ts_decay_linear({current}, {rng.choice((5,10,20,60))}, dense=false)"
-            elif wrap == "group_neutralize":
-                current = f"group_neutralize({current}, {rng.choice(_ATLAS_GROUPS)})"
-            used.add(wrap)
-            if len(_operators_in(current)) <= max_ops:
-                variants.append(current)
-        for candidate in variants:
-            if candidate not in seen and len(_operators_in(candidate)) <= max_ops:
-                seen.add(candidate); out.append(candidate)
-                if len(out) >= max(target * 4, target):
-                    return out
-    return out
+        wraps = [w for w in ("rank", "group_neutralize", "ts_decay_linear", "winsorize") if w not in _operators_in(expr)]
+        if wraps:
+            w = rng.choice(wraps)
+            deeper.append(_PLAN_WRAPPERS[w].format(x=expr, g=rng.choice(_ATLAS_GROUPS), w=rng.choice((5, 10, 20))))
+    return list(dict.fromkeys(out + deeper))[:max(target * 4, target)]
 
 # ── Adaptive proposal ensemble ──────────────────────────────────────────────────────
 
-def _grammar_proposals(fields: list[dict], mode: str, n: int, windows=(5,10,20,60,120)) -> list[str]:
-    """Deterministic typed baseline. It is intentionally simple: its value is being a
-    reproducible, non-LLM control arm whose downstream yield can be measured."""
-    out=[]
-    scalars=[]
-    for f in fields:
-        fid=str(f.get("id") or "").strip()
-        if not fid: continue
-        base=f"vec_avg({fid})" if str(f.get("type") or "MATRIX").upper()=="VECTOR" else fid
-        scalars.append(base)
-        for w in windows:
-            out.extend([f"rank(ts_delta({base}, {w}))",f"zscore(ts_mean({base}, {w}))",f"ts_rank({base}, {w})"])
-        out.extend([f"rank({base})",f"zscore({base})",f"-group_neutralize(ts_std_dev({base}, 20), subindustry)"])
-    if mode=="multi" and len(scalars)>=2:
-        for i,a in enumerate(scalars):
-            for b in scalars[i+1:]:
-                out.extend([f"subtract(rank({a}), rank({b}))",f"add(zscore({a}), zscore({b}))",
-                            f"group_neutralize(subtract(ts_rank({a}, 20), ts_rank({b}, 20)), subindustry)"])
-    return list(dict.fromkeys(out))[:max(n*4,n)]
+def _grammar_proposals(fields: list[dict], mode: str, n: int, windows=(5,10,20,60,120), seed: int | None = None,
+                       max_operators: int = 3) -> list[str]:
+    """Typed, data-aware baseline drawn from the operator plan.
+
+    It used to repeat five fixed operators for every field, which made large runs look like a few
+    operators over and over. Now each candidate's core operator fits the field's data nature and
+    family and rotates through every operator family; a fresh seed gives a fresh order each run.
+    """
+    import random
+    seed = random.SystemRandom().getrandbits(32) if seed is None else seed
+    return _plan_expressions(fields, mode, max_operators, max(n * 4, n), seed=seed)
 
 
 def _enumeration_proposals(fields: list[dict], mode: str, n: int) -> list[str]:
-    """Deterministically enumerate a bounded typed search space.
+    """Enumerate every data-compatible core operator for every field (one category window each).
 
-    This is deliberately distinct from the grammar arm: grammar samples a broad library of
-    motifs, while enumeration exhausts a small, reproducible one/two-hop neighborhood before
-    any adaptive or stochastic search. Validation remains the final authority on account-
-    specific operator signatures.
+    Deterministic and exhaustive over the compatible catalog rather than a five-operator
+    neighbourhood; validation remains the final authority on account-specific signatures.
     """
-    bases=[]
-    for f in sorted(fields,key=lambda x:str(x.get("id") or "")):
-        fid=str(f.get("id") or "").strip()
-        if not fid:continue
-        bases.append(f"vec_avg({fid})" if str(f.get("type") or "MATRIX").upper()=="VECTOR" else fid)
-    out=[]
-    windows=(5,10,20,60,120,252)
-    cs=("rank","zscore")
-    ts=("ts_rank","ts_zscore","ts_delta","ts_mean","ts_std_dev")
-    for base in bases:
-        for op in cs:out.append(f"{op}({base})")
-        for w in windows:
-            for op in ts:out.append(f"{op}({base}, {w})")
-            # two-hop typed compositions are enumerated in a stable order
-            out.extend([f"rank(ts_delta({base}, {w}))",f"zscore(ts_mean({base}, {w}))",
-                        f"group_neutralize(ts_zscore({base}, {w}), subindustry)"])
-    if mode=="multi" and len(bases)>=2:
-        for i,a in enumerate(bases):
-            for b in bases[i+1:]:
-                for w in (10,20,60):
-                    out.extend([f"subtract(ts_rank({a}, {w}), ts_rank({b}, {w}))",
-                                f"divide(zscore({a}), add(1, abs(zscore({b}))))",
-                                f"group_neutralize(subtract({a}, {b}), subindustry)"])
-    return list(dict.fromkeys(out))[:max(n*6,n)]
+    import random
+    from app.generation import operator_plan as P
+    catalog = [x for x in _regular_operator_catalog() if str(x.get("scope") or "REGULAR").upper() == "REGULAR"]
+    if not catalog or not fields:
+        return []
+    by_name = {str(x.get("name") or ""): x for x in catalog}
+    available = set(by_name)
+    reducers = [x for x in sorted(available) if x.startswith("vec_")]
+    ordered = sorted((f for f in fields if f.get("id")), key=lambda x: str(x.get("id")))
+    per_field = []
+    for i, f in enumerate(ordered):
+        prof = P.profile(f)
+        partner = ordered[(i + 1) % len(ordered)] if mode == "multi" and len(ordered) > 1 else f
+        rng = random.Random(i); rows = []
+        for name in sorted(available):
+            if not P.compatible(name, prof):
+                continue
+            expr = _atlas_direct_expression(by_name[name], f, partner, available, reducers, _WindowRng(rng, prof["windows"]))
+            if expr:
+                rows.append(expr)
+        per_field.append(rows)
+    # Interleave fields so a truncated list still covers every field.
+    out = [rows[k] for k in range(max(map(len, per_field), default=0)) for rows in per_field if k < len(rows)]
+    return list(dict.fromkeys(out))[:max(n * 6, n)]
 
 
 def _template_proposal_records(fields:list[dict], mode:str, max_operators:int, n:int)->list[dict]:
@@ -2164,7 +2259,9 @@ def run_generation_ensemble(*, mode, prompt, region, delay, instrument, universe
     if not experiment_id:
         try:experiment_id=xrepo.create_experiment("generation","Alpha Lab proposal ensemble",prompt,"balanced",{"proposals":n},{"region":region,"delay":delay,"universe":universe})
         except Exception:experiment_id=""
-    bandit=ThompsonBandit(arms,_proposal_prior(arms,region),seed=(hash((region,delay,universe,n)) & 0x7fffffff))
+    import random
+    run_seed=random.SystemRandom().getrandbits(32)   # every run explores afresh
+    bandit=ThompsonBandit(arms,_proposal_prior(arms,region),seed=run_seed & 0x7fffffff)
     allocations={a:0 for a in arms}
     # Guarantee deterministic control coverage, then let Thompson sampling allocate the remainder.
     allocations["typed_grammar"]=1
@@ -2177,12 +2274,13 @@ def run_generation_ensemble(*, mode, prompt, region, delay, instrument, universe
         try:
             llm=run_generation(mode=mode,prompt=prompt,region=region,delay=delay,instrument=instrument,universe=universe,
                 dataset_names=dataset_names,fields=fields,categories=categories,max_operators=max_operators,
-                n=max(2,allocations["llm"]*2),repair_rounds=repair_rounds,region_note=region_note,progress=progress,
-                raw_prompt=raw_prompt,economic_review=economic_review,economic_min=economic_min,allowed_operators=allowed_operators)
+                n=min(LLM_MAX_PER_RUN,max(2,int(allocations["llm"]*1.25))),repair_rounds=repair_rounds,region_note=region_note,progress=progress,
+                raw_prompt=raw_prompt,economic_review=economic_review,economic_min=economic_min,allowed_operators=allowed_operators,
+                seed=run_seed)
             pools["llm"]=list(llm.get("valid",[]));rejected.extend({**x,"source":"llm"} for x in llm.get("rejected",[]));provider=llm.get("provider") or provider;model=llm.get("model") or model
         except Exception as exc:
             rejected.append({"expr":"","issues":[f"LLM unavailable: {exc}"],"source":"llm"})
-    grammar=_grammar_proposals(fields,mode,max(n,allocations["typed_grammar"]*4))
+    grammar=_grammar_proposals(fields,mode,max(n,allocations["typed_grammar"]*4),seed=run_seed^0x5EED,max_operators=max_operators)
     pools["typed_grammar"]=grammar
     pools["enumeration"]=_enumeration_proposals(fields,mode,max(n,allocations["enumeration"]*6)) if allocations["enumeration"] else []
     template_records=_template_proposal_records(fields,mode,max_operators,max(1,allocations["template"]*3)) if allocations["template"] else []
@@ -2202,7 +2300,7 @@ def run_generation_ensemble(*, mode, prompt, region, delay, instrument, universe
         for expr in pools[arm]:
             if quota<=0:break
             if expr not in seen:seen.add(expr);selected.append(expr);source_of[expr]=arm;quota-=1
-    pool_target=max(n,min(240,max(n*3,n+12)))
+    pool_target=max(n*2,min(240,max(n*3,n+12)))
     positions={arm:0 for arm in arms}
     while len(selected)<pool_target:
         added=False
@@ -2242,6 +2340,17 @@ def run_generation_ensemble(*, mode, prompt, region, delay, instrument, universe
     policy=str(diversity_policy or "balanced").lower()
     if policy not in {"quality","balanced","novelty"}:policy="balanced"
     weight=0.0 if policy=="quality" else max(.65,float(novelty_pressure)) if policy=="novelty" else max(0.0,min(.75,float(novelty_pressure)))
+    from app.generation import operator_plan as P
+    field_ids={str(f.get("id")) for f in fields if f.get("id")}
+    coverage_meta={}
+    if policy!="quality" and valid:
+        # Coverage first: every core operator and family gets a turn before any repeats, exact idea
+        # repeats are dropped and ideas from earlier runs wait until new ones are exhausted.
+        try:old={k for k in previous_ideas(region)}
+        except Exception:old=set()
+        hashed={e:_idea_hash(P.idea_key(e,field_ids)) for e in valid}
+        valid,coverage_meta=P.coverage_select(valid,min(len(valid),max(n,int(n*1.5))),fields,seed=run_seed,
+                                               previous_ideas={P.idea_key(e,field_ids) for e,h in hashed.items() if h in old})
     try:
         from app.experiment_core.dna import build_alpha_dna
         from app.experiment_core.diversity import select_hybrid, diversity_report
@@ -2253,15 +2362,20 @@ def run_generation_ensemble(*, mode, prompt, region, delay, instrument, universe
             # proposal prior (parsimony + evidence-aware surrogate source bonus), never fake fitness.
             quality=1.0/(1.0+float(dna.get("call_count",0))/6.0)+(0.08 if source=="surrogate" else 0.0)
             prepared.append({"expression":expr,"vector":vec,"quality":quality})
-        chosen=select_hybrid(prepared,min(n,len(prepared)),score_key="quality",vector_key="vector",diversity_weight=weight)
-        valid=[x["expression"] for x in chosen]
+        if policy=="quality":
+            chosen=select_hybrid(prepared,min(n,len(prepared)),score_key="quality",vector_key="vector",diversity_weight=weight)
+            valid=[x["expression"] for x in chosen]
+        else:
+            valid=valid[:n]
         diversity_meta=diversity_report(valid)
     except Exception:
         valid=valid[:n];diversity_meta={"count":len(valid)}
-    progress(message=f"{len(valid)} validated proposals from {sum(1 for a in arms if pools[a])} search strategies")
+    try:record_ideas(region,valid,field_ids)
+    except Exception:pass
+    progress(message=f"{len(valid)} validated proposals · {len({o for e in valid for o in _operators_in(e)})} distinct operators from {sum(1 for a in arms if pools[a])} search strategies")
     return {"valid":valid,"rejected":rejected,"provider":provider,"model":model,"experiment_id":experiment_id,
             "allocations":allocations,"sources":{a:sum(1 for e in valid if source_of.get(e)==a) for a in arms},
-            "diversity_policy":policy,"novelty_pressure":weight,"diversity":diversity_meta,
+            "diversity_policy":policy,"novelty_pressure":weight,"diversity":diversity_meta,"operator_coverage":coverage_meta,
             "memory_policy":memory_mode,"memory_selection":memory_meta,
             "report":{"total":len(valid)+len(rejected),"valid":len(valid),"rejected":len(rejected)},
             "operators_used":sorted(set(op for e in valid for op in _operators_in(e))),
