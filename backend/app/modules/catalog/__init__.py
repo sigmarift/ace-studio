@@ -75,6 +75,26 @@ def global_category_start(req: GlobalCategoryReq):
     return {**plan, "job_id": jobs.submit("catalog-global-category", task)}
 
 
+class EnsureReq(BaseModel):
+    instrument: str = "EQUITY"
+    region: str
+    delay: int
+    universe: str
+    dataset_ids: list[str] = []
+    exact: bool = True
+
+
+@router.post("/ensure")
+def ensure(req: EnsureReq):
+    """Data Explorer on demand: discover this context, or fetch just the selected datasets' fields."""
+    plan = service.ensure_context(req.instrument, req.region, req.delay, req.universe, req.dataset_ids, req.exact)
+    if not plan["run_id"]:
+        return {**plan, "job_id": None}
+    run_id = int(plan["run_id"])
+    def task(progress, should_cancel): return service.execute(run_id, progress, should_cancel)
+    return {**plan, "job_id": jobs.submit("catalog-on-demand", task)}
+
+
 @router.post("/runs/{run_id}/start")
 def start(run_id: int):
     if not service.run_detail(run_id): raise HTTPException(404, "no such sync plan")

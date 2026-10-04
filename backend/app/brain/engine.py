@@ -601,6 +601,63 @@ def _fields_key(ids, region, universe, delay, itype, data_type, search):
     return f"{itype}|{region}|{universe}|{delay}|{data_type}|{search}|{','.join(sorted(ids))}"
 
 
+FIELD_PAGE_SIZE = 50
+
+
+def _throttled(response) -> int:
+    """Number of HTTP 429 responses the session's automatic retry absorbed for this request."""
+    history = getattr(getattr(getattr(response, "raw", None), "retries", None), "history", None) or ()
+    return sum(1 for h in history if getattr(h, "status", None) == 429)
+
+
+def fetch_dataset_fields(dataset_id: str, region="USA", universe="TOP3000", delay=1,
+                         instrument_type="EQUITY", count_only: bool = False) -> dict:
+    """Fetch one dataset's datafields for one exact context in a single pass.
+
+    ``ace_lib.get_datafields`` requests page 0 once to read ``count`` and again for its rows, so
+    every dataset cost one extra call (two calls for the majority that fit on one page). Page 0
+    carries both. ``count_only`` returns after page 0, which is enough to verify a field set.
+    Returns rows (id, description, type, coverage, dateCoverage, alphaCount, is_virgin,
+    dataset_id), the reported count, and request/throttle counters.
+    """
+    s = require_session()
+    region, delay, universe = valid_combo(instrument_type, region, delay, universe)
+    base = (f"{ace.brain_api_url}/data-fields?instrumentType={instrument_type}&region={region}"
+            f"&delay={int(delay)}&universe={universe}&dataset.id={dataset_id}&limit={FIELD_PAGE_SIZE}&offset=")
+    stats = {"requests": 0, "throttled": 0}
+
+    def page(offset: int) -> dict:
+        for attempt in range(5):
+            response = s.get(base + str(offset), headers={"Accept": "application/json;version=4.0"}, timeout=60)
+            stats["requests"] += 1; stats["throttled"] += _throttled(response)
+            response.raise_for_status()
+            body = response.json() if response.content else {}
+            if isinstance(body, dict) and "results" in body:
+                return body
+            time.sleep(2 * (attempt + 1))      # occasional body without results: same as ace_lib's retry
+        raise RuntimeError(f"BRAIN returned no datafield results for {dataset_id} at offset {offset}")
+
+    first = brain_call("datafields", page, 0)
+    count = int(first.get("count") or 0)
+    items = list(first.get("results") or [])
+    if not count_only:
+        for offset in range(FIELD_PAGE_SIZE, count, FIELD_PAGE_SIZE):
+            items.extend(brain_call("datafields", page, offset).get("results") or [])
+    rows, seen = [], set()
+    for item in items:
+        fid = str(item.get("id") or "").strip()
+        if not fid or fid in seen:
+            continue
+        seen.add(fid)
+        ds = item.get("dataset")
+        alpha_count = item.get("alphaCount")
+        rows.append({"id": fid, "description": item.get("description") or "", "type": item.get("type") or "MATRIX",
+                     "coverage": item.get("coverage"), "dateCoverage": item.get("dateCoverage"),
+                     "alphaCount": alpha_count, "is_virgin": alpha_count == 0,
+                     "dataset_id": (ds.get("id") if isinstance(ds, dict) else ds) or dataset_id})
+    return {"rows": [] if count_only else _json_safe(rows), "count": count, **stats}
+
+
 def fetch_fields(dataset_ids, region="USA", universe="TOP3000", delay=1,
                  instrument_type="EQUITY", data_type="ALL", search="", inter_dataset_sleep: float | None = None):
     import pandas as pd

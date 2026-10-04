@@ -76,15 +76,44 @@ export function DataExplorer() {
   // SQLite is the durable metadata source. Mount a previously fetched context immediately when
   // the user changes market coordinates, without spending another BRAIN request. The request id
   // prevents a slower response for the previous region from replacing the current region's rows.
+  // On-demand catalog: discover an unsynchronized market, or fetch just the selected datasets'
+  // fields, instead of waiting for an account-wide crawl.
+  const [onDemand,setOnDemand]=useState<{busy:boolean;message:string}>({busy:false,message:""});
+  const [datasetsTick,setDatasetsTick]=useState(0);
+  const [fieldsTick,setFieldsTick]=useState(0);
+  const discoveryTried=useRef(new Set<string>());
+  const fieldsTried=useRef(new Set<string>());
+  const ctxParams=()=>new URLSearchParams({instrument:R.ctx.instrument,region:R.ctx.region,delay:String(R.ctx.delay),universe:R.ctx.universe});
+  async function runEnsure(datasetIds:string[],label:string):Promise<boolean>{
+    setOnDemand({busy:true,message:label});
+    try{
+      const start=await api.post<any>("/catalog/ensure",{instrument:R.ctx.instrument,region:R.ctx.region,delay:R.ctx.delay,universe:R.ctx.universe,dataset_ids:datasetIds,exact:true});
+      if(start.error){toastErr(start.error);return false;}
+      if(!start.job_id)return true;
+      for(;;){
+        await new Promise(r=>setTimeout(r,1500));
+        const job=await api.get<any>(`/catalog/jobs/${start.job_id}`);
+        if(job.error&&!job.status){toastErr(job.error);return false;}
+        if(job.message)setOnDemand({busy:true,message:`${label} · ${job.message}`});
+        if(["done","error","failed","cancelled","interrupted"].includes(job.status)){
+          const ok=job.status==="done"&&job.result?.status!=="incomplete";
+          if(!ok)toastErr(job.error||"BRAIN did not return every requested dataset. Select it again to retry.");
+          return ok;
+        }
+      }
+    }finally{setOnDemand({busy:false,message:""});}
+  }
+  async function refreshDatasetStatus(){
+    const d=await api.get<{datasets:Dataset[];catalog?:any;error?:string}>(`/catalog/datasets?${ctxParams()}`);
+    if(!d.error){setCatalogScope(d.catalog||null);R.setDatasets(d.datasets||[]);}
+  }
+
   useEffect(() => {
     const requestId = ++datasetRequest.current;
     setBusyDs(true);
     R.setFields([]);
-    const q = new URLSearchParams({
-      instrument: R.ctx.instrument, region: R.ctx.region,
-      delay: String(R.ctx.delay), universe: R.ctx.universe,
-    });
-    api.get<{datasets:Dataset[];catalog?:any;error?:string}>(`/catalog/datasets?${q}`).then((d) => {
+    const key=contextKey;
+    api.get<{datasets:Dataset[];catalog?:any;error?:string}>(`/catalog/datasets?${ctxParams()}`).then(async (d) => {
       if (requestId !== datasetRequest.current) return;
       setBusyDs(false);
       if (d.error) return;
@@ -92,10 +121,33 @@ export function DataExplorer() {
       R.setDatasets(d.datasets || []);
       const present=new Set((d.datasets||[]).map(x=>x.id));
       R.setSelDatasets(R.selDatasets.filter(id=>present.has(id)));
+      // Not discovered yet: one discovery request makes this market browsable in seconds.
+      if(!d.catalog?.datasets_ready&&!discoveryTried.current.has(key)){
+        discoveryTried.current.add(key);
+        if(await runEnsure([],`Discovering datasets for ${R.ctx.region} D${R.ctx.delay} ${R.ctx.universe}`)&&requestId===datasetRequest.current)setDatasetsTick(t=>t+1);
+      }
     });
   // setDatasets is a stable React state setter exposed by the shared store.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [contextKey]);
+  }, [contextKey,datasetsTick]);
+
+  // Selected datasets without fields here (or with fields reused from a larger universe) are
+  // fetched for this exact market automatically, then remounted.
+  const pendingFetch=R.selDatasets.filter(id=>{const d=R.datasets.find(x=>x.id===id) as any;return d&&d.field_status!=="ready";});
+  async function fetchSelectedFields(ids:string[]){
+    if(!ids.length||onDemand.busy)return;
+    ids.forEach(id=>fieldsTried.current.add(`${contextKey}|${id}`));
+    const ok=await runEnsure(ids,`Fetching fields for ${ids.length} dataset${ids.length===1?"":"s"}`);
+    await refreshDatasetStatus();
+    if(ok){ids.forEach(id=>mountedFields.current.byDs.delete(id));setFieldsTick(t=>t+1);}
+  }
+  useEffect(()=>{
+    const ids=pendingFetch.filter(id=>!fieldsTried.current.has(`${contextKey}|${id}`));
+    if(!ids.length||onDemand.busy||!catalogScope?.datasets_ready)return;
+    const timer=window.setTimeout(()=>void fetchSelectedFields(ids),500);
+    return()=>window.clearTimeout(timer);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  },[pendingFetch.join("|"),contextKey,onDemand.busy,catalogScope?.datasets_ready]);
 
   useEffect(() => {
     api.get<any>("/catalog/health").then((d) => {
@@ -181,14 +233,15 @@ export function DataExplorer() {
         // Update once per dataset and yield to the browser so paint/input events are never starved.
         const mounted=publish();
         setMountProgress({done:alreadyMounted+i+1,total:selected.length,mounted,perDataset});
-        await new Promise<void>((resolve)=>requestAnimationFrame(()=>resolve()));
+        // Yield for paint; the timer keeps mounting going while the tab is in the background (rAF pauses there).
+        await new Promise<void>((resolve)=>{const frame=requestAnimationFrame(()=>resolve());window.setTimeout(()=>{cancelAnimationFrame(frame);resolve();},100);});
       }
       if(!cancelled&&requestId===fieldRequest.current)setBusyF(false);
     })();
     return()=>{cancelled=true};
   // selFields is read only to drop selections of unmounted datasets; it must not trigger remounts.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [R.selDatasets.join("|"),contextKey]);
+  }, [R.selDatasets.join("|"),contextKey,fieldsTick]);
 
   // ── dataset list (text filter + category + coverage/value floors) ───────────────────
   const dsCategories = useMemo(() => [...new Set([...catalogCategories, ...R.datasets.map((d) => catOf(d)).filter(Boolean)])].sort(), [R.datasets,catalogCategories]);
@@ -311,7 +364,7 @@ export function DataExplorer() {
             <select value={R.ctx.universe} onChange={(e) => R.setCtx({ universe: e.target.value })}>
               {universes.map((u) => <option key={u}>{u}</option>)}
             </select></label>
-          <div className={`catalog-source ${catalogScope?.datasets_ready?"ready":"missing"}`}><b>{busyDs?<><span className="spin"/> Loading catalog…</>:catalogScope?.datasets_ready?`${R.datasets.length} synchronized datasets`:"Catalog required for this market"}</b>{catalogScope?.errors?.length?<span className="badge bad">sync failed</span>:null}<button className="catalog-open-btn" onClick={()=>nav("/catalog")}>{catalogScope?.datasets_ready?"Manage catalog":"Synchronize market"}<span>→</span></button></div>
+          <div className={`catalog-source ${catalogScope?.datasets_ready?"ready":"missing"}`}><b>{busyDs?<><span className="spin"/> Loading catalog…</>:onDemand.busy?<><span className="spin"/> {onDemand.message}</>:catalogScope?.datasets_ready?`${R.datasets.length} synchronized datasets`:"Datasets not discovered for this market"}</b>{catalogScope?.errors?.length?<span className="badge bad">sync failed</span>:null}<button className="catalog-open-btn" onClick={()=>nav("/catalog")}>{catalogScope?.datasets_ready?"Manage catalog":"Synchronize market"}<span>→</span></button></div>
         </div>
       </div>
 
@@ -341,6 +394,7 @@ export function DataExplorer() {
             <input placeholder="filter id / name / category" value={dsFilter}
               onChange={(e) => setDsFilter(e.target.value)} style={{ maxWidth: 180, marginLeft: "auto" }} />
             <span className="mut">{busyF?<><span className="spin"/> Mounting {mountProgress.done}/{mountProgress.total} · {mountProgress.mounted.toLocaleString()} fields</>:mountProgress.total>1?`Lightweight mount · ${mountProgress.mounted.toLocaleString()} fields`:"Local catalog"}</span>
+            {pendingFetch.length?<button className="btn ghost sm" disabled={onDemand.busy} title="Fetch these datasets' fields for this exact region, delay and universe" onClick={()=>void fetchSelectedFields(pendingFetch)}>{onDemand.busy?<span className="spin"/>:null}Fetch fields for {pendingFetch.length} selected</button>:null}
           </div>
           <>
             <div className="dx-filters wrap">
@@ -371,7 +425,7 @@ export function DataExplorer() {
                     <td><input type="checkbox" checked={R.selDatasets.includes(d.id)} onChange={() => toggleDs(d.id)} /></td>
                     <td title={d.description || d.name || d.id}><code>{d.id}</code>
                       {catOf(d) ? <span className="cat-tag" title="category">{catOf(d)}</span> : null}
-                      <span className={`cat-tag ${d.fields_ready?"ready":"missing"}`} title={d.fields_ready?"Saved fields are available for this market context":"Dataset is known but fields have not been fetched for this market context"}>{d.fields_ready?"fields ready":"fields missing"}</span>
+                      <span className={`cat-tag ${d.fields_ready?"ready":"missing"}`} title={(d as any).field_status==="inferred"?"Field list verified against a larger universe of this region; exact coverage and alpha counts load when you select it":d.fields_ready?"Saved fields are available for this market context":"Select it to fetch its fields for this market"}>{(d as any).field_status==="inferred"?"fields reused":d.fields_ready?"fields ready":"fields missing"}</span>
                       <div className="mut sub">{(d.name || d.description || "").slice(0, 46)}</div></td>
                     <td>{d.valueScore == null ? "—" : Math.round(Number(d.valueScore))}</td><td>{d.alphaCount ?? "—"}</td>
                   </tr>))}</tbody></table>}
@@ -409,7 +463,7 @@ export function DataExplorer() {
             <NumberInput min={1} fallback={50} value={sampleN} onChange={setSampleN} style={{ width: 64 }} />
           </div>
           <div className="panel-scroll">
-            {!R.fields.length ? <div className="empty">Select synchronized datasets to mount their saved fields. If none appear, sync fields for this context in Data Catalog.</div> :
+            {!R.fields.length ? <div className="empty">Select datasets to mount their fields. Fields not yet stored for this market are fetched automatically when you select a dataset.</div> :
               !shownFields.length ? <div className="empty">No fields match the filter.</div> :
                 <table><thead><tr><th></th><th>field</th><th>type / unit</th><th>history / quality</th><th>alphas</th></tr></thead>
                   <tbody>{renderedFields.map((f) => {

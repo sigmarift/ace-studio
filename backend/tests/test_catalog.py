@@ -13,6 +13,15 @@ def isolated_catalog(monkeypatch, tmp_path):
     monkeypatch.setattr(service, "SessionLocal", sessions)
 
 
+def use_field_fetcher(monkeypatch, fetch_fields):
+    """Adapt a legacy DataFrame-returning mock to the catalog's single-pass field fetcher."""
+    def adapter(dataset_id, count_only=False, **kwargs):
+        df, _ = fetch_fields([dataset_id], **kwargs)
+        rows = [] if df is None or getattr(df, "empty", True) else df.to_dict(orient="records")
+        return {"rows": [] if count_only else rows, "count": len(rows), "requests": 1, "throttled": 0}
+    monkeypatch.setattr(service.engine, "fetch_dataset_fields", adapter)
+
+
 def test_catalog_preserves_full_descriptions_and_context(monkeypatch, tmp_path):
     isolated_catalog(monkeypatch, tmp_path)
     long_description = "earnings revisions " * 100
@@ -84,7 +93,7 @@ def test_global_category_sync_discovers_then_fetches_category_first(monkeypatch,
         field_order.append(did)
         return pd.DataFrame([{"id": f"{did}_field", "dataset_id": did, "type": "MATRIX"}]), None
 
-    monkeypatch.setattr(service.engine, "fetch_fields", fetch_fields)
+    use_field_fetcher(monkeypatch, fetch_fields)
     planned = service.plan_global_category({"refresh_mode": "all", "stale_days": 30, "sync_speed": "safe"})
     progress_events = []
     result = service.execute(planned["run_id"], lambda **kw: progress_events.append(kw), lambda: False)
@@ -150,7 +159,7 @@ def test_global_category_sync_includes_fresh_contexts_when_other_regions_need_di
     def fetch_fields(dataset_ids, **kwargs):
         did = dataset_ids[0]; fields.append(did)
         return pd.DataFrame([{"id": f"{did}_field", "dataset_id": did, "type": "MATRIX"}]), None
-    monkeypatch.setattr(service.engine, "fetch_fields", fetch_fields)
+    use_field_fetcher(monkeypatch, fetch_fields)
 
     planned = service.plan_global_category({"refresh_mode": "missing", "sync_speed": "safe"})
     assert planned["initial_requests"] == 1
@@ -186,7 +195,7 @@ def test_global_category_sync_can_fetch_only_selected_categories(monkeypatch, tm
         fetched.append(did)
         return pd.DataFrame([{"id": f"{did}_field", "dataset_id": did, "type": "MATRIX"}]), None
 
-    monkeypatch.setattr(service.engine, "fetch_fields", fetch_fields)
+    use_field_fetcher(monkeypatch, fetch_fields)
     planned = service.plan_global_category({"refresh_mode": "all", "categories": ["alpha"], "sync_speed": "safe"})
     assert planned["mode"] == "global-category-selected"
     assert planned["selected_categories"] == ["alpha"]
@@ -222,7 +231,7 @@ def test_global_category_discovery_only_finds_categories_without_fetching_fields
     def should_not_fetch(*args, **kwargs):
         raise AssertionError("discovery-only mode must not download datafields")
 
-    monkeypatch.setattr(service.engine, "fetch_fields", should_not_fetch)
+    use_field_fetcher(monkeypatch, should_not_fetch)
     planned = service.plan_global_category({"refresh_mode": "all", "discover_only": True})
     assert planned["mode"] == "global-category-discovery"
     result = service.execute(planned["run_id"], lambda **kw: None, lambda: False)
@@ -263,7 +272,7 @@ def test_catalog_adaptive_speed_parallelizes_field_downloads_within_category(mon
             with lock:
                 active -= 1
 
-    monkeypatch.setattr(service.engine, "fetch_fields", fetch_fields)
+    use_field_fetcher(monkeypatch, fetch_fields)
     planned = service.plan_global_category({"refresh_mode": "all", "sync_speed": "adaptive"})
     result = service.execute(planned["run_id"], lambda **kw: None, lambda: False)
 
@@ -365,7 +374,7 @@ def test_regional_discovery_uses_shared_adaptive_parallelism_and_enqueues_fields
         return pd.DataFrame([{"id": f"{did}_f", "dataset_id": did, "type": "MATRIX"}]), None
 
     monkeypatch.setattr(service.engine, "get_datasets", get_datasets)
-    monkeypatch.setattr(service.engine, "fetch_fields", fetch_fields)
+    use_field_fetcher(monkeypatch, fetch_fields)
     keys = ["EQUITY|USA|1|TOP3000", "EQUITY|USA|1|TOP1000", "EQUITY|USA|1|TOP500"]
     planned = service.plan({"contexts": keys, "include_fields": True, "refresh_mode": "all", "sync_speed": "adaptive"})
     result = service.execute(planned["run_id"], lambda **kw: None, lambda: False)
