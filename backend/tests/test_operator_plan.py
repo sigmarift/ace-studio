@@ -92,3 +92,24 @@ def test_economic_review_minimum_score_is_applied(monkeypatch):
     kept, dropped = g._economic_review(["rank(close)", "zscore(close)", "sign(close)"], FIELDS, "USA", 1, "EQUITY",
                                        chain=[object()], min_score=3)
     assert kept == ["rank(close)"] and [e for e, _ in dropped] == ["zscore(close)", "sign(close)"]
+
+
+def test_alpha_lab_builds_full_depth_without_repeating_helpers():
+    from collections import Counter
+    for depth in (2, 3, 4):
+        pool = g._grammar_proposals(FIELDS, "single", 400, seed=21, max_operators=depth, fill=True) \
+            + g._enumeration_proposals(FIELDS, "single", 400)
+        valid = [r["expr"] for r in g.validate_expressions(pool, FIELDS, depth, False)["results"] if r["ok"]]
+        chosen, _ = P.coverage_select(valid, 300, FIELDS, seed=2, target_ops=depth)
+        assert all(len(g._operators_in(e)) == depth for e in chosen)
+        share = Counter(o for e in chosen for o in set(g._operators_in(e)))
+        assert max(share.values()) / len(chosen) <= .10          # no helper dominates the batch
+        assert share["ts_delay"] / len(chosen) <= .12            # was ~21% before; depends on catalog size
+
+
+def test_llm_prompt_asks_for_exact_operator_count(monkeypatch):
+    from app.operators.offline_seed import dataframe
+    monkeypatch.setattr(g.engine, "operators_df", lambda: dataframe("REGULAR"))
+    prompt = g.build_prompt(mode="single", prompt="", region="USA", delay=1, instrument="EQUITY", universe="TOP3000",
+                            dataset_names=[], fields=FIELDS, categories={}, max_operators=3, n=10, region_note="")
+    assert "Use EXACTLY 3 operators" in prompt and "use fewer when sufficient" not in prompt

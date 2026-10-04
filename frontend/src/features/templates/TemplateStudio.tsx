@@ -3,6 +3,7 @@ import { useNavigate } from "react-router-dom";
 import { api } from "../../lib/api";
 import { useResearch } from "../../lib/store";
 import { usePersistentState } from "../../lib/persist";
+import { LedgerPager, LEDGER_PAGE_SIZE } from "../../components/LedgerPager";
 import { NumberInput } from "../../lib/NumberInput";
 import { useToast } from "../../lib/toast";
 import "./templates.css";
@@ -62,7 +63,17 @@ export function TemplateStudio() {
   const [maxFields, setMaxFields] = usePersistentState("tpl:maxfields", 0);   // 0 = use every selected field
   const [comboStrategy, setComboStrategy] = usePersistentState("tpl:comboStrategy", "diverse_random");
   const [comboSeed, setComboSeed] = usePersistentState("tpl:comboSeed", 731);
-  const [out, setOut] = usePersistentState<any | null>("tpl:out", null);
+  // Large previews (thousands of expansions) are kept in memory only: writing megabytes to
+  // localStorage on every preview blocked the page. Small results still survive navigation.
+  const [out, setOutState] = useState<any | null>(() => { try { return JSON.parse(localStorage.getItem("ace2:tpl:out") || "null"); } catch { return null; } });
+  const setOut = (value: any | null) => {
+    setOutState(value); setResultPage(0);
+    try {
+      if (value && (value.results?.length || 0) <= 2000) localStorage.setItem("ace2:tpl:out", JSON.stringify(value));
+      else localStorage.removeItem("ace2:tpl:out");
+    } catch { /* storage full or unavailable: keep the in-memory result */ }
+  };
+  const [resultPage, setResultPage] = useState(0);
   const [savedTemplates,setSavedTemplates]=useState<any[]>([]);
   const [selectedAsset,setSelectedAsset]=useState<any|null>(null);
   const [templateIntel,setTemplateIntel]=useState<any|null>(null);
@@ -378,11 +389,12 @@ export function TemplateStudio() {
         </div>
         <div className="tpl-body flush">
           {!out ? <div className="empty">Select fields, write a template, and Preview. VECTOR fields fan out across your vec_* choices; multi-field takes a bounded product.</div> :
+            <><LedgerPager total={out.results.length} page={Math.min(resultPage, Math.max(0, Math.ceil(out.results.length / LEDGER_PAGE_SIZE) - 1))} onPage={setResultPage} />
             <table><thead><tr><th></th><th>Expansion</th><th>Issues</th></tr></thead>
-              <tbody>{out.results.map((r: any, i: number) => (
+              <tbody>{out.results.slice(resultPage * LEDGER_PAGE_SIZE, (resultPage + 1) * LEDGER_PAGE_SIZE).map((r: any, i: number) => (
                 <tr key={i}><td><span className={"badge " + (r.ok ? "ok" : "bad")}>{r.ok ? "ok" : "rej"}</span></td>
                   <td><code style={{ fontSize: 11 }}>{r.expr}</code></td>
-                  <td className="mut" style={{ fontSize: 11 }}>{(r.issues || []).join(", ")}</td></tr>))}</tbody></table>}
+                  <td className="mut" style={{ fontSize: 11 }}>{(r.issues || []).join(", ")}</td></tr>))}</tbody></table></>}
         </div>
       </div>
       </div>

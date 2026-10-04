@@ -227,7 +227,9 @@ def plan_block(slots: list[dict], max_operators: int) -> str:
                      f"{s['operator']} ({FAMILY_LABELS[s['family']]}); windows {'/'.join(map(str, s['windows']))}{helpers}")
     return ("\n=== OPERATOR PLAN FOR THIS BATCH (mandatory) ===\n"
             "Write expression i around slot i: use that field and make the listed core operator central to the idea. "
-            f"Add other operators only when they serve the idea (at most {max_operators} in total). The plan spans every "
+            f"Build each expression with EXACTLY {max_operators} operators: the core plus supporting operators that serve "
+            "the idea. Vary the supporting operators across the batch too - do not keep adding the same ones (e.g. rank, "
+            "ts_delay, group_neutralize). The plan spans every "
             "operator family on purpose — do not swap in rank/ts_rank/zscore/ts_mean/ts_delta unless they are the "
             "assigned core. Each expression must state ONE clear, distinct economic idea; never restate an idea with "
             "different windows or a cosmetic wrapper.\n" + "\n".join(lines) + "\n")
@@ -256,7 +258,7 @@ def idea_key(expr: str, field_ids: set[str]) -> str:
 
 
 def coverage_select(expressions: list[str], n: int, fields: list[dict], *, seed: int,
-                    previous_ideas: set[str] | None = None) -> tuple[list[str], dict]:
+                    previous_ideas: set[str] | None = None, target_ops: int | None = None) -> tuple[list[str], dict]:
     """Choose *n* expressions maximising distinct operators, families and fields.
 
     Exact idea repeats within the batch are removed; ideas generated in earlier runs are used only
@@ -292,19 +294,27 @@ def coverage_select(expressions: list[str], n: int, fields: list[dict], *, seed:
         for fam in fam_order:
             if by_fam[fam]:
                 cores.append(by_fam[fam].pop())
-    field_count = Counter(); chosen = []
-    for fresh_only in (True, False):
+    field_count = Counter(); op_count = Counter(); chosen = []
+    # With a requested depth, full-depth candidates across every core operator come before any
+    # shorter one; within each pass, ideas from earlier runs wait until new ones run out.
+    passes = [(True, True), (True, False), (False, True), (False, False)] if target_ops else [(False, True), (False, False)]
+    for depth_only, fresh_only in passes:
         while len(chosen) < n:
             progressed = False
             for core in cores:
                 group = groups[core]
                 if not group or len(chosen) >= n:
                     continue
-                window = [r for r in group[:24] if not (fresh_only and r["old"])]
+                window = [r for r in group if not (fresh_only and r["old"])
+                          and not (depth_only and len(r["ops"]) != target_ops)][:48]
                 if not window:
                     continue
-                pick = min(window, key=lambda r: (sum(field_count[f] for f in r["fields"]), r["tie"]))
-                group.remove(pick); chosen.append(pick["expr"]); field_count.update(pick["fields"]); progressed = True
+                # Requested depth first, then the least-repeated operators overall, then field balance.
+                pick = min(window, key=lambda r: (abs(len(r["ops"]) - target_ops) if target_ops else 0,
+                                                  sum(op_count[o] for o in r["ops"]),
+                                                  sum(field_count[f] for f in r["fields"]), r["tie"]))
+                group.remove(pick); chosen.append(pick["expr"]); field_count.update(pick["fields"]); op_count.update(pick["ops"])
+                progressed = True
             if not progressed:
                 break
     used = {o for e in chosen for o in _operators_in(e)}
