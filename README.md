@@ -1,4 +1,4 @@
-> Latest release: **v2.4.2 No-Osmosis** — [Operator diversity and data-aware AutoPilot](docs/RELEASE_2.4.2.md).
+> Latest release: **v2.4.3 No-Osmosis** — [Fast catalog: on-demand fields and cheaper crawls](docs/RELEASE_2.4.3.md).
 
 ## AutoPilot improvements
 

@@ -510,19 +510,128 @@ def _coalesced_remote(key: tuple, fetcher) -> tuple[dict, bool]:
     return future.result(), not owner
 
 
+REUSE_MARK = "reused:"   # task.error prefix: field list verified by count against another universe
+
+
+def _primary_contexts(db) -> set[str]:
+    """Per instrument/region/delay, the universe with the most datasets (field lists are fetched there first)."""
+    rows = db.execute(select(M.DatasetAvailability.instrument, M.DatasetAvailability.region, M.DatasetAvailability.delay,
+        M.DatasetAvailability.universe, func.count()).where(M.DatasetAvailability.available == True)  # noqa: E712
+        .group_by(M.DatasetAvailability.instrument, M.DatasetAvailability.region, M.DatasetAvailability.delay,
+                  M.DatasetAvailability.universe)).all()
+    best: dict[tuple, tuple] = {}
+    for instrument, region, delay, universe, n in rows:
+        group = (instrument, region, int(delay))
+        if group not in best or (n, universe) > best[group]:
+            best[group] = (n, universe)
+    return {_ctx(*group, universe) for group, (_, universe) in best.items()}
+
+
+def _field_donor(db, context_key: str, dataset_id: str) -> dict | None:
+    """An exactly fetched field list for the same dataset in another universe of the same region/delay."""
+    instrument, region, delay, universe = _parse_ctx(context_key)
+    prefix = f"{instrument}|{region}|{int(delay)}|"
+    tasks = db.scalars(select(M.CatalogSyncTask).where(M.CatalogSyncTask.kind == "fields",
+        M.CatalogSyncTask.target_id == str(dataset_id), M.CatalogSyncTask.status == "complete",
+        M.CatalogSyncTask.context_key.like(prefix + "%"), M.CatalogSyncTask.context_key != context_key)
+        .order_by(desc(M.CatalogSyncTask.records), desc(M.CatalogSyncTask.updated_at))).all()
+    for task in tasks:
+        if str(task.error or "").startswith(REUSE_MARK):
+            continue        # only donate exact downloads, never a copy of a copy
+        ids = _field_ids_for_dataset_context(db, str(task.context_key), dataset_id)
+        if ids:
+            return {"donor_key": str(task.context_key), "donor_count": len(ids)}
+    return None
+
+
+def _copy_field_availability(donor_key: str, context_key: str, dataset_id: str) -> int:
+    """Mirror a verified donor field list into another universe (coverage figures are the donor's)."""
+    instrument, region, delay, universe = _parse_ctx(context_key)
+    d_instrument, d_region, d_delay, d_universe = _parse_ctx(donor_key)
+    now = time.time()
+    with SessionLocal() as db:
+        donors = db.scalars(select(M.FieldAvailability).join(M.FieldConcept, M.FieldConcept.field_id == M.FieldAvailability.field_id)
+            .where(M.FieldConcept.dataset_id == str(dataset_id), M.FieldAvailability.instrument == d_instrument,
+                   M.FieldAvailability.region == d_region, M.FieldAvailability.delay == int(d_delay),
+                   M.FieldAvailability.universe == d_universe, M.FieldAvailability.available == True)).all()  # noqa: E712
+        ids = [x.field_id for x in donors]
+        existing = {x.field_id: x for x in db.scalars(select(M.FieldAvailability).where(
+            M.FieldAvailability.field_id.in_(ids), M.FieldAvailability.instrument == instrument,
+            M.FieldAvailability.region == region, M.FieldAvailability.delay == int(delay),
+            M.FieldAvailability.universe == universe)).all()} if ids else {}
+        for src in donors:
+            a = existing.get(src.field_id)
+            if not a:
+                a = M.FieldAvailability(field_id=src.field_id, instrument=instrument, region=region,
+                                        delay=int(delay), universe=universe); db.add(a)
+            a.coverage = src.coverage; a.date_coverage = src.date_coverage; a.alpha_count = src.alpha_count
+            a.is_virgin = src.is_virgin; a.available = True; a.last_verified = now
+        db.commit()
+    return len(donors)
+
+
+def _with_donor(db, info: dict, scope: dict) -> dict:
+    """Attach a reuse donor unless this run asks for exact per-universe figures."""
+    if scope.get("exact_fields"):
+        return info
+    donor = _field_donor(db, info["key"], str(info["target"]))
+    return {**info, **donor} if donor else info
+
+
 def _fetch_field_remote(info: dict) -> dict:
-    """Network-only part of a catalog field task, deduplicated across concurrent catalog jobs."""
+    """Network-only part of a catalog field task, deduplicated across concurrent catalog jobs.
+
+    With a donor (same dataset already fetched in another universe of this region/delay) one
+    count request verifies the field list; equal counts reuse it instead of paging every field
+    again. Different counts fall through to a full fetch.
+    """
     instrument, region, delay, universe = _parse_ctx(info["key"])
-    remote_key = ("fields", instrument, region, int(delay), universe, str(info["target"]))
+    remote_key = ("fields", instrument, region, int(delay), universe, str(info["target"]), bool(info.get("donor_key")))
     def fetch():
+        requests = throttled = 0
         try:
-            df, _ = engine.fetch_fields([info["target"]], region=region, universe=universe, delay=delay,
-                instrument_type=instrument, data_type="ALL", search="", inter_dataset_sleep=0.0)
-            return {"rows": _field_rows(df), "error": ""}
+            if info.get("donor_key"):
+                probe = engine.fetch_dataset_fields(info["target"], region=region, universe=universe, delay=delay,
+                                                    instrument_type=instrument, count_only=True)
+                requests += probe["requests"]; throttled += probe["throttled"]
+                if probe["count"] == int(info.get("donor_count") or -1):
+                    return {"rows": [], "reuse_from": info["donor_key"], "count": probe["count"],
+                            "requests": requests, "throttled": throttled, "error": ""}
+            full = engine.fetch_dataset_fields(info["target"], region=region, universe=universe, delay=delay,
+                                               instrument_type=instrument)
+            return {"rows": full["rows"], "count": full["count"], "requests": requests + full["requests"],
+                    "throttled": throttled + full["throttled"], "error": ""}
         except Exception as exc:  # noqa: BLE001
-            return {"rows": [], "error": str(exc).splitlines()[0][:500]}
+            return {"rows": [], "error": str(exc).splitlines()[0][:500], "requests": requests, "throttled": throttled}
     payload, coalesced = _coalesced_remote(remote_key, fetch)
     return {**info, **payload, "coalesced": coalesced}
+
+
+def _store_field_result(result: dict) -> int:
+    """Persist one field task result (fetched rows or a verified reuse). Returns record count."""
+    instrument, region, delay, universe = _parse_ctx(result["key"])
+    note = ""
+    if result.get("reuse_from"):
+        count = _copy_field_availability(result["reuse_from"], result["key"], str(result["target"]))
+        note = f"{REUSE_MARK}{_parse_ctx(result['reuse_from'])[3]} (field count {result.get('count')} verified)"
+    else:
+        rows = result.get("rows") or []
+        ingest_fields(instrument, region, delay, universe, str(result["target"]), rows)
+        count = len(rows)
+    with SessionLocal() as db:
+        item = db.get(M.CatalogSyncTask, result["id"]); item.status = "complete" if count else "empty"
+        item.records = count; item.error = note; item.updated_at = time.time(); db.commit()
+    return count
+
+
+def _throttle_note(scope: dict, results: list[dict]) -> str:
+    waits = sum(int(r.get("throttled") or 0) for r in results)
+    scope["_requests"] = int(scope.get("_requests") or 0) + sum(int(r.get("requests") or 0) for r in results)
+    scope["_reused"] = int(scope.get("_reused") or 0) + sum(1 for r in results if r.get("reuse_from"))
+    if waits:
+        scope["_throttled"] = int(scope.get("_throttled") or 0) + waits
+        return f" · BRAIN asked us to wait {waits} time(s); honouring Retry-After"
+    return ""
 
 
 def _fetch_dataset_remote(info: dict, coverage_min: float, value_min: float) -> dict:
@@ -553,8 +662,25 @@ def execute(run_id: int, progress, should_cancel) -> dict:
         dataset_batch: list[dict] = []
         with SessionLocal() as db:
             run = db.get(M.CatalogSyncRun, run_id)
-            pending = db.scalars(select(M.CatalogSyncTask).where(M.CatalogSyncTask.run_id == run_id,
-                M.CatalogSyncTask.status.in_(["pending", "retry"])).order_by(M.CatalogSyncTask.id).limit(max(1, workers))).all()
+            window = db.scalars(select(M.CatalogSyncTask).where(M.CatalogSyncTask.run_id == run_id,
+                M.CatalogSyncTask.status.in_(["pending", "retry"])).order_by(M.CatalogSyncTask.id).limit(400)).all()
+            # Discovery first; then field lists for each region/delay's largest universe, so the other
+            # universes can verify and reuse them with one count request instead of full paging.
+            discovery = [x for x in window if x.kind == "datasets"]
+            if discovery:
+                pending = discovery[:max(1, workers)]
+            else:
+                primary = _primary_contexts(db)
+                ordered = sorted(window, key=lambda x: (str(x.context_key) not in primary, x.id))
+                if global_mode and ordered:
+                    # Keep the category-first order of global runs: stay inside the earliest category.
+                    first_cat = str(db.scalar(select(M.DatasetConcept.category).where(
+                        M.DatasetConcept.dataset_id == str(window[0].target_id or ""))) or "Uncategorized")
+                    targets = [str(x.target_id or "") for x in ordered]
+                    cats = {str(d): str(c or "Uncategorized") for d, c in db.execute(select(
+                        M.DatasetConcept.dataset_id, M.DatasetConcept.category).where(M.DatasetConcept.dataset_id.in_(targets))).all()}
+                    ordered = [x for x in ordered if cats.get(str(x.target_id or ""), "Uncategorized") == first_cat] or ordered
+                pending = ordered[:max(1, workers)]
             task = pending[0] if pending else None
             if not task:
                 if global_mode and include_fields:
@@ -600,8 +726,8 @@ def execute(run_id: int, progress, should_cancel) -> dict:
                 for item in candidate_tasks[:workers]:
                     item.status = "running"; item.attempts += 1; item.updated_at = time.time()
                     run.requests_used += 1
-                    field_batch.append({"id": item.id, "key": item.context_key, "target": item.target_id,
-                        "attempts": item.attempts, "category": cat_map.get(str(item.target_id or ""), "")})
+                    field_batch.append(_with_donor(db, {"id": item.id, "key": item.context_key, "target": item.target_id,
+                        "attempts": item.attempts, "category": cat_map.get(str(item.target_id or ""), "")}, scope))
                 used = run.requests_used
                 total = db.scalar(select(func.count()).select_from(M.CatalogSyncTask).where(
                     M.CatalogSyncTask.run_id == run_id)) or used
@@ -683,7 +809,6 @@ def execute(run_id: int, progress, should_cancel) -> dict:
             errors: list[str] = []
             # Apply fetched results deterministically by task id; only HTTP is concurrent.
             for result in sorted(results, key=lambda x: int(x["id"])):
-                instrument, region, delay, universe = _parse_ctx(result["key"])
                 error = str(result.get("error") or "")
                 if error:
                     errors.append(error)
@@ -691,18 +816,18 @@ def execute(run_id: int, progress, should_cancel) -> dict:
                         item = db.get(M.CatalogSyncTask, result["id"]); item.status = "retry" if int(result["attempts"]) < 3 else "error"
                         item.error = error; item.updated_at = time.time(); db.commit()
                     continue
-                rows = result.get("rows") or []
-                ingest_fields(instrument, region, delay, universe, str(result["target"]), rows)
-                with SessionLocal() as db:
-                    item = db.get(M.CatalogSyncTask, result["id"]); item.status = "complete" if rows else "empty"
-                    item.records = len(rows); item.error = ""; item.updated_at = time.time(); db.commit()
-            _update_sync_speed(scope, errors)
+                _store_field_result(result)
+            throttle = _throttle_note(scope, results)
+            # Absorbed 429s are the real speed limit: treat them like rate-limit errors for back-off.
+            _update_sync_speed(scope, errors + (["rate limit"] if throttle else []))
             with SessionLocal() as db:
                 run = db.get(M.CatalogSyncRun, run_id); run.scope_json = json.dumps(scope); run.updated_at = time.time(); db.commit()
             _, effective, _ = _sync_speed_state(scope)
+            reused = sum(1 for r in results if r.get("reuse_from"))
             progress(total=max(total, used), done=used, phase="categories" if global_mode else "fields",
                 category=category_label, sync_speed=mode, workers=effective,
-                message=(f"{prefix}parallel batch complete" + (f" · backing off to {effective} worker(s)" if errors and effective < workers else "")))
+                message=(f"{prefix}parallel batch complete" + (f" · {reused} reused from a larger universe" if reused else "")
+                         + throttle + (f" · backing off to {effective} worker(s)" if (errors or throttle) and effective < workers else "")))
             continue
 
         instrument, region, delay, universe = _parse_ctx(key)
@@ -743,12 +868,19 @@ def execute(run_id: int, progress, should_cancel) -> dict:
                         db.commit()
                 count = len(rows)
             else:
-                remote = _fetch_field_remote({"id": tid, "key": key, "target": target, "attempts": 1})
+                with SessionLocal() as db:
+                    info = _with_donor(db, {"id": tid, "key": key, "target": target, "attempts": 1}, scope)
+                remote = _fetch_field_remote(info)
                 if remote.get("error"): raise RuntimeError(remote["error"])
-                rows = remote.get("rows") or []; ingest_fields(instrument, region, delay, universe, target, rows); count = len(rows)
-            with SessionLocal() as db:
-                task = db.get(M.CatalogSyncTask, tid); task.status = "complete" if count else "empty"
-                task.records = count; task.error = ""; task.updated_at = time.time(); db.commit()
+                note = _throttle_note(scope, [remote])
+                _store_field_result(remote)
+                if note:
+                    _update_sync_speed(scope, ["rate limit"])
+                    progress(message=f"fields: {region} D{delay} {universe} · {target}{note}")
+            if kind == "datasets":
+                with SessionLocal() as db:
+                    task = db.get(M.CatalogSyncTask, tid); task.status = "complete" if count else "empty"
+                    task.records = count; task.error = ""; task.updated_at = time.time(); db.commit()
         except Exception as e:
             with SessionLocal() as db:
                 task = db.get(M.CatalogSyncTask, tid); task.status = "retry" if task.attempts < 3 else "error"
@@ -760,6 +892,53 @@ def execute(run_id: int, progress, should_cancel) -> dict:
             db.execute(__import__('sqlalchemy').update(M.CatalogSyncTask).where(M.CatalogSyncTask.run_id == run_id,
                 M.CatalogSyncTask.status == "running").values(status="retry")); db.commit()
     return run_detail(run_id)
+
+def _latest_field_tasks(db, context_key: str, dataset_ids: list[str]) -> dict[str, M.CatalogSyncTask]:
+    rows = db.scalars(select(M.CatalogSyncTask).where(M.CatalogSyncTask.kind == "fields",
+        M.CatalogSyncTask.context_key == context_key, M.CatalogSyncTask.target_id.in_(dataset_ids),
+        M.CatalogSyncTask.status.in_(["complete", "empty"])).order_by(desc(M.CatalogSyncTask.updated_at))).all()
+    latest: dict[str, M.CatalogSyncTask] = {}
+    for task in rows:
+        latest.setdefault(str(task.target_id), task)
+    return latest
+
+
+def ensure_context(instrument: str, region: str, delay: int, universe: str, dataset_ids: list[str] | None = None,
+                   exact: bool = True) -> dict:
+    """Plan the smallest run that makes one Explorer context usable now.
+
+    * datasets not yet discovered in this exact context -> one discovery request, nothing else;
+    * selected datasets without fields -> fetch just those datasets;
+    * with ``exact``, selected datasets whose fields were reused from another universe are
+      fetched for this universe so coverage and alpha counts are exact.
+    Returns {"run_id": None} when nothing needs BRAIN.
+    """
+    key = _ctx(instrument, region, delay, universe)
+    wanted = sorted({str(x) for x in (dataset_ids or []) if str(x).strip()})
+    with SessionLocal() as db:
+        discovered = _full_dataset_sync_at(db, key) is not None
+        tasks: list[tuple[str, str]] = []
+        if not discovered:
+            tasks.append(("datasets", ""))
+        elif wanted:
+            latest = _latest_field_tasks(db, key, wanted)
+            for did in wanted:
+                task = latest.get(did)
+                if task is None or (exact and str(task.error or "").startswith(REUSE_MARK)):
+                    tasks.append(("fields", did))
+        if not tasks:
+            return {"run_id": None, "key": key, "fields": 0, "discovery": False}
+        scope = {"contexts": [key], "instruments": [], "regions": [], "delays": [], "universes": [], "categories": [],
+                 "include_fields": False, "coverage_min": 0.0, "value_min": 0.0, "request_budget": 0,
+                 "refresh_mode": "missing", "stale_days": 30, "sync_speed": "adaptive",
+                 "on_demand": True, "exact_fields": bool(exact)}
+        run = M.CatalogSyncRun(scope_json=json.dumps(scope), request_budget=0); db.add(run); db.flush()
+        for kind, did in tasks:
+            db.add(M.CatalogSyncTask(run_id=run.id, kind=kind, context_key=key, target_id=did))
+        db.commit(); rid = run.id
+    return {"run_id": rid, "key": key, "fields": sum(1 for k, _ in tasks if k == "fields"),
+            "discovery": any(k == "datasets" for k, _ in tasks)}
+
 
 def run_detail(run_id):
     with SessionLocal() as db:
@@ -921,10 +1100,17 @@ def local_datasets(instrument, region, delay, universe, category="", search=""):
                 M.FieldAvailability.instrument == instrument, M.FieldAvailability.region == region,
                 M.FieldAvailability.delay == int(delay), M.FieldAvailability.universe == universe
             ).distinct()).all())
+            latest = _latest_field_tasks(db, _ctx(instrument, region, delay, universe), dataset_ids)
+            inferred = {d for d, t in latest.items() if str(t.error or "").startswith(REUSE_MARK)}
+        else:
+            inferred = set()
+    # "inferred": the field list was verified by count against a larger universe of this
+    # region/delay; coverage and alpha counts are that universe's until fetched here.
     return [{"id": c.dataset_id, "name": c.name, "description": c.description, "category_id": c.category,
         "coverage": a.coverage, "valueScore": a.value_score, "alphaCount": a.alpha_count,
         "last_verified": a.last_verified, "fields_ready": c.dataset_id in ready_ids,
-        "field_status": "ready" if c.dataset_id in ready_ids else "missing"} for c, a in rows]
+        "field_status": ("inferred" if c.dataset_id in inferred else "ready") if c.dataset_id in ready_ids else "missing"}
+        for c, a in rows]
 
 
 def local_fields(dataset_ids, instrument, region, delay, universe, search="", data_type="ALL", field_ids=None, limit: int = 20000, offset: int = 0):
