@@ -117,6 +117,8 @@ class TemplateExpandReq(BaseModel):
     combination_strategy: str = "diverse_random"
     random_seed: int = 731
     max_fields: int = 0
+    sample: int = 0              # preview: return only this many rows (totals still cover everything)
+    only_valid: bool = False     # send step: return the complete list of valid expressions only
 
 
 @router.post("/templates/expand")
@@ -124,7 +126,21 @@ def templates_expand(req: TemplateExpandReq):
     return service.expand_templates(req.templates, req.field_ids, req.fields, req.vec_ops,
                                     req.max_operators, req.multi_field, req.max_combos,
                                     field2_ids=req.field2_ids, combination_strategy=req.combination_strategy,
-                                    random_seed=req.random_seed, max_fields=req.max_fields)
+                                    random_seed=req.random_seed, max_fields=req.max_fields,
+                                    sample=req.sample, only_valid=req.only_valid)
+
+
+class TemplateCheckReq(BaseModel):
+    templates: list[str]
+    max_operators: int = 4
+    multi_field: bool = False
+    vec_ops: list[str] = ["vec_avg"]
+
+
+@router.post("/templates/check")
+def templates_check(req: TemplateCheckReq):
+    """Live structure check while typing: no field binding, no BRAIN request."""
+    return service.check_templates(req.templates, req.max_operators, req.multi_field, req.vec_ops)
 
 
 class TemplateSuggestReq(BaseModel):

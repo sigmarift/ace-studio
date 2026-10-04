@@ -649,7 +649,7 @@ def build_prompt(*, mode, prompt, region, delay, instrument, universe, dataset_n
     task = (prompt + "\n\n") if prompt else ""
     rules = ("=== RULES (invalid expressions are discarded) ===\n"
              + f"- Output EXACTLY {n} expressions.\n"
-             + f"- Use EXACTLY {_clamp_ops(max_operators)} operators in each expression (vec_* reducers count). Every operator must change the signal - no filler or identity wrappers.\n"
+             + f"- Use EXACTLY {_clamp_ops(max_operators)} operators in each expression (vec_* reducers on VECTOR fields do not count). Every operator must change the signal - no filler or identity wrappers.\n"
              + (_SINGLE_RULES if mode == "single" else _multi_rules(fields, categories))
              + _COMMON_RULES
              + _coverage_rule(fields, n)
@@ -996,7 +996,8 @@ _SLOT_RE = __import__("re").compile(r"\{(field\d*)(?::([A-Za-z]+))?\}")
 def expand_templates(templates: list, field_ids: list, fields: list, vec_ops: list,
                      max_operators: int, multi_field: bool, max_combos: int = 60,
                      field2_ids: list | None = None, combination_strategy: str = "diverse_random",
-                     random_seed: int = 731, max_fields: int = 0) -> dict:
+                     random_seed: int = 731, max_fields: int = 0, sample: int = 0,
+                     only_valid: bool = False) -> dict:
     """Expand typed template slots over a deliberately diversified field binding schedule.
 
     `max_combos` counts FIELD BINDINGS, not vec_* reducer fan-out.  This matters because a pair of
@@ -1204,13 +1205,73 @@ def expand_templates(templates: list, field_ids: list, fields: list, vec_ops: li
         ok, issues = verdicts[key]
         results.append({"expr": e, "ok": ok, "issues": list(issues)})
     valid = sum(1 for x in results if x["ok"])
-    return {"expressions": exprs, "results": results,
-            "report": {"total": len(exprs), "valid": valid, "rejected": len(exprs) - valid,
+    # Rejections grouped by shape: one line per template/field-type combination instead of
+    # thousands of identical rows.
+    shape_counts: dict[tuple, int] = {}
+    for e in exprs:
+        key = shape_of.get(e, (e,)); shape_counts[key] = shape_counts.get(key, 0) + 1
+    rejections = sorted(({"template": key[0], "slots": list(key[1:]), "count": shape_counts[key], "issues": verdicts[key][1]}
+                         for key in verdicts if not verdicts[key][0]), key=lambda x: -x["count"])
+    report_extra = {"rejection_groups": rejections[:50]}
+    if only_valid:
+        return {"valid": [x["expr"] for x in results if x["ok"]],
+                "report": {"total": len(exprs), "valid": valid, "rejected": len(exprs) - valid, "truncated": truncated}}
+    if sample and len(results) > sample:
+        # Preview: totals cover every expansion; only a sample of rows travels to the browser.
+        report_extra.update(sampled=True, returned=int(sample))
+        exprs, results = exprs[:int(sample)], results[:int(sample)]
+    return {"expressions": exprs, "results": results, **report_extra,
+            "report": {"total": sum(shape_counts.values()), "valid": valid, "rejected": sum(shape_counts.values()) - valid,
                        "binding_combinations": binding_count, "combination_strategy": strategy,
                        "field_pool": len(pool1), "field2_pool": len(pool2),
                        "unique_field": len(used_slot1), "unique_field2": len(used_slot2),
                        "cross_dataset_bindings": cross_dataset_bindings, "random_seed": seed,
                        "truncated": truncated, "validated_shapes": len(verdicts)}}
+
+
+def check_templates(templates: list, max_operators: int, multi_field: bool, vec_ops: list | None = None) -> dict:
+    """Structure check for template lines before any field binding (Template Studio, as you type).
+
+    Each line is validated with stand-in MATRIX fields; when vec_* reducers are configured it is also
+    checked with a reduced VECTOR stand-in, because the reducer counts toward the operator limit.
+    """
+    stand_ins = [{"id": "slot_one", "type": "MATRIX"}, {"id": "slot_two", "type": "MATRIX"},
+                 {"id": "slot_vec", "type": "VECTOR"}]
+    val = _validator(stand_ins, max_operators, multi_field)
+    specs = _param_specs(); arity_specs = _strict_arity_specs()
+    reducer = (vec_ops or ["vec_avg"])[0]
+
+    def verdict(expr: str) -> dict:
+        r = val.validate(expr)
+        extra = operator_issues(expr, specs, arity_specs) if r.ok else []
+        try: count = _depth(_operators_in(expr))
+        except Exception: count = None
+        return {"ok": r.ok and not extra, "operators": count,
+                "issues": [{"code": i.code, "message": i.message} for i in r.issues] + [{"code": c, "message": m} for c, m in extra]}
+
+    lines = []
+    for i, t in enumerate([x for x in templates if x.strip()]):
+        names = {n for n, _ in _SLOT_RE.findall(t)}
+        problems = []
+        if not names:
+            problems.append({"code": "NO_PLACEHOLDER", "message": "Add {field} where a datafield goes."})
+        if multi_field and names and "field2" not in names:
+            problems.append({"code": "NEEDS_FIELD2", "message": "Two-field mode needs both {field} and {field2}."})
+        bound = _SLOT_RE.sub(lambda m: "slot_two" if m.group(1) == "field2" else "slot_one", t)
+        matrix = verdict(bound)
+        vector = verdict(_SLOT_RE.sub(lambda m: "slot_two" if m.group(1) == "field2" else f"{reducer}(slot_vec)", t)) if names else None
+        # Stand-ins cannot know literal field ids written into a template (e.g. subtract({field}, close)),
+        # so field-membership findings are advisory; structural problems block the preview.
+        def advisory(issue):
+            return issue["code"] in {"UNKNOWN_FIELD", "NO_PLACEHOLDER"} or (issue["code"] == "MULTI_FIELD" and "field2" not in names)
+        issues = problems + matrix["issues"]
+        blocking = [x for x in issues if not advisory(x)]
+        lines.append({"line": i + 1, "template": t, "ok": not blocking, "operators": matrix["operators"],
+                      "issues": blocking, "advisory": [x for x in issues if advisory(x)],
+                      "vector_ok": None if vector is None else not [x for x in vector["issues"] if not advisory(x)],
+                      "vector_issues": [] if vector is None else [x for x in vector["issues"] if not advisory(x)]})
+    return {"lines": lines, "max_operators": _clamp_ops(max_operators),
+            "ok": all(x["ok"] for x in lines), "bad": sum(1 for x in lines if not x["ok"])}
 
 
 def explain_expression(*, expression, fields, region, delay, instrument) -> dict:
@@ -1335,9 +1396,8 @@ def suggest_templates(*, region, delay, instrument, universe, dataset_names, fie
     if not chain:
         raise RuntimeError("No LLM providers set up. Add an API key in Settings.")
     n_ops = _clamp_ops(max_operators)
-    # VECTOR fields get a vec_* reducer at expansion time, which counts toward the limit.
-    has_vector = any(str(f.get("type") or "").upper() == "VECTOR" for f in fields)
-    limit = n_ops - 1 if has_vector and n_ops > 1 else n_ops
+    # The vec_* reducer added for VECTOR fields at expansion does not count toward the limit.
+    limit = n_ops
     slot = ("Every template MUST contain BOTH {field} and {field2} (a two-field idea) — this is the "
             "MULTI-FIELD mode, so make the two placeholders interact meaningfully (ratio, spread, "
             "correlation, conditioning). Produce MANY structurally different two-field combinations."
@@ -1353,7 +1413,6 @@ def suggest_templates(*, region, delay, instrument, universe, dataset_names, fie
         "Design reusable WorldQuant FastExpr alpha TEMPLATES.\n"
         f"Region {region}, universe {universe}, delay {delay}, {instrument}. Datasets: {', '.join(dataset_names) or 'unspecified'}.\n"
         f"Propose {n} templates. {slot} Use AT MOST {limit} operators per template (count every function call)"
-        + (" - one is reserved for the vec_* reducer applied to VECTOR fields" if limit < n_ops else "")
         + ". Use fewer whenever the idea is cleaner, and vary depth across the set: include short 1-2 operator "
         "templates as well as deeper ones. Never add an operator just to reach the limit.\n"
         "CRITICAL: a template is an abstract pattern, so use ONLY the literal placeholders {field}"
@@ -1384,7 +1443,7 @@ def suggest_templates(*, region, delay, instrument, universe, dataset_names, fie
 
     def operator_count(t: str) -> int:
         try:
-            return len(_operators_in(t.replace("{field2}", "slot_two").replace("{field}", "slot_one")))
+            return _depth(_operators_in(t.replace("{field2}", "slot_two").replace("{field}", "slot_one")))
         except Exception:
             return 0
 
@@ -2048,6 +2107,11 @@ _PLAN_WRAPPERS = {
 }
 
 
+def _depth(ops: list[str]) -> int:
+    """Operator count as the validator applies max_operators: vec_* reducers are not counted."""
+    return sum(1 for o in ops if not str(o).startswith("vec_"))
+
+
 def _unary_helpers(catalog: list[dict]) -> list[str]:
     """Catalog operators that transform one signal (plus windows/groups/settings): safe wrappers."""
     from app.generation import operator_plan as P
@@ -2112,9 +2176,9 @@ def _plan_expressions(fields: list[dict], mode: str, max_operators: int, n: int,
         prof = P.profile(primary)
         liked = set(slot["companions"])
         for _ in range(12):
-            if len(ops) >= target:
+            if _depth(ops) >= target:
                 break
-            pool = [h for h in helpers if h not in ops and (len(ops) > 1 or P.compatible(h, prof))]
+            pool = [h for h in helpers if h not in ops and (_depth(ops) > 1 or P.compatible(h, prof))]
             if not pool:
                 break
             low = min(usage[h] for h in pool)
@@ -2126,10 +2190,10 @@ def _plan_expressions(fields: list[dict], mode: str, max_operators: int, n: int,
             if not wrapped:
                 continue
             new_ops = _operators_in(wrapped)
-            if len(new_ops) > target:
+            if _depth(new_ops) > target:
                 continue
             expr, ops = wrapped, new_ops
-        if expr not in seen and len(ops) <= max_ops:
+        if expr not in seen and _depth(ops) <= max_ops:
             seen.add(expr); out.append(expr)
     return out
 

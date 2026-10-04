@@ -60,4 +60,26 @@ def test_template_suggestions_treat_max_operators_as_a_ceiling(monkeypatch):
     vector = matrix + [{"id": "iv", "type": "VECTOR", "description": "surface"}]
     out = g.suggest_templates(region="USA", delay=1, instrument="EQUITY", universe="TOP3000", dataset_names=[],
                               fields=vector, categories={}, max_operators=3, n=4, multi_field=False, progress=lambda **_: None)
-    assert out["templates"] == Result.expressions[:2] and "AT MOST 2 operators" in prompts[1]
+    assert out["templates"] == Result.expressions[:3] and "AT MOST 3 operators" in prompts[1]   # reducer is not counted
+
+
+def test_preview_sends_a_sample_and_send_gets_every_valid_expression():
+    tpls = ["group_neutralize(ts_corr(rank({field}), rank({field2}), 60), subindustry)", "divide({field}, {field2}, {field2})"]
+    preview = g.expand_templates(tpls, IDS, FIELDS, ["vec_avg", "vec_max"], 4, True, max_combos=0, sample=500)
+    full = g.expand_templates(tpls, IDS, FIELDS, ["vec_avg", "vec_max"], 4, True, max_combos=0, only_valid=True)
+    assert preview["sampled"] and len(preview["results"]) == 500 and preview["report"]["total"] > 10000
+    assert preview["report"]["valid"] == len(full["valid"]) and len(full["valid"]) == len(set(full["valid"]))
+    group = preview["rejection_groups"][0]
+    assert group["template"] == tpls[1] and "ARITY" in group["issues"] and group["count"] > 1000
+    assert sum(x["count"] for x in preview["rejection_groups"]) == preview["report"]["rejected"]
+
+
+def test_live_structure_check_blocks_only_structural_problems():
+    out = g.check_templates(["ts_rank({field}, 20)", "subtract({field}, close)", "divide({field}, {field}, {field})",
+                             "rank(ts_rank(ts_zscore(ts_delta({field}, 5), 20), 20), 1)"], 3, False, ["vec_avg"])
+    lines = out["lines"]
+    assert lines[0]["ok"] and lines[0]["operators"] == 1 and lines[0]["vector_ok"]
+    assert lines[1]["ok"] and lines[1]["advisory"]                          # literal field: advisory only
+    assert not lines[2]["ok"] and any(x["code"] == "ARITY" for x in lines[2]["issues"])
+    assert not lines[3]["ok"]                                                 # 4 operators > limit 3
+    assert out["bad"] == 2
