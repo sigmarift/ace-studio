@@ -1,4 +1,4 @@
-> Latest release: **v2.4.3 No-Osmosis** — [Fast catalog: on-demand fields and cheaper crawls](docs/RELEASE_2.4.3.md).
+> Latest release: **v2.4.4 No-Osmosis** — [Results fix, full-depth Alpha Lab, fast Template Studio](docs/RELEASE_2.4.4.md).
 
 ## AutoPilot improvements
 

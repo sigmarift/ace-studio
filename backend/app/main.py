@@ -28,7 +28,20 @@ from app.modules import ENABLED
 
 settings = get_settings()
 
-app = FastAPI(title=settings.app_name, version=settings.version)
+
+class SafeJSONResponse(JSONResponse):
+    """JSON responses that never fail on NaN/Infinity.
+
+    BRAIN tables arrive through pandas, where a missing value is NaN; strict JSON rejects it and a
+    single stored NaN made a whole page (e.g. Results) return HTTP 500. Non-finite numbers become null.
+    """
+
+    def render(self, content) -> bytes:
+        from app.brain.engine import _json_safe
+        return super().render(_json_safe(content))
+
+
+app = FastAPI(title=settings.app_name, version=settings.version, default_response_class=SafeJSONResponse)
 
 app.add_middleware(
     CORSMiddleware,

@@ -649,7 +649,7 @@ def build_prompt(*, mode, prompt, region, delay, instrument, universe, dataset_n
     task = (prompt + "\n\n") if prompt else ""
     rules = ("=== RULES (invalid expressions are discarded) ===\n"
              + f"- Output EXACTLY {n} expressions.\n"
-             + f"- Use AT MOST {_clamp_ops(max_operators)} operators in each expression; use fewer when sufficient.\n"
+             + f"- Use EXACTLY {_clamp_ops(max_operators)} operators in each expression (vec_* reducers count). Every operator must change the signal - no filler or identity wrappers.\n"
              + (_SINGLE_RULES if mode == "single" else _multi_rules(fields, categories))
              + _COMMON_RULES
              + _coverage_rule(fields, n)
@@ -699,8 +699,8 @@ def rewrite_master_prompt(*, raw, region, delay, instrument, universe, dataset_n
         f"3. DATASET COVERAGE. {ds_line}{cat_line}Balance expressions across compatible datasets and fields as "
         "far as the requested count permits. Never force an economically weak combination to meet a quota. State "
         "this requirement explicitly in the Directives.\n"
-        f"4. OPERATOR COUNT: instruct that every expression uses AT MOST {_clamp_ops(max_operators)} operators, "
-        "and fewer whenever they express the mechanism cleanly. The hypotheses are a DIRECTION only: the generator must CHOOSE operators "
+        f"4. OPERATOR COUNT: instruct that every expression uses EXACTLY {_clamp_ops(max_operators)} operators, "
+        "each of which changes the signal (no filler). The hypotheses are a DIRECTION only: the generator must CHOOSE operators "
         "WISELY to fit each idea, is NOT restricted to any operators named in the notes/examples, and must not copy "
         "example expressions.\n"
         "5. Do NOT list the datafields or the operator catalogue (they are injected separately). Do NOT add concrete "
@@ -906,9 +906,10 @@ def run_generation(*, mode, prompt, region, delay, instrument, universe, dataset
     # Operator keyword / semantic enforcement (keyword-required args, bucket-as-group,
     # densify-on-group, ts_regression x!=y) — reject anything the LLM got wrong.
     specs = _param_specs()
+    arity_specs = _strict_arity_specs()
     kept2 = []
     for e in valid:
-        extra = operator_issues(e, specs)
+        extra = operator_issues(e, specs, arity_specs)
         if extra:
             rejected.append((e, [type("I", (), {"code": c})() for c, _ in extra]))
         else:
@@ -1102,6 +1103,14 @@ def expand_templates(templates: list, field_ids: list, fields: list, vec_ops: li
         return out
 
     exprs, seen = [], set()
+    # Validation depends on the template and each slot's field TYPE/reducer, not on which field of
+    # that type fills it; one representative per shape is validated and its verdict reused.
+    known = set(types)
+    shape_of: dict[str, tuple] = {}
+
+    def shape(template: str, bound: tuple) -> tuple:
+        return (template,) + tuple(v.replace(fid, ("V" if types.get(fid) == "VECTOR" else "M") + ("" if fid in known else "?"))
+                                   for fid, v in bound)
     binding_count = 0
     used_slot1, used_slot2 = set(), set()
     cross_dataset_bindings = 0
@@ -1117,7 +1126,7 @@ def expand_templates(templates: list, field_ids: list, fields: list, vec_ops: li
         names = sorted({n for n, _ in _SLOT_RE.findall(t)})
         if not names:
             if t not in seen:
-                seen.add(t); exprs.append(t)
+                seen.add(t); exprs.append(t); shape_of[t] = (t,)
             continue
         # The combination cap is PER TEMPLATE/TRANSFORMATION VARIANT, preserving the original
         # Template Studio semantics while changing what is counted from expressions to field bindings.
@@ -1139,7 +1148,7 @@ def expand_templates(templates: list, field_ids: list, fields: list, vec_ops: li
                 for v in variants(fid):
                     e = _SLOT_RE.sub(lambda m: v, t)
                     if e not in seen:
-                        seen.add(e); exprs.append(e)
+                        seen.add(e); exprs.append(e); shape_of[e] = shape(t, ((fid, v),))
                     if len(exprs) >= EXPR_CEIL:
                         truncated = True; break
                 if len(exprs) >= EXPR_CEIL:
@@ -1172,6 +1181,7 @@ def expand_templates(templates: list, field_ids: list, fields: list, vec_ops: li
                     e = _SLOT_RE.sub(lambda m: mapping[m.group(1)], t)
                     if e not in seen:
                         seen.add(e); exprs.append(e)
+                        shape_of[e] = shape(t, tuple((combo[i], reduced[i]) for i in range(len(names))))
                     if len(exprs) >= EXPR_CEIL:
                         truncated = True; break
                 if len(exprs) >= EXPR_CEIL:
@@ -1182,12 +1192,17 @@ def expand_templates(templates: list, field_ids: list, fields: list, vec_ops: li
     # Validate against ALL fields that can appear (field1 + field2 pools + any custom).
     val = _validator(fields, max_operators, multi_field)
     specs = _param_specs()
+    arity_specs = _strict_arity_specs()
+    verdicts: dict[tuple, tuple[bool, list]] = {}
     results = []
     for e in exprs:
-        r = val.validate(e)
-        extra = operator_issues(e, specs) if r.ok else []
-        ok = r.ok and not extra
-        results.append({"expr": e, "ok": ok, "issues": [i.code for i in r.issues] + [c for c, _ in extra]})
+        key = shape_of.get(e, (e,))
+        if key not in verdicts:
+            r = val.validate(e)
+            extra = operator_issues(e, specs, arity_specs) if r.ok else []
+            verdicts[key] = (r.ok and not extra, [i.code for i in r.issues] + [c for c, _ in extra])
+        ok, issues = verdicts[key]
+        results.append({"expr": e, "ok": ok, "issues": list(issues)})
     valid = sum(1 for x in results if x["ok"])
     return {"expressions": exprs, "results": results,
             "report": {"total": len(exprs), "valid": valid, "rejected": len(exprs) - valid,
@@ -1195,7 +1210,7 @@ def expand_templates(templates: list, field_ids: list, fields: list, vec_ops: li
                        "field_pool": len(pool1), "field2_pool": len(pool2),
                        "unique_field": len(used_slot1), "unique_field2": len(used_slot2),
                        "cross_dataset_bindings": cross_dataset_bindings, "random_seed": seed,
-                       "truncated": truncated}}
+                       "truncated": truncated, "validated_shapes": len(verdicts)}}
 
 
 def explain_expression(*, expression, fields, region, delay, instrument) -> dict:
@@ -1250,8 +1265,8 @@ def suggest_field_picks(*, region, delay, instrument, universe, dataset_names, f
     meta = (
         "You are choosing WHICH datafields are worth testing and HOW, for a WorldQuant BRAIN researcher.\n"
         f"Region {region}, delay {delay}, {instrument}. Datasets: {', '.join(dataset_names) or 'unspecified'}.\n"
-        f"From the datafields below, propose {n} DISTINCT, economically-motivated ideas. {slot} Use EXACTLY "
-        f"{n_ops} operators, MATCHED to each field's DATA NATURE (continuous/ratio -> rank/zscore/regression; "
+        f"From the datafields below, propose {n} DISTINCT, economically-motivated ideas. {slot} Use AT MOST "
+        f"{n_ops} operators (fewer when the idea is cleaner), MATCHED to each field's DATA NATURE (continuous/ratio -> rank/zscore/regression; "
         "count -> decay/sums; event/flag -> ts_count/hump/days_from_last_change or as a gate; group -> group_* "
         "only). Choose fields whose DESCRIPTION supports a real economic thesis; skip the rest.\n"
         "USE ONLY operators from the ATLAS below, with their EXACT signatures/arity — NEVER invent an operator "
@@ -1320,6 +1335,9 @@ def suggest_templates(*, region, delay, instrument, universe, dataset_names, fie
     if not chain:
         raise RuntimeError("No LLM providers set up. Add an API key in Settings.")
     n_ops = _clamp_ops(max_operators)
+    # VECTOR fields get a vec_* reducer at expansion time, which counts toward the limit.
+    has_vector = any(str(f.get("type") or "").upper() == "VECTOR" for f in fields)
+    limit = n_ops - 1 if has_vector and n_ops > 1 else n_ops
     slot = ("Every template MUST contain BOTH {field} and {field2} (a two-field idea) — this is the "
             "MULTI-FIELD mode, so make the two placeholders interact meaningfully (ratio, spread, "
             "correlation, conditioning). Produce MANY structurally different two-field combinations."
@@ -1334,7 +1352,10 @@ def suggest_templates(*, region, delay, instrument, universe, dataset_names, fie
     meta = (
         "Design reusable WorldQuant FastExpr alpha TEMPLATES.\n"
         f"Region {region}, universe {universe}, delay {delay}, {instrument}. Datasets: {', '.join(dataset_names) or 'unspecified'}.\n"
-        f"Propose {n} templates. {slot} Use EXACTLY {n_ops} operators per template.\n"
+        f"Propose {n} templates. {slot} Use AT MOST {limit} operators per template (count every function call)"
+        + (" - one is reserved for the vec_* reducer applied to VECTOR fields" if limit < n_ops else "")
+        + ". Use fewer whenever the idea is cleaner, and vary depth across the set: include short 1-2 operator "
+        "templates as well as deeper ones. Never add an operator just to reach the limit.\n"
         "CRITICAL: a template is an abstract pattern, so use ONLY the literal placeholders {field}"
         + (" and {field2}" if multi_field else "") + " where a datafield goes. NEVER write an actual "
         "field id, dataset name, or any concrete data value in a template — placeholders only.\n"
@@ -1361,10 +1382,17 @@ def suggest_templates(*, region, delay, instrument, universe, dataset_names, fie
         toks = set(_re.findall(r"[A-Za-z_][A-Za-z0-9_]*", t))
         return not (toks & field_ids)
 
+    def operator_count(t: str) -> int:
+        try:
+            return len(_operators_in(t.replace("{field2}", "slot_two").replace("{field}", "slot_one")))
+        except Exception:
+            return 0
+
     need2 = "{field2}" if multi_field else None
     tmpls = [t.strip() for t in res.expressions
              if "{field}" in t and (need2 is None or need2 in t)
-             and not banned.search(t) and not filler.search(t) and literal_free(t)]
+             and not banned.search(t) and not filler.search(t) and literal_free(t)
+             and operator_count(t) <= limit]
     return {"templates": tmpls[:max(1, n * 2)], "provider": res.provider, "model": res.model}
 
 
@@ -1946,8 +1974,13 @@ def _atlas_direct_expression(op: dict, primary: dict, secondary: dict, available
             # transformed version of the same source field. Multi-field mode receives `other`.
             if other and other != base:
                 return other
-            if "ts_delay" in available:
-                return f"ts_delay({base}, 5)"
+            # A varied same-field transform; always using ts_delay(x, 5) made it the most repeated
+            # operator in large batches.
+            lags = [t for t in ("ts_delay", "ts_mean", "ts_median", "ts_decay_linear", "ts_min", "ts_max", "ts_backfill")
+                    if t in available]
+            if lags:
+                t = rng.choice(lags); w = rng.choice(_ATLAS_WINDOWS)
+                return f"ts_decay_linear({base}, {w}, dense=false)" if t == "ts_decay_linear" else f"{t}({base}, {w})"
         return base
 
     args: list[str] = []
@@ -2015,9 +2048,43 @@ _PLAN_WRAPPERS = {
 }
 
 
-def _plan_expressions(fields: list[dict], mode: str, max_operators: int, n: int, seed: int) -> list[str]:
-    """Data-aware composition: each slot's core operator, field and windows come from the plan."""
+def _unary_helpers(catalog: list[dict]) -> list[str]:
+    """Catalog operators that transform one signal (plus windows/groups/settings): safe wrappers."""
+    from app.generation import operator_plan as P
+    out = []
+    for op in catalog:
+        name = str(op.get("name") or "")
+        if not name or name.startswith("vec_") or name in P._NOT_CORE or P.family(name) == "conditional":
+            continue
+        if str(op.get("return_type") or "").upper() == "BOOL":
+            continue
+        inputs = 0
+        for p in op.get("params") or []:
+            nm = str(p.get("name") or "")
+            if nm in {"..", "..."}:
+                inputs = 99; break
+            role = str(p.get("semantic_role") or "").lower()
+            accepted = set(p.get("accepted_types") or ["ANY"])
+            if str(p.get("kind") or "positional") == "keyword":
+                continue
+            if role in {"window", "lag", "group", "threshold", "regression setting"} or accepted <= {"NUMBER", "GROUP"}:
+                continue
+            inputs += 1
+        if inputs == 1:
+            out.append(name)
+    return sorted(out)
+
+
+def _plan_expressions(fields: list[dict], mode: str, max_operators: int, n: int, seed: int,
+                      fill: bool = False) -> list[str]:
+    """Data-aware composition: each slot's core operator, field and windows come from the plan.
+
+    Supporting operators come from every one-input transform in the catalog, least-used first, so
+    helpers do not repeat across the batch. ``fill`` builds every expression with exactly
+    ``max_operators`` operators (Alpha Lab); otherwise depth varies from 1 to the maximum.
+    """
     import random
+    from collections import Counter
     from app.generation import operator_plan as P
     catalog = [x for x in _regular_operator_catalog() if str(x.get("scope") or "REGULAR").upper() == "REGULAR"]
     if not catalog or not fields:
@@ -2025,9 +2092,11 @@ def _plan_expressions(fields: list[dict], mode: str, max_operators: int, n: int,
     by_name = {str(x.get("name") or ""): x for x in catalog}
     available = set(by_name)
     reducers = [x for x in sorted(available) if x.startswith("vec_")]
+    helpers = _unary_helpers(catalog)
     field_by = {str(f.get("id")): f for f in fields if f.get("id")}
     rng = random.Random(int(seed) & 0xFFFFFFFF)
     max_ops = _clamp_ops(max_operators)
+    usage: Counter = Counter()
     out: list[str] = []
     seen: set[str] = set()
     for slot in P.build_schedule(available, fields, max(1, int(n)), seed=seed, mode=mode):
@@ -2037,13 +2106,29 @@ def _plan_expressions(fields: list[dict], mode: str, max_operators: int, n: int,
         expr = _atlas_direct_expression(by_name[slot["operator"]], primary, secondary, available, reducers, wrng)
         if not expr:
             continue
-        # Optionally add one helper from a different family that suits this field's data.
         ops = _operators_in(expr)
-        helpers = [h for h in slot["companions"] if h in _PLAN_WRAPPERS and h not in ops]
-        if helpers and len(ops) < max_ops and rng.random() < .65:
-            h = rng.choice(helpers)
-            expr = _PLAN_WRAPPERS[h].format(x=expr, g=rng.choice(_ATLAS_GROUPS), w=rng.choice(slot["windows"]))
-            ops = ops + [h]
+        usage.update(ops)
+        target = max_ops if fill else rng.randint(1, max_ops)
+        prof = P.profile(primary)
+        liked = set(slot["companions"])
+        for _ in range(12):
+            if len(ops) >= target:
+                break
+            pool = [h for h in helpers if h not in ops and (len(ops) > 1 or P.compatible(h, prof))]
+            if not pool:
+                break
+            low = min(usage[h] for h in pool)
+            fresh = [h for h in pool if usage[h] == low]
+            choice = rng.choice([h for h in fresh if h in liked] or fresh)
+            usage[choice] += 1               # count attempts too, so a failing helper is not retried first
+            wrapped = _atlas_direct_expression(by_name[choice], {"id": expr, "type": "MATRIX"},
+                                               {"id": expr, "type": "MATRIX"}, available, reducers, wrng)
+            if not wrapped:
+                continue
+            new_ops = _operators_in(wrapped)
+            if len(new_ops) > target:
+                continue
+            expr, ops = wrapped, new_ops
         if expr not in seen and len(ops) <= max_ops:
             seen.add(expr); out.append(expr)
     return out
@@ -2080,7 +2165,7 @@ def _operator_atlas_proposals(fields: list[dict], mode: str, max_operators: int,
 # ── Adaptive proposal ensemble ──────────────────────────────────────────────────────
 
 def _grammar_proposals(fields: list[dict], mode: str, n: int, windows=(5,10,20,60,120), seed: int | None = None,
-                       max_operators: int = 3) -> list[str]:
+                       max_operators: int = 3, fill: bool = False) -> list[str]:
     """Typed, data-aware baseline drawn from the operator plan.
 
     It used to repeat five fixed operators for every field, which made large runs look like a few
@@ -2089,7 +2174,7 @@ def _grammar_proposals(fields: list[dict], mode: str, n: int, windows=(5,10,20,6
     """
     import random
     seed = random.SystemRandom().getrandbits(32) if seed is None else seed
-    return _plan_expressions(fields, mode, max_operators, max(n * 4, n), seed=seed)
+    return _plan_expressions(fields, mode, max_operators, max(n * 4, n), seed=seed, fill=fill)
 
 
 def _enumeration_proposals(fields: list[dict], mode: str, n: int) -> list[str]:
@@ -2280,7 +2365,8 @@ def run_generation_ensemble(*, mode, prompt, region, delay, instrument, universe
             pools["llm"]=list(llm.get("valid",[]));rejected.extend({**x,"source":"llm"} for x in llm.get("rejected",[]));provider=llm.get("provider") or provider;model=llm.get("model") or model
         except Exception as exc:
             rejected.append({"expr":"","issues":[f"LLM unavailable: {exc}"],"source":"llm"})
-    grammar=_grammar_proposals(fields,mode,max(n,allocations["typed_grammar"]*4),seed=run_seed^0x5EED,max_operators=max_operators)
+    # Alpha Lab builds candidates at the requested operator count; enumeration keeps short controls.
+    grammar=_grammar_proposals(fields,mode,max(n,allocations["typed_grammar"]*4),seed=run_seed^0x5EED,max_operators=max_operators,fill=True)
     pools["typed_grammar"]=grammar
     pools["enumeration"]=_enumeration_proposals(fields,mode,max(n,allocations["enumeration"]*6)) if allocations["enumeration"] else []
     template_records=_template_proposal_records(fields,mode,max_operators,max(1,allocations["template"]*3)) if allocations["template"] else []
@@ -2349,7 +2435,7 @@ def run_generation_ensemble(*, mode, prompt, region, delay, instrument, universe
         try:old={k for k in previous_ideas(region)}
         except Exception:old=set()
         hashed={e:_idea_hash(P.idea_key(e,field_ids)) for e in valid}
-        valid,coverage_meta=P.coverage_select(valid,min(len(valid),max(n,int(n*1.5))),fields,seed=run_seed,
+        valid,coverage_meta=P.coverage_select(valid,min(len(valid),max(n,int(n*1.5))),fields,seed=run_seed,target_ops=_clamp_ops(max_operators),
                                                previous_ideas={P.idea_key(e,field_ids) for e,h in hashed.items() if h in old})
     try:
         from app.experiment_core.dna import build_alpha_dna

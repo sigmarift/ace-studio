@@ -713,7 +713,8 @@ def run_simulation(*, expressions, region, delay, universes, neutralizations, de
             except Exception:
                 pass
 
-        check_records = tests.to_dict(orient="records") if (hasattr(tests, "empty") and not tests.empty) else []
+        # pandas uses NaN for absent cells (e.g. a check without competitions); store null instead.
+        check_records = engine._json_safe(tests.to_dict(orient="records")) if (hasattr(tests, "empty") and not tests.empty) else []
         evidence = ({"submission_tests": check_records,
                      "self": {"focus": self_c}, "production": {"focus": prod_c},
                      "powerpool": {"focus": pool_c}} if check_submission else {})
