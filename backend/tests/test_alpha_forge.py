@@ -64,13 +64,14 @@ def test_autopilot_operator_atlas_uses_broad_regular_catalog_and_respects_ceilin
     catalog=generation._regular_operator_catalog()
     proposals=generation._operator_atlas_proposals(fields,"multi",4,180,731)
     assert proposals
-    assert max(len(generation._operators_in(x)) for x in proposals) <= 4
+    # vec_* reducers are not counted toward the ceiling, exactly as the validator applies it
+    assert max(generation._depth(generation._operators_in(x)) for x in proposals) <= 4
     used={o for x in proposals for o in generation._operators_in(x)}
     # The Operator-Atlas arm should exercise essentially the whole locally known REGULAR catalog,
     # not the old small hand-picked list. A few group-only operators may only appear as components.
     assert len(used) >= min(60, max(1, len(catalog)-8))
-    assert any(len(generation._operators_in(x)) < 4 for x in proposals)
-    assert any(len(generation._operators_in(x)) == 4 for x in proposals)
+    assert any(generation._depth(generation._operators_in(x)) < 4 for x in proposals)
+    assert any(generation._depth(generation._operators_in(x)) == 4 for x in proposals)
 
 
 def test_autopilot_job_api_exposes_live_nested_progress(monkeypatch):

@@ -1,4 +1,4 @@
-> Latest release: **v2.4.4 No-Osmosis** — [Results fix, full-depth Alpha Lab, fast Template Studio](docs/RELEASE_2.4.4.md).
+> Latest release: **v2.4.5 No-Osmosis** — [Template Studio live check and full send](docs/RELEASE_2.4.5.md).
 
 ## AutoPilot improvements
 

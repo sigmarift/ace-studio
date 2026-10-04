@@ -81,6 +81,11 @@ export function TemplateStudio() {
 
   const [ops, setOps] = useState<Op[]>([]);
   const [busy, setBusy] = useState(false);       // Preview & validate
+  // The preview sends a sample of rows; Send re-expands with exactly these settings (deterministic).
+  const lastRequest = useRef<any>(null);
+  const [sending, setSending] = useState("");
+  // Live server-side structure check (stand-in fields, no binding, no BRAIN request).
+  const [serverCheck, setServerCheck] = useState<{ key: string; lines: any[] } | null>(null);
   const [busyS, setBusyS] = useState(false);     // Suggest from data
   const [suggestN, setSuggestN] = usePersistentState("tpl:suggestn", 8);   // how many templates to suggest
   const [variants,setVariants]=usePersistentState<string[]>("tpl:variants",["original"]);
@@ -123,11 +128,33 @@ export function TemplateStudio() {
   const allFieldsPayload = Array.from(new Map(knownFields.map((f) => [f.id, { id: f.id, type: f.type, dataset_id: f.dataset_id }])).values());
   customList.forEach((id) => { if (!allFieldsPayload.some((f) => f.id === id)) allFieldsPayload.push({ id, type: "MATRIX", dataset_id: undefined }); });
 
+  const checkKey = `${tmpl}|${maxOps}|${multi}|${vecOps.join(",")}`;
   const syntax = useMemo(() => {
-    const ls = lines(tmpl); let bad = 0; const detail: string[] = [];
-    ls.forEach((e, i) => { const is = checkExpr(e); if (is.length) { bad++; if (detail.length < 2) detail.push(`Line ${i + 1}: ${is[0]}`); } });
-    return { bad, total: ls.length, detail };
-  }, [tmpl]);
+    const ls = lines(tmpl); let bad = 0; const detail: string[] = []; const notes: string[] = [];
+    const server = serverCheck && serverCheck.key === checkKey ? serverCheck.lines : null;
+    ls.forEach((e, i) => {
+      const is = checkExpr(e);
+      const sv = server ? server[i] : null;
+      const problems = is.length ? is : sv && !sv.ok ? (sv.issues || []).map((x: any) => x.message || x.code) : [];
+      if (problems.length) { bad++; if (detail.length < 2) detail.push(`Line ${i + 1}: ${problems[0]}`); }
+      else if (sv && sv.vector_ok === false && notes.length < 2) notes.push(`Line ${i + 1} fails with VECTOR fields: ${(sv.vector_issues || [])[0]?.message || "check reducers"}`);
+      else if (sv && (sv.advisory || []).length && notes.length < 2) notes.push(`Line ${i + 1}: ${sv.advisory[0].message || sv.advisory[0].code} (fine if that field is selected)`);
+    });
+    const depths = server ? server.map((x: any) => x.operators).filter((x: any) => x != null) : [];
+    return { bad, total: ls.length, detail, notes, checked: !!server, depths };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tmpl, serverCheck, checkKey]);
+  useEffect(() => {
+    const ls = lines(tmpl);
+    if (!ls.length) { setServerCheck(null); return; }
+    const key = checkKey;
+    const timer = window.setTimeout(async () => {
+      const d = await api.post<any>("/generate/templates/check", { templates: ls, max_operators: maxOps, multi_field: multi, vec_ops: vecOps.length ? vecOps : ["vec_avg"] });
+      if (!d.error) setServerCheck({ key, lines: d.lines || [] });
+    }, 600);
+    return () => window.clearTimeout(timer);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [checkKey]);
 
   // Rank matches: exact-prefix, then contains, then FUZZY subsequence (letters in order, underscores
   // ignored) — so you never need to type the operator exactly to get suggestions.
@@ -203,16 +230,19 @@ export function TemplateStudio() {
     // randomization/rotation, so "use 10" no longer always means "the first 10".
     const fieldIds = selFields.map((f) => f.id);
     setBusy(true);
-    const d = await api.post<any>("/generate/templates/expand", {
+    const request = {
       templates: applyVariants(lines(tmpl)), field_ids: fieldIds,
       field2_ids: multi ? field2Ids : [],
       fields: allFieldsPayload, vec_ops: vecOps,
       max_operators: maxOps, multi_field: multi,
       max_combos: maxCombos,   // counts FIELD bindings; vec_* fan-out does not consume this cap
       max_fields: maxFields, combination_strategy: comboStrategy, random_seed: comboSeed,
-    });
+    };
+    // Every expansion is validated server-side; only the first rows travel back for review.
+    const d = await api.post<any>("/generate/templates/expand", { ...request, sample: 500 });
     setBusy(false);
     if (d.error) return toastErr(d.error);
+    lastRequest.current = request;
     setOut(d);
     toast(`${d.report.valid} valid of ${d.report.total} expansions.`);
   }
@@ -255,11 +285,23 @@ export function TemplateStudio() {
     else toast("No templates returned.", "warn");
   }
 
-  const valid = (out?.results || []).filter((r: any) => r.ok).map((r: any) => r.expr);
+  const validCount: number = out?.report?.valid ?? 0;
+  async function sendValid(target: "simulate" | "evolution") {
+    if (!lastRequest.current) return toast("Preview again before sending.", "warn");
+    setSending(target);
+    try {
+      const d = await api.post<any>("/generate/templates/expand", { ...lastRequest.current, only_valid: true });
+      if (d.error) return toastErr(d.error);
+      const list: string[] = d.valid || [];
+      if (!list.length) return toast("No valid expansions to send.", "warn");
+      if (target === "simulate") { R.setPending(list); nav("/simulate"); }
+      else { R.setEvolutionPending(list); nav("/evolution"); }
+    } finally { setSending(""); }
+  }
 
   return (
     <div className="templates-workbench route-workspace">
-      <header className="templates-title"><div><span className="eyebrow">CONTROLLED FASTEXPR COMPOSITION</span><h1>Template Studio</h1><p>Start from a research recipe or write your own structure, bind selected fields intelligently, then validate every expansion before simulation.</p></div><div className="template-status"><span><b>{selFields.length}</b> selected fields</span><span><b>{syntax.total}</b> template line{syntax.total===1?"":"s"}</span><span><b>{valid.length}</b> valid expansions</span></div></header>
+      <header className="templates-title"><div><span className="eyebrow">CONTROLLED FASTEXPR COMPOSITION</span><h1>Template Studio</h1><p>Start from a research recipe or write your own structure, bind selected fields intelligently, then validate every expansion before simulation.</p></div><div className="template-status"><span><b>{selFields.length}</b> selected fields</span><span><b>{syntax.total}</b> template line{syntax.total===1?"":"s"}</span><span><b>{validCount.toLocaleString()}</b> valid expansions</span></div></header>
       <section className="tpl-recipe-strip"><div className="tpl-step"><i>1</i><span><b>Choose a starting structure</b><small>Recipes are editable starting points, not fixed alpha recommendations.</small></span></div><div className="tpl-recipes">{RECIPE_LIBRARY.map(r=><button key={r.id} onClick={()=>applyRecipe(r)} className={(tmpl.trim()===r.expr?"active ":"")+(r.mode==="multi"?"multi":"single")}><span>{r.tag}</span><b>{r.name}</b><small>{r.description}</small></button>)}</div><button className="btn ghost sm" onClick={()=>{setTmpl(multi?MULTI_EX:SINGLE_EX);setOut(null)}}>Reset example</button></section>
       <div className="tpl-workspace">
       {/* ── editor / binding design ── */}
@@ -297,7 +339,7 @@ export function TemplateStudio() {
             ) : null}
           </div>
 
-          <div className={"tpl-structure-check "+(syntax.bad?"bad":"ok")}><div><span>STRUCTURE CHECK</span><b>{syntax.bad ? `${syntax.bad} template line${syntax.bad===1?"":"s"} need attention` : `${syntax.total} template line${syntax.total===1?"":"s"} structurally ready`}</b><small>{syntax.bad ? syntax.detail.join("; ") : `${multi?"Two-field":"Single-field"} binding · ${nVec} selected VECTOR field${nVec===1?"":"s"} · ${maxOps} operator limit`}</small></div><div className="tpl-slot-summary"><span><b>{selFields.length}</b><small>{"{field}"} candidates</small></span>{multi?<span><b>{field2Ids.length}</b><small>{"{field2}"} candidates</small></span>:null}<span><b>{maxCombos||"all"}</b><small>binding cap</small></span></div></div>
+          <div className={"tpl-structure-check "+(syntax.bad?"bad":"ok")}><div><span>STRUCTURE CHECK</span><b>{syntax.bad ? `${syntax.bad} template line${syntax.bad===1?"":"s"} need attention` : `${syntax.total} template line${syntax.total===1?"":"s"} structurally ready`}</b><small>{syntax.bad ? syntax.detail.join("; ") : `${multi?"Two-field":"Single-field"} binding · ${nVec} selected VECTOR field${nVec===1?"":"s"} · ${maxOps} operator limit${syntax.depths.length ? ` · operators per line ${syntax.depths.join(", ")}` : ""}${syntax.checked ? " · validated" : ""}`}{syntax.notes.length ? ` · ${syntax.notes.join("; ")}` : ""}</small></div><div className="tpl-slot-summary"><span><b>{selFields.length}</b><small>{"{field}"} candidates</small></span>{multi?<span><b>{field2Ids.length}</b><small>{"{field2}"} candidates</small></span>:null}<span><b>{maxCombos||"all"}</b><small>binding cap</small></span></div></div>
 
           <div className="tpl-binding-design">
             <div className="tpl-binding-head"><span className="eyebrow">STEP 3 · BIND DATA</span><b>Field binding strategy</b><small>Control which selected fields reach each slot and how ACE diversifies pairings.</small></div>
@@ -383,13 +425,16 @@ export function TemplateStudio() {
         <div className="dx-head">
           <div className="tpl-head-copy"><span className="eyebrow">STEP 5 · REVIEW OUTPUT</span><b>Validated expansions</b><small>Only valid expressions can move into Simulation or Evolution.</small></div>
           {out ? <span className="mut">{out.report.valid} valid · {out.report.rejected} rejected · {out.report.binding_combinations ?? 0} field bindings · {String(out.report.combination_strategy || "").replace(/_/g, " ")}</span> : null}
-          {valid.length ? <button className="btn sm" style={{ marginLeft: "auto" }}
-            onClick={() => { R.setPending(valid); nav("/simulate"); }}>Send {valid.length} To Simulate →</button> : null}
-          {valid.length ? <button className="btn ghost sm" onClick={() => { R.setEvolutionPending(valid); nav("/evolution"); }}>Explore variants</button> : null}
+          {validCount ? <button className="btn sm" style={{ marginLeft: "auto" }} disabled={!!sending || !lastRequest.current}
+            title={lastRequest.current ? "Expands every binding with the previewed settings and sends all valid expressions" : "Preview again to send"}
+            onClick={() => void sendValid("simulate")}>{sending === "simulate" ? <span className="spin" /> : null}Send {validCount.toLocaleString()} To Simulate →</button> : null}
+          {validCount ? <button className="btn ghost sm" disabled={!!sending || !lastRequest.current} onClick={() => void sendValid("evolution")}>{sending === "evolution" ? <span className="spin" /> : null}Explore variants</button> : null}
         </div>
         <div className="tpl-body flush">
           {!out ? <div className="empty">Select fields, write a template, and Preview. VECTOR fields fan out across your vec_* choices; multi-field takes a bounded product.</div> :
-            <><LedgerPager total={out.results.length} page={Math.min(resultPage, Math.max(0, Math.ceil(out.results.length / LEDGER_PAGE_SIZE) - 1))} onPage={setResultPage} />
+            <>{out.sampled ? <div className="mut" style={{ fontSize: 11, padding: "6px 10px" }}>Showing the first {out.results.length.toLocaleString()} of {out.report.total.toLocaleString()} expansions. All of them were validated; Send uses every valid one.</div> : null}
+            {(out.rejection_groups || []).length ? <div className="mut" style={{ fontSize: 11, padding: "0 10px 6px" }}><b>Rejected by shape:</b> {(out.rejection_groups || []).slice(0, 6).map((g: any) => `${g.count.toLocaleString()} × ${g.template}${g.slots?.length ? ` [${g.slots.join(", ")}]` : ""}: ${(g.issues || []).join(", ")}`).join(" · ")}</div> : null}
+            <LedgerPager total={out.results.length} page={Math.min(resultPage, Math.max(0, Math.ceil(out.results.length / LEDGER_PAGE_SIZE) - 1))} onPage={setResultPage} />
             <table><thead><tr><th></th><th>Expansion</th><th>Issues</th></tr></thead>
               <tbody>{out.results.slice(resultPage * LEDGER_PAGE_SIZE, (resultPage + 1) * LEDGER_PAGE_SIZE).map((r: any, i: number) => (
                 <tr key={i}><td><span className={"badge " + (r.ok ? "ok" : "bad")}>{r.ok ? "ok" : "rej"}</span></td>

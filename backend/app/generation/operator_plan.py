@@ -275,7 +275,7 @@ def coverage_select(expressions: list[str], n: int, fields: list[dict], *, seed:
             continue
         seen.add(key)
         ops = list(dict.fromkeys(_operators_in(expr)))
-        rows.append({"expr": expr, "ops": ops, "fams": {family(o) for o in ops}, "fields": set(_fields_in(expr, field_ids)),
+        rows.append({"expr": expr, "ops": ops, "depth": sum(1 for o in _operators_in(expr) if not o.startswith("vec_")), "fams": {family(o) for o in ops}, "fields": set(_fields_in(expr, field_ids)),
                      "core": ops[0] if ops else "", "old": key in previous, "key": key, "tie": rng.random()})
     # Round-robin over core operators (families interleaved): every core operator gets a turn before
     # any gets a second, so a large batch cannot collapse onto a few operators. Within a core,
@@ -306,11 +306,11 @@ def coverage_select(expressions: list[str], n: int, fields: list[dict], *, seed:
                 if not group or len(chosen) >= n:
                     continue
                 window = [r for r in group if not (fresh_only and r["old"])
-                          and not (depth_only and len(r["ops"]) != target_ops)][:48]
+                          and not (depth_only and r["depth"] != target_ops)][:48]
                 if not window:
                     continue
                 # Requested depth first, then the least-repeated operators overall, then field balance.
-                pick = min(window, key=lambda r: (abs(len(r["ops"]) - target_ops) if target_ops else 0,
+                pick = min(window, key=lambda r: (abs(r["depth"] - target_ops) if target_ops else 0,
                                                   sum(op_count[o] for o in r["ops"]),
                                                   sum(field_count[f] for f in r["fields"]), r["tie"]))
                 group.remove(pick); chosen.append(pick["expr"]); field_count.update(pick["fields"]); op_count.update(pick["ops"])
