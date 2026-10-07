@@ -541,15 +541,44 @@ def operators_df():
 
 # ── datasets ─────────────────────────────────────────────────────────────────────────
 
+def _fetch_all_datasets(s, instrument_type, region, delay, universe, theme=None):
+    """Every dataset BRAIN lists for a context, across all pages.
+
+    BRAIN's /data-sets ``theme`` flag is a filter, not a preference: ``theme=false`` returns only
+    datasets that are NOT in the current theme. Themes rotate, so filtering silently hid whole
+    categories (all of 'fundamental' from October 2026). Discovery therefore never filters by theme.
+    """
+    import pandas as pd
+    base = (ace.brain_api_url + "/data-sets?"
+            + f"instrumentType={instrument_type}&region={region}&delay={delay}&universe={universe}")
+    if theme is not None:
+        base += f"&theme={'true' if theme else 'false'}"
+    first = s.get(base); ace._check_rate_limit(first)
+    body = first.json(); rows = list(body.get("results") or [])
+    total = int(body.get("count") or 0)
+    if total > len(rows):
+        # Paginated response: collect the remaining pages, stopping if a page adds nothing new.
+        seen = {r.get("id") for r in rows}; limit = 50
+        while len(rows) < total:
+            page = s.get(f"{base}&limit={limit}&offset={len(rows)}"); ace._check_rate_limit(page)
+            fresh = [r for r in (page.json().get("results") or []) if r.get("id") not in seen]
+            if not fresh:
+                break
+            rows.extend(fresh); seen.update(r.get("id") for r in fresh)
+    if not rows:
+        return pd.DataFrame()
+    return ace.expand_dict_columns(pd.DataFrame(rows))
+
+
 def get_datasets(region="USA", universe="TOP3000", delay=1, instrument_type="EQUITY",
-                 theme=False, coverage_min=0.0, value_min=0.0, category="") -> list:
+                 theme=None, coverage_min=0.0, value_min=0.0, category="") -> list:
     import re
     import pandas as pd
     s = require_session()
     # Snap to a valid delay/universe for this region so the fetch doesn't fail on a mismatch.
     region, delay, universe = valid_combo(instrument_type, region, delay, universe)
     try:
-        df = brain_call("datasets", ace.get_datasets, s, instrument_type=instrument_type,
+        df = brain_call("datasets", _fetch_all_datasets, s, instrument_type=instrument_type,
                         region=region, delay=delay, universe=universe, theme=theme)
     except RuntimeError as e:
         # BRAIN returns nothing for a region/combo with no datasets -> pandas 'No objects to

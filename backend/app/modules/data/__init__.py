@@ -95,7 +95,7 @@ def options_sync(force: bool = False):
 
 @router.get("/datasets")
 def datasets(region: str = "USA", universe: str = "TOP3000", delay: int = 1,
-             instrument_type: str = "EQUITY", theme: bool = False,
+             instrument_type: str = "EQUITY", theme: bool | None = None,
              coverage_min: float = 0.0, value_min: float = 0.0, category: str = ""):
     rows = _guard(engine.get_datasets, region=region, universe=universe, delay=delay,
                   instrument_type=instrument_type, theme=theme, coverage_min=coverage_min,

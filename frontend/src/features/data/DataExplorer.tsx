@@ -118,9 +118,11 @@ export function DataExplorer() {
       const present=new Set((d.datasets||[]).map(x=>x.id));
       R.setSelDatasets(R.selDatasets.filter(id=>present.has(id)));
       // Not discovered yet: one discovery request makes this market browsable in seconds.
-      if(!d.catalog?.datasets_ready&&!discoveryTried.current.has(key)){
+      // Discovered by an older version (which could miss whole categories): refresh once while the list stays usable.
+      const outdated=!!d.catalog?.datasets_ready&&d.catalog?.discovery_current===false;
+      if((!d.catalog?.datasets_ready||outdated)&&!discoveryTried.current.has(key)){
         discoveryTried.current.add(key);
-        if(await runEnsure([],`Discovering datasets for ${R.ctx.region} D${R.ctx.delay} ${R.ctx.universe}`)&&requestId===datasetRequest.current)setDatasetsTick(t=>t+1);
+        if(await runEnsure([],`${outdated?"Refreshing":"Discovering"} datasets for ${R.ctx.region} D${R.ctx.delay} ${R.ctx.universe}`)&&requestId===datasetRequest.current)setDatasetsTick(t=>t+1);
       }
     });
   // setDatasets is a stable React state setter exposed by the shared store.

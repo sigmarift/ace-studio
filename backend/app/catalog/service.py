@@ -56,8 +56,15 @@ def _num(v, default=0.0):
     except (TypeError, ValueError): return default
 
 
-def _full_dataset_sync_at(db, context_key: str):
-    """Newest complete, unfiltered catalog scan for a context (partial Explorer caches do not count)."""
+# Bumped when dataset discovery itself changes. Rev 2: no theme filter + pagination (earlier
+# scans could miss whole categories). Older scans still list their datasets but are re-discovered.
+DISCOVERY_REV = 2
+
+
+def _full_dataset_sync_at(db, context_key: str, current_only: bool = False):
+    """Newest complete, unfiltered catalog scan for a context (partial Explorer caches do not count).
+
+    ``current_only`` ignores scans made by an older discovery revision."""
     rows = db.execute(select(M.CatalogSyncTask.updated_at, M.CatalogSyncRun.scope_json).join(
         M.CatalogSyncRun, M.CatalogSyncRun.id == M.CatalogSyncTask.run_id).where(
         M.CatalogSyncTask.kind == "datasets", M.CatalogSyncTask.context_key == context_key,
@@ -69,6 +76,8 @@ def _full_dataset_sync_at(db, context_key: str):
         # context and only limits the subsequent field downloads by category.  Therefore
         # its dataset task is a valid full catalog bootstrap even when the run has selected
         # categories.  Older category runs (before this flag existed) remain partial.
+        if current_only and int(scope.get("_discovery_rev") or 1) < DISCOVERY_REV:
+            continue
         if (not scope.get("categories") or scope.get("_global_discovery_full_catalog")) and not _num(scope.get("coverage_min")) and not _num(scope.get("value_min")):
             return updated_at
     return None
@@ -216,7 +225,7 @@ def plan_preview(scope: dict) -> dict:
     complete_contexts=0;dataset_requests=0;missing_field_requests=0;known_datasets=0
     with SessionLocal() as db:
         for c in contexts:
-            key=_ctx(*c);last=_full_dataset_sync_at(db,key)
+            key=_ctx(*c);last=_full_dataset_sync_at(db,key,current_only=True)
             fresh=last is not None and (refresh!="stale" or last>=stale_before)
             if refresh in {"all","verify"} or not fresh:dataset_requests+=1
             else:complete_contexts+=1
@@ -404,7 +413,7 @@ def plan(scope: dict) -> dict:
         db.add(run); db.flush()
         scheduled = 0
         for c in contexts:
-            key = _ctx(*c); last = _full_dataset_sync_at(db, key)
+            key = _ctx(*c); last = _full_dataset_sync_at(db, key, current_only=True)
             dataset_fresh = last is not None and (refresh_mode != "stale" or last >= stale_before)
             if refresh_mode in {"missing", "stale"} and dataset_fresh:
                 if global_mode:
@@ -652,7 +661,8 @@ def execute(run_id: int, progress, should_cancel) -> dict:
     with SessionLocal() as db:
         run = db.get(M.CatalogSyncRun, run_id)
         if not run: raise RuntimeError("No such catalog sync plan.")
-        scope = json.loads(run.scope_json or "{}"); run.status = "running"; run.updated_at = time.time(); db.commit()
+        scope = json.loads(run.scope_json or "{}"); run.status = "running"; run.updated_at = time.time()
+        scope["_discovery_rev"] = DISCOVERY_REV; run.scope_json = json.dumps(scope); db.commit()
     include_fields = bool(scope.get("include_fields", True)); categories = {str(x).lower() for x in scope.get("categories", [])}
     global_mode = bool(scope.get("global_category_sync"))
     coverage_min = _num(scope.get("coverage_min")); value_min = _num(scope.get("value_min"))
@@ -916,7 +926,8 @@ def ensure_context(instrument: str, region: str, delay: int, universe: str, data
     key = _ctx(instrument, region, delay, universe)
     wanted = sorted({str(x) for x in (dataset_ids or []) if str(x).strip()})
     with SessionLocal() as db:
-        discovered = _full_dataset_sync_at(db, key) is not None
+        # An outdated scan (older discovery revision) is refreshed with one discovery request.
+        discovered = _full_dataset_sync_at(db, key, current_only=True) is not None
         tasks: list[tuple[str, str]] = []
         if not discovered:
             tasks.append(("datasets", ""))
@@ -1042,6 +1053,7 @@ def context_status(instrument, region, delay, universe, dataset_ids=None) -> dic
     wanted = {str(x) for x in (dataset_ids or []) if str(x)}
     with SessionLocal() as db:
         dataset_at = _full_dataset_sync_at(db, key)
+        discovery_current = _full_dataset_sync_at(db, key, current_only=True) is not None
         available_ids = set(db.scalars(select(M.DatasetAvailability.dataset_id).where(
             M.DatasetAvailability.instrument == instrument, M.DatasetAvailability.region == region,
             M.DatasetAvailability.delay == int(delay), M.DatasetAvailability.universe == universe,
@@ -1057,7 +1069,7 @@ def context_status(instrument, region, delay, universe, dataset_ids=None) -> dic
     required = wanted or available_ids
     missing_fields = sorted(required - field_done) if dataset_at is not None else sorted(required)
     return {"key": key, "instrument": instrument, "region": region, "delay": int(delay),
-            "universe": universe, "datasets_ready": dataset_at is not None,
+            "universe": universe, "datasets_ready": dataset_at is not None, "discovery_current": discovery_current,
             "fields_ready": dataset_at is not None and not missing_fields,
             "dataset_count": len(available_ids), "field_dataset_count": len(field_done),
             "missing_field_datasets": missing_fields, "errors": errors,

@@ -142,7 +142,7 @@ def test_global_category_sync_includes_fresh_contexts_when_other_regions_need_di
     # USA is already fully discovered locally, while EUR is missing.
     service.ingest_datasets("EQUITY", "USA", 1, "TOP3000", [{"id": "usa_ds", "category_id": "alpha"}])
     with service.SessionLocal() as db:
-        old = M.CatalogSyncRun(scope_json=json.dumps({}), status="complete")
+        old = M.CatalogSyncRun(scope_json=json.dumps({"_discovery_rev": service.DISCOVERY_REV}), status="complete")
         db.add(old); db.flush()
         db.add(M.CatalogSyncTask(run_id=old.id, kind="datasets", context_key="EQUITY|USA|1|TOP3000",
                                  status="complete", records=1, updated_at=time.time()))

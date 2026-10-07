@@ -1,4 +1,4 @@
-> Latest release: **v2.4.8 No-Osmosis** — [Learning loop, shortlist and auto follow-up](docs/RELEASE_2.4.8.md).
+> Latest release: **v2.4.9 No-Osmosis** — [Fundamental datasets visible again](docs/RELEASE_2.4.9.md).
 
 ## AutoPilot improvements
 
