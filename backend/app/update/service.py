@@ -28,6 +28,9 @@ from pathlib import Path
 from . import signing
 
 DEFAULT_UPDATE_URL = "https://api.github.com/repos/ngari-qds/ace-studio/releases/latest"
+# Public, binaries-only release feed: signed builds need no access token. Every update is still
+# verified against the pinned maintainer signature before it is installed.
+PUBLIC_UPDATE_URL = "https://api.github.com/repos/ngari-qds/ace-studio-releases/releases/latest"
 
 
 def is_frozen() -> bool:
@@ -148,6 +151,27 @@ def _latest(url: str, token: str) -> dict:
                            "GitHub releases API?)") from exc
 
 
+def _resolve_latest() -> tuple[dict, str, str]:
+    """Find the newest release: the public feed first (no token), then the private feed with the
+    install's token. Returns (release, feed_url, token_for_that_feed)."""
+    feeds = [(PUBLIC_UPDATE_URL, "")]
+    private = _update_api_url(); tok = _auth_token()
+    if private != PUBLIC_UPDATE_URL:
+        feeds.append((private, tok))
+    best, errors = None, []
+    for url, token in feeds:
+        try:
+            rel = _latest(url, token)
+        except Exception as exc:  # noqa: BLE001 - try the next feed
+            errors.append(exc); continue
+        tag = str(rel.get("tag_name") or rel.get("name") or "")
+        if best is None or _ver_tuple(tag) > _ver_tuple(str(best[0].get("tag_name") or "")):
+            best = (rel, url, token)
+    if best is None:
+        raise errors[-1] if errors else RuntimeError("no update feed available")
+    return best
+
+
 def _asset_url(rel: dict) -> str | None:
     assets = [a for a in rel.get("assets", []) if str(a.get("name", "")).lower().endswith(".zip")]
     # prefer a platform-matching asset when several are published (win/mac/linux)
@@ -163,15 +187,13 @@ def check() -> dict:
     if not is_frozen():
         return {"frozen": False, "current": cur, "available": False,
                 "message": "Updates apply to the installed app; you're running from source."}
-    url = _update_api_url()
-    tok = _auth_token()
     trust = signing.trust_status()
     if not trust.get("configured"):
         return {"frozen": True, "current": cur, "available": False, "trust": trust,
                 "error": "Release trust is not configured after key rotation; pin a fresh public signing key first."}
     _finalize_pending()
     try:
-        rel = _latest(url, tok)
+        rel, _url, _tok = _resolve_latest()
     except Exception as e:  # noqa: BLE001
         code = getattr(e, "code", None)
         if code in (401, 403, 404):
@@ -191,8 +213,6 @@ def apply(progress) -> dict:
     if not is_frozen():
         return {"error": "Updates apply to the installed app; you're running from source."}
     d = app_dir()
-    url = _update_api_url()
-    tok = _auth_token()
     trust=signing.trust_status()
     if not trust.get("configured"):
         return {"error":"Release trust is not configured after key rotation; pin a fresh public signing key first.","trust":trust}
@@ -200,7 +220,7 @@ def apply(progress) -> dict:
     tmp = Path(tempfile.mkdtemp(prefix="ace_upd_"))
     try:
         progress(message="finding the latest release…")
-        rel = _latest(url, tok)
+        rel, _url, tok = _resolve_latest()
         latest = str(rel.get("tag_name") or "").strip()
         if _ver_tuple(latest) <= _ver_tuple(current_version()):
             return {"error": "You're already on the latest version."}

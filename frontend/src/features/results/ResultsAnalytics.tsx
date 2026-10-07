@@ -14,22 +14,39 @@ const pc=(v:any)=>v==null?"—":`${(Number(v)*100).toFixed(1)}%`;
 const bps=(v:any)=>v==null?"—":`${(Number(v)*10000).toFixed(1)} bp`;
 const baseline=(p:any)=>!p||p==="P0Y0M0D"||p==="P0Y";
 type Row={alpha_id:string;expr:string;region:string;delay:number;universe:string;neutralization?:string;sharpe:number;fitness:number;turnover:number;returns:number;margin:number;drawdown:number;self_corr:number;prod_corr:number;powerpool_corr:number;tests_failed:number;passed:boolean;reasons:string[];test_period:string;inversion_candidate:boolean;suggested_expression:string;transfer_study_id?:number;evidence?:any;metrics?:Record<string,any>};
+const strength=(r:Row)=>Math.abs(r.sharpe||0)*10+Math.abs(r.fitness||0);
+const nearPass=(r:Row)=>!r.passed&&!r.inversion_candidate&&(r.sharpe||0)>=1&&(r.fitness||0)>=.6;
+function SharpeBar({v}:{v:number|null}){if(v==null)return <span>—</span>;const w=Math.min(100,Math.abs(v)/3*100);return <span className="ra-bar-cell"><i className={v<0?"neg":"pos"} style={{width:`${w}%`}}/><em>{Number(v).toFixed(2)}</em></span>}
+function Histogram({rows}:{rows:Row[]}){
+ const bins=Array.from({length:12},(_,i)=>-3+i*.5),counts=bins.map(b=>rows.filter(r=>r.sharpe!=null&&r.sharpe>=b&&r.sharpe<b+.5).length),max=Math.max(1,...counts);
+ return <svg className="ra-hist" viewBox="0 0 240 46" role="img" aria-label="Sharpe distribution">{counts.map((c,i)=><rect key={i} x={i*20+1} y={40-(c/max)*36} width={18} height={(c/max)*36} className={bins[i]<0?"neg":bins[i]>=1.25?"pass":"mid"}><title>{`Sharpe ${bins[i]} to ${bins[i]+.5}: ${c}`}</title></rect>)}<line x1={120} x2={120} y1={0} y2={42} className="axis"/><text x={1} y={46}>-3</text><text x={114} y={46}>0</text><text x={225} y={46}>+3</text></svg>
+}
 const useful=(r:Row)=>!!r.alpha_id&&(r.passed||r.inversion_candidate||((r.sharpe||0)>=1&&Math.abs(r.fitness||0)>=.8));
 const focus=(r:Row,k:"self"|"production")=>r.evidence?.[k]?.focus ?? (k==="self"?r.self_corr:r.prod_corr);
 const evidenceDone=(r:Row)=>!!r.evidence&&Object.keys(r.evidence).length>0;
 
 export function ResultsAnalytics(){
  const {toast,toastErr}=useToast(), nav=useNavigate(), R=useResearch();
- const [rows,setRows]=useState<Row[]>([]),[sel,setSel]=useState<Row|null>(null),[q,setQ]=useState(""),[only,setOnly]=useState("useful"),[sort,setSort]=useState("fitness");
+ const [rows,setRows]=useState<Row[]>([]),[sel,setSel]=useState<Row|null>(null),[q,setQ]=useState(""),[only,setOnly]=useState("useful"),[sort,setSort]=useState("strength"),[region,setRegion]=useState(""),[grouped,setGrouped]=useState(false);
  const [pnl,setPnl]=useState<any>(null),[yearly,setYearly]=useState<any[]>([]),[busy,setBusy]=useState(""),[ledger,setLedger]=useState<any>(null),[holds,setHolds]=useState<any[]>([]),[analysisOpen,setAnalysisOpen]=useState(false),[dossier,setDossier]=useState<any>(null),[diagnostics,setDiagnostics]=useState<any>(null),[families,setFamilies]=useState<any>(null);
  const load=async()=>{const [d,l,h,f]=await Promise.all([api.get<any>("/analytics/results?limit=1000"),api.get<any>("/analytics/ledger"),api.get<any>("/analytics/test-period"),api.get<any>("/insights/results")]);setRows(d.results||[]);setLedger(l.error?null:l);setHolds(h.comparisons||[]);setFamilies(f.error?null:f);setSel(s=>s?(d.results||[]).find((x:Row)=>x.alpha_id===s.alpha_id)||s:s)};
  useEffect(()=>{load()},[]);
  useEffect(()=>{if(R.transferStudy)setOnly("transfer")},[R.transferStudy?.id]);
- const view=useMemo(()=>rows.filter(r=>(only==="all"||only==="transfer"&&!!R.transferStudy&&r.transfer_study_id===R.transferStudy.id||only==="useful"&&useful(r)||only==="negative"&&r.inversion_candidate||only==="passed"&&r.passed||only==="failed"&&!r.passed&&!r.inversion_candidate)&&(`${r.alpha_id} ${r.expr} ${r.region}`).toLowerCase().includes(q.toLowerCase())).sort((a,b)=>sort==="sharpe"?(b.sharpe??-99)-(a.sharpe??-99):sort==="recent"?0:(b.fitness??-99)-(a.fitness??-99)),[rows,q,only,sort,R.transferStudy?.id]);
+ const view=useMemo(()=>{
+  const matched=rows.filter(r=>(only==="all"||only==="transfer"&&!!R.transferStudy&&r.transfer_study_id===R.transferStudy.id||only==="useful"&&useful(r)||only==="negative"&&r.inversion_candidate||only==="passed"&&r.passed||only==="near"&&nearPass(r)||only==="failed"&&!r.passed&&!r.inversion_candidate)&&(!region||r.region===region)&&(`${r.alpha_id} ${r.expr} ${r.region}`).toLowerCase().includes(q.toLowerCase()));
+  const sorted=matched.sort((a,b)=>sort==="strength"?strength(b)-strength(a):sort==="sharpe"?(b.sharpe??-99)-(a.sharpe??-99):sort==="recent"?0:(b.fitness??-99)-(a.fitness??-99));
+  if(!grouped)return sorted;
+  // One row per expression: its strongest configuration, with the number of configurations tested.
+  const best=new Map<string,Row&{variants?:number}>();
+  for(const r of sorted){const cur=best.get(r.expr);if(!cur)best.set(r.expr,{...r,variants:1});else cur.variants=(cur.variants||1)+1;}
+  return [...best.values()];
+ },[rows,q,only,sort,region,grouped,R.transferStudy?.id]);
+ const regions=useMemo(()=>[...new Set(rows.map(r=>r.region).filter(Boolean))].sort(),[rows]);
+ const kpi=useMemo(()=>({total:rows.length,passed:rows.filter(r=>r.passed).length,invert:rows.filter(r=>r.inversion_candidate).length,near:rows.filter(nearPass).length,best:rows.reduce((m,r)=>Math.max(m,Math.abs(r.sharpe||0)),0)}),[rows]);
  const [requestedPage,setPage]=useState(0);
  const page=Math.min(requestedPage,Math.max(0,Math.ceil(view.length/LEDGER_PAGE_SIZE)-1));
  const pageRows=view.slice(page*LEDGER_PAGE_SIZE,(page+1)*LEDGER_PAGE_SIZE);
- useEffect(()=>setPage(0),[q,only,sort,R.transferStudy?.id]);
+ useEffect(()=>setPage(0),[q,only,sort,region,grouped,R.transferStudy?.id]);
  const hold=sel?holds.find(x=>x.test_alpha_id===sel.alpha_id):null;
  const transferSummary=useMemo(()=>{if(!R.transferStudy)return null;const rr=rows.filter(x=>x.transfer_study_id===R.transferStudy!.id),groups=new Map<string,Row[]>();rr.forEach(x=>groups.set(x.expr,[...(groups.get(x.expr)||[]),x]));const stable=[...groups.values()].filter(xs=>xs.length>=R.transferStudy!.contexts.length&&xs.every(x=>x.passed)).length,consistent=[...groups.values()].filter(xs=>{const s=xs.map(x=>x.sharpe).filter(x=>x!=null);return s.every(x=>x>=0)||s.every(x=>x<=0)}).length;return{runs:rr.length,families:groups.size,stable,consistent}},[rows,R.transferStudy?.id]);
  async function open(r:Row){setAnalysisOpen(false);setSel(r);setBusy("pnl");setPnl(null);setYearly([]);setDossier(null);setDiagnostics(null);const [d,nd]=await Promise.all([api.get<any>(`/analytics/alpha/${r.alpha_id}/pnl`),api.get<any>(`/experiments/alpha/${r.alpha_id}`)]);if(!nd.error){setDossier(nd);const fp=nd?.candidate?.fingerprint;if(fp){const dx=await api.get<any>(`/experiments/candidates/${fp}/diagnostics`);if(!dx.error)setDiagnostics(dx)}}setBusy("");if(d.error)return toastErr(d.error);setPnl(d.pnl);setYearly(d.yearly||[])}
@@ -52,17 +69,27 @@ export function ResultsAnalytics(){
  const potential=rows.filter(r=>useful(r)&&!r.inversion_candidate&&!evidenceDone(r));
  return <div className="ra">
   <header className="ra-bar">
-   <div className="ra-kpis"><b>{rows.length}</b><span>simulated</span><b>{rows.filter(r=>r.passed).length}</b><span>metric pass</span><b>{rows.filter(r=>r.inversion_candidate).length}</b><span>opposite-sign leads</span><b>{holds.length}</b><span>holdout pairs</span></div>
-   <div className="ra-tools"><input placeholder="Find id, expression or region" value={q} onChange={e=>setQ(e.target.value)}/><select value={only} onChange={e=>setOnly(e.target.value)}>{R.transferStudy?<option value="transfer">Active transfer study</option>:null}<option value="useful">Potentially useful</option><option value="negative">Negative potential</option><option value="passed">Metric pass</option><option value="failed">Rejected</option><option value="all">All results</option></select><select value={sort} onChange={e=>setSort(e.target.value)}><option value="fitness">Fitness ↓</option><option value="sharpe">Sharpe ↓</option><option value="recent">Recent</option></select><button className="btn sm" disabled={!!busy||!potential.length} onClick={()=>check(potential.slice(0,50).map(r=>r.alpha_id))}>{busy==="evidence"?<><span className="spin"/>Checking…</>:`Check useful (${potential.length})`}</button><button className="btn ghost sm" onClick={csv}>CSV</button></div>
+   <div className="ra-cards">
+    <button className={only==="all"?"on":""} onClick={()=>setOnly("all")}><b>{kpi.total}</b><span>simulated</span></button>
+    <button className={only==="passed"?"on":""} onClick={()=>setOnly("passed")}><b>{kpi.passed}</b><span>metric pass · {kpi.total?Math.round(100*kpi.passed/kpi.total):0}%</span></button>
+    <button className={only==="negative"?"on":""} onClick={()=>setOnly("negative")}><b>{kpi.invert}</b><span>invert leads</span></button>
+    <button className={only==="near"?"on":""} onClick={()=>setOnly("near")} title="Sharpe ≥ 1 and fitness ≥ 0.6 but not passing yet"><b>{kpi.near}</b><span>near pass</span></button>
+    <div><b>{kpi.best.toFixed(2)}</b><span>best |Sharpe|</span></div>
+    <div><b>{holds.length}</b><span>holdout pairs</span></div>
+    <Histogram rows={rows}/>
+   </div>
+   <div className="ra-tools"><input placeholder="Find id, expression or region" value={q} onChange={e=>setQ(e.target.value)}/><select value={only} onChange={e=>setOnly(e.target.value)}>{R.transferStudy?<option value="transfer">Active transfer study</option>:null}<option value="useful">Potentially useful</option><option value="negative">Negative potential</option><option value="passed">Metric pass</option><option value="failed">Rejected</option><option value="all">All results</option></select><select value={sort} onChange={e=>setSort(e.target.value)}><option value="strength">Strongest |Sharpe| ↓</option><option value="fitness">Fitness ↓</option><option value="sharpe">Sharpe ↓</option><option value="recent">Recent</option></select><label className="ra-toggle"><input type="checkbox" checked={grouped} onChange={e=>setGrouped(e.target.checked)}/>One row per expression</label><button className="btn sm" disabled={!!busy||!potential.length} onClick={()=>check(potential.slice(0,50).map(r=>r.alpha_id))}>{busy==="evidence"?<><span className="spin"/>Checking…</>:`Check useful (${potential.length})`}</button><button className="btn ghost sm" onClick={csv}>CSV</button></div>
   </header>
   {ledger?.total_simulated>=200?<div className="ra-ledger">Wide-search context: {ledger.total_simulated} simulations. Treat a winner as discovery evidence until its direction survives a holdout or another regime.</div>:null}
   {families?.trial_count?<div className="ra-ledger">AST-family ledger: {families.trial_count} trials across {families.families?.length||0} displayed structural families. Family counts are used for multiple-testing context; windows/field substitutions do not create fake new families.</div>:null}
   {transferSummary?<div className="ra-ledger">Transfer #{R.transferStudy!.id}: {transferSummary.runs} context runs · {transferSummary.families} expression families · {transferSummary.consistent} direction-consistent · {transferSummary.stable} passed every required context.</div>:null}
+  <div className="ra-chips">{[["useful","Potentially useful"],["passed","Metric pass"],["near","Near pass"],["negative","Invert leads"],["failed","Rejected"],["all","All"]].map(([id,label])=><button key={id} className={only===id?"on":""} onClick={()=>setOnly(id)}>{label}</button>)}
+   {regions.length>1?<><i/>{["",...regions].map(rg=><button key={rg||"all"} className={region===rg?"on":""} onClick={()=>setRegion(rg)}>{rg||"All regions"}</button>)}</>:null}</div>
   <div className="ra-main">
    <section className="ra-list"><div className="ra-row ra-head"><span>Alpha / configuration</span><span>Mode</span><span>Sharpe</span><span>Fitness</span><span>Return</span><span>Turn</span><span>Margin</span><span>DD</span><span>Self</span><span>Prod</span><span>Pool</span><span>Status</span></div>
     <LedgerPager total={view.length} page={page} onPage={setPage}/><div className="ra-scroll" key={page}>{pageRows.map((r,i)=><button key={`${r.alpha_id}-${i}`} className={`ra-row ${sel?.alpha_id===r.alpha_id?"selected":""}`} onClick={()=>open(r)}>
-      <span className="ra-alpha"><b>{r.alpha_id||"local"}{r.transfer_study_id?<i> · transfer #{r.transfer_study_id}</i>:null}</b><AlphaCell expr={r.expr} max={52}/><small>{r.region} · D{r.delay} · {r.universe} · {r.neutralization||"—"}</small></span>
-      <span><i className={`mode ${baseline(r.test_period)?"base":"hold"}`}>{baseline(r.test_period)?"Baseline":r.test_period}</i></span><span>{n(r.sharpe)}</span><span>{n(r.fitness)}</span><span>{pc(r.returns)}</span><span>{pc(r.turnover)}</span><span>{bps(r.margin)}</span><span>{pc(r.drawdown)}</span><span>{corr4(focus(r,"self"))}</span><span>{corr4(focus(r,"production"))}</span><span>{corr4(r.powerpool_corr)}</span><span className={r.passed?"good":r.inversion_candidate?"warn":"bad"}>{r.passed?"Metric pass":r.inversion_candidate?"Invert & test":"Rejected"}</span>
+      <span className="ra-alpha"><b>{r.alpha_id||"local"}{r.transfer_study_id?<i> · transfer #{r.transfer_study_id}</i>:null}</b><AlphaCell expr={r.expr} max={52}/><small>{r.region} · D{r.delay} · {r.universe} · {r.neutralization||"—"}{(r as any).variants>1?` · best of ${(r as any).variants} configurations`:""}</small></span>
+      <span><i className={`mode ${baseline(r.test_period)?"base":"hold"}`}>{baseline(r.test_period)?"Baseline":r.test_period}</i></span><span><SharpeBar v={r.sharpe}/></span><span>{n(r.fitness)}</span><span>{pc(r.returns)}</span><span>{pc(r.turnover)}</span><span>{bps(r.margin)}</span><span>{pc(r.drawdown)}</span><span>{corr4(focus(r,"self"))}</span><span>{corr4(focus(r,"production"))}</span><span>{corr4(r.powerpool_corr)}</span><span className={r.passed?"good":r.inversion_candidate?"warn":"bad"}>{r.passed?"Metric pass":r.inversion_candidate?"Invert & test":"Rejected"}</span>
     </button>)}</div>
    </section>
    <aside className="ra-detail">{!sel?<Welcome holds={holds}/>:<Dossier r={sel} pnl={pnl} yearly={yearly} hold={hold} busy={busy} dossier={dossier} diagnostics={diagnostics} acquireRobustness={acquireRobustness} runDiagnostic={runDiagnostic} check={()=>check([sel.alpha_id])} analyse={()=>setAnalysisOpen(true)} negate={()=>negate(sel)} templateNegation={()=>templateNegation(sel)} follow={()=>follow(sel)} evolve={()=>evolve(sel)}/>}</aside>
