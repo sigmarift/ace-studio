@@ -154,6 +154,7 @@ class TemplateSuggestReq(BaseModel):
     max_operators: int = 4
     n: int = 6
     multi_field: bool = False
+    required_operators: list[str] = []   # operator panel: every suggestion must use one of these
 
 
 @router.post("/templates/suggest")
@@ -163,8 +164,22 @@ def templates_suggest(req: TemplateSuggestReq):
                                          universe=req.universe, dataset_names=req.dataset_names,
                                          fields=req.fields, categories=req.categories,
                                          max_operators=req.max_operators, n=req.n,
-                                         multi_field=req.multi_field, progress=progress)
+                                         multi_field=req.multi_field, progress=progress,
+                                         required_operators=req.required_operators)
     return {"job_id": jobs.submit("templates", task)}
+
+
+class TemplatesFromOperatorsReq(BaseModel):
+    operators: list[str]
+    max_operators: int = 4
+    multi_field: bool = False
+    n: int = 24
+
+
+@router.post("/templates/from-operators")
+def templates_from_operators(req: TemplatesFromOperatorsReq):
+    """Operator panel: compose structurally valid templates from the operators the user picked (no LLM)."""
+    return service.templates_from_operators(req.operators, req.max_operators, req.multi_field, req.n)
 
 
 @router.post("/fields/suggest")

@@ -7,8 +7,9 @@ import { api } from "./api";
 export interface Ctx { instrument: string; region: string; delay: number; universe: string; }
 export interface Dataset {
   id: string; name?: string; description?: string; coverage?: number;
-  valueScore?: number; alphaCount?: number; category_id?: string; category_name?: string; fields_ready?: boolean; field_status?: "ready" | "missing";
+  valueScore?: number; alphaCount?: number; category_id?: string; category_name?: string; fields_ready?: boolean; field_status?: "ready" | "missing" | "inferred";
 }
+export interface MountState { busy: boolean; done: number; total: number; mounted: number; perDataset: number; }
 export interface Field {
   id: string; description?: string; type?: string; alphaCount?: number;
   is_virgin?: boolean; dataset_id?: string; prefix?: string; coverage?: number; dateCoverage?: number;
@@ -33,6 +34,8 @@ interface Research {
   fields: Field[]; setFields: (f: Field[]) => void;
   selDatasets: string[]; setSelDatasets: (v: string[]) => void;
   selFields: string[]; setSelFields: (v: string[]) => void;
+  // Fields of the selected datasets are mounted app-wide, so every page sees them and they survive navigation.
+  mount: MountState; remountDatasets: (ids: string[]) => void;
   pending: string[]; setPending: (v: string[]) => void;   // expressions handed off to Simulation
   evolutionPending: string[]; setEvolutionPending: (v: string[]) => void;
   transferStudy: TransferStudy|null; setTransferStudy:(v:TransferStudy|null)=>void; exitTransferStudy:()=>Promise<void>;
@@ -79,6 +82,11 @@ export function ResearchProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     api.get<{ records: OptRecord[] }>("/data/options").then((d) => { if(d.records?.length)setOptions(d.records); });
+    // Once per app start: pick up regions/universes added to the account since the last sync.
+    // The backend only replaces the local matrix when BRAIN's differs.
+    api.post<{ changed?: boolean; records?: OptRecord[] }>("/data/options/sync").then((d) => {
+      if (d.changed && d.records?.length) setOptions(d.records);
+    });
     api.get<any>("/regions/studies/active").then((d)=>{
       const study=d.study as TransferStudy|null; if(!study)return;
       setTransferStudyState(study);
@@ -151,10 +159,74 @@ export function ResearchProvider({ children }: { children: ReactNode }) {
     return()=>{stopped=true;window.clearInterval(timer)};
   },[transferStudy?.active_job_id]);
 
+  // -- field mounting (app-wide) --
+  // Previously only Data Explorer mounted fields and it cleared them on every visit, so other pages
+  // lost them after navigation. Mounting here keeps the selected datasets' fields loaded everywhere.
+  // A dataset is cached only once it has rows (or the catalog confirms it has none), so a dataset
+  // selected before its fields were fetched is mounted as soon as they become available.
+  const [mount, setMount] = useState<MountState>({ busy: false, done: 0, total: 0, mounted: 0, perDataset: 0 });
+  const [fieldsTick, setFieldsTick] = useState(0);
+  const mounted = useRef<{ key: string; byDs: Map<string, { limit: number; fields: Field[] }> }>({ key: "", byDs: new Map() });
+  const mountRequest = useRef(0);
+  const selFieldsRef = useRef(selFields); selFieldsRef.current = selFields;
+  const remountDatasets = (ids: string[]) => { ids.forEach((id) => mounted.current.byDs.delete(id)); setFieldsTick((t) => t + 1); };
+  const ctxKey = `${ctx.instrument}|${ctx.region}|${ctx.delay}|${ctx.universe}`;
+  const readyKey = datasets.filter((d) => selDatasets.includes(d.id) && d.fields_ready).map((d) => `${d.id}:${d.field_status || ""}`).join("|");
+  useEffect(() => {
+    if (transferStudy) return;   // a transfer study supplies its own fields
+    const requestId = ++mountRequest.current;
+    const selected = [...selDatasets];
+    if (mounted.current.key !== ctxKey) mounted.current = { key: ctxKey, byDs: new Map() };
+    const byDs = mounted.current.byDs;
+    const keep = new Set(selected);
+    const removed = [...byDs.keys()].filter((id) => !keep.has(id));
+    if (removed.length) {
+      const gone = new Set(removed.flatMap((id) => byDs.get(id)!.fields.map((f) => f.id)));
+      removed.forEach((id) => byDs.delete(id));
+      const still = new Set([...byDs.values()].flatMap((v) => v.fields.map((f) => f.id)));
+      const current = selFieldsRef.current;
+      const kept = selected.length ? current.filter((id) => !gone.has(id) || still.has(id)) : [];
+      if (kept.length !== current.length) setSelFields(kept);
+    }
+    if (!selected.length) { byDs.clear(); setFields([]); setMount({ busy: false, done: 0, total: 0, mounted: 0, perDataset: 0 }); return; }
+    const CLIENT_FIELD_BUDGET = 12000;
+    const perDataset = Math.max(25, Math.min(1500, Math.floor(CLIENT_FIELD_BUDGET / Math.max(1, selected.length))));
+    // A larger selection lowers the per-dataset budget; trimming the first N rows equals fetching with limit N.
+    for (const entry of byDs.values()) if (entry.limit > perDataset) { entry.fields = entry.fields.slice(0, perDataset); entry.limit = perDataset; }
+    const publish = () => {
+      const byId = new Map<string, Field>();
+      for (const id of selected) for (const f of byDs.get(id)?.fields || []) byId.set(f.id, f);
+      setFields([...byId.values()]);
+      return byId.size;
+    };
+    const missing = selected.filter((id) => !byDs.has(id));
+    const already = selected.length - missing.length;
+    setMount({ busy: missing.length > 0, done: already, total: selected.length, mounted: publish(), perDataset });
+    if (!missing.length) return;
+    let cancelled = false;
+    (async () => {
+      for (let i = 0; i < missing.length; i++) {
+        if (cancelled || requestId !== mountRequest.current) return;
+        const did = missing[i];
+        const q = new URLSearchParams({ dataset_ids: did, instrument: ctx.instrument, region: ctx.region,
+          delay: String(ctx.delay), universe: ctx.universe, limit: String(perDataset), offset: "0" });
+        const d = await api.get<any>(`/catalog/fields?${q}`);
+        if (cancelled || requestId !== mountRequest.current) return;
+        if (!d.error && ((d.fields || []).length || d.catalog?.fields_ready)) byDs.set(did, { limit: perDataset, fields: d.fields || [] });
+        setMount({ busy: true, done: already + i + 1, total: selected.length, mounted: publish(), perDataset });
+        // Yield for paint; the timer keeps mounting going in a background tab (rAF pauses there).
+        await new Promise<void>((resolve) => { const frame = requestAnimationFrame(() => resolve()); window.setTimeout(() => { cancelAnimationFrame(frame); resolve(); }, 100); });
+      }
+      if (!cancelled && requestId === mountRequest.current) setMount((m) => ({ ...m, busy: false }));
+    })();
+    return () => { cancelled = true; };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selDatasets.join("|"), ctxKey, fieldsTick, readyKey, !!transferStudy]);
+
   const uniq = <T,>(a: T[]) => [...new Set(a)];
   const value = useMemo<Research>(() => ({
     ctx, setCtx, options, datasets, setDatasets, fields, setFields,
-    selDatasets, setSelDatasets, selFields, setSelFields, pending, setPending, evolutionPending, setEvolutionPending,
+    selDatasets, setSelDatasets, selFields, setSelFields, mount, remountDatasets, pending, setPending, evolutionPending, setEvolutionPending,
     transferStudy,setTransferStudy,exitTransferStudy,
     flow, setFlow, clearFlow,
     instruments: () => uniq(options.map((r) => r.instrument)),
@@ -166,7 +238,7 @@ export function ResearchProvider({ children }: { children: ReactNode }) {
       if (!rr.length) rr = options.filter((r) => r.instrument === inst && r.region === region);
       return uniq(rr.flatMap((r) => r.universes));
     },
-  }), [ctx, options, datasets, fields, selDatasets, selFields, pending, evolutionPending, flow,transferStudy]);
+  }), [ctx, options, datasets, fields, selDatasets, selFields, mount, pending, evolutionPending, flow,transferStudy]);
 
   // Header market information does not subscribe to large field/selection/expression updates.
   const exitRef = useRef(exitTransferStudy);

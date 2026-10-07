@@ -64,6 +64,7 @@ export function StrategyLab() {
         `Fields: ${it.fields.join(", ")}. Operators: ${it.operators.join(", ")}.`).join("\n") +
       (chosenOps.length ? `\n\nALLOWED OPERATORS (use ONLY these): ${chosenOps.join(", ")}.` : "") +
       `\nFields in play: ${usedFields.join(", ")}.`;
+    localStorage.setItem("ace2:lab:handoff", String(Date.now()));
     localStorage.setItem("ace2:gen:prompt", JSON.stringify(body));
     localStorage.setItem("ace2:gen:allowedops", JSON.stringify(chosenOps));
     localStorage.setItem("ace2:gen:reqds", JSON.stringify([]));

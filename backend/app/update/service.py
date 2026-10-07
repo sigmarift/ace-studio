@@ -173,6 +173,12 @@ def check() -> dict:
     try:
         rel = _latest(url, tok)
     except Exception as e:  # noqa: BLE001
+        code = getattr(e, "code", None)
+        if code in (401, 403, 404):
+            # A private release feed answers "not found" to installs without access.
+            return {"frozen": True, "current": cur, "available": False, "access": False,
+                    "error": ("This install cannot read the update feed (no valid update access). "
+                              "Install the latest build manually, or add update access to receive updates automatically.")}
         return {"frozen": True, "current": cur, "available": False,
                 "error": f"Could not check for updates: {str(e).splitlines()[0][:160]}"}
     latest = str(rel.get("tag_name") or rel.get("name") or "").strip()

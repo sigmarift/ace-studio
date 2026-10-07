@@ -78,6 +78,21 @@ def options(refresh: bool = False):
             "warning": "Account options are not cached yet. Confirm the BRAIN session and refresh."}
 
 
+@router.post("/options/sync")
+def options_sync(force: bool = False):
+    """Once per app start: compare BRAIN's current region/universe matrix with the local copy and
+    replace it only when it changed (new regions or universes become available without a manual step)."""
+    try:
+        result = engine.sync_options_once(force=force)
+    except engine.SessionExpired as e:
+        raise HTTPException(409, str(e))
+    except Exception as e:  # network trouble must not break the workspace; the local matrix stays
+        return {"changed": False, "error": str(e).splitlines()[0][:200]}
+    if result.get("changed"):
+        catalog.account_options()          # mirror the new matrix into the durable fallback cache
+    return result
+
+
 @router.get("/datasets")
 def datasets(region: str = "USA", universe: str = "TOP3000", delay: int = 1,
              instrument_type: str = "EQUITY", theme: bool = False,

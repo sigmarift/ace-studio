@@ -92,6 +92,22 @@ export function Generation() {
   const [reqDatasets, setReqDatasets] = usePersistentState<string[]>("gen:reqds", []);
   // Operator constraint handed over by Strategy Lab: generation may use ONLY these operators.
   const [allowedOps, setAllowedOps] = usePersistentState<string[]>("gen:allowedops", []);
+  // New data opens a clean lab on the Research step; the same data resumes where you left off.
+  // Handoffs (Strategy Lab, Prompt Library, Results, guided flows) keep the prompt they just sent.
+  useEffect(() => {
+    const sig = `${R.ctx.instrument}|${R.ctx.region}|${R.ctx.delay}|${R.ctx.universe}|${[...R.selFields].sort().join(",")}`;
+    let previous: string | null = null, handoff = 0;
+    try { previous = localStorage.getItem("ace2:lab:data-sig"); handoff = Number(localStorage.getItem("ace2:lab:handoff") || 0); } catch { /* optional */ }
+    try { localStorage.setItem("ace2:lab:data-sig", sig); localStorage.removeItem("ace2:lab:handoff"); } catch { /* optional */ }
+    if (previous === null || previous === sig || gJob || rJob) return;
+    setHyps([]); setValid([]); setRejected([]); setMeta({}); setSeen([]);
+    if (Date.now() - handoff < 60000) return;
+    setPrompt(""); setReqDatasets([]); setAllowedOps([]); setGoal(""); setAlphaId("");
+    setPaperText(""); setPaperName(""); setPages("");
+    setStage("ideate"); setOtab("hyps");
+  // Runs once when the lab opens.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
     api.get<any>("/generate/prompts?scope=generate").then((d) => setLibPrompts(d.prompts || []));

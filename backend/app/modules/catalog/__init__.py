@@ -151,7 +151,8 @@ def fields(dataset_ids: str="", instrument: str="EQUITY", region: str="USA", del
            universe: str="TOP3000", search: str="", data_type: str="ALL", field_ids: str="",
            limit: int=20000, offset: int=0):
     selected = [x for x in dataset_ids.split(",") if x]
-    status = service.context_status(instrument, region, delay, universe, selected)
+    # Explorer mounts one dataset per request; the full context status was far heavier than needed.
+    status = service.fields_status(instrument, region, delay, universe, selected) if selected else         service.context_status(instrument, region, delay, universe, selected)
     lim=max(1,min(int(limit or 20000),20000)); off=max(0,int(offset or 0))
     rows = service.local_fields(selected, instrument, region, delay, universe,
                                 search, data_type, [x for x in field_ids.split(",") if x],

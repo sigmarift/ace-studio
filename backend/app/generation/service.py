@@ -1391,7 +1391,7 @@ def suggest_field_picks(*, region, delay, instrument, universe, dataset_names, f
 
 
 def suggest_templates(*, region, delay, instrument, universe, dataset_names, fields, categories,
-                      max_operators, n, multi_field, progress) -> dict:
+                      max_operators, n, multi_field, progress, required_operators=None, seed=None) -> dict:
     chain = L.default_chain(keymgr.get_preferred())
     if not chain:
         raise RuntimeError("No LLM providers set up. Add an API key in Settings.")
@@ -1409,6 +1409,19 @@ def suggest_templates(*, region, delay, instrument, universe, dataset_names, fie
         op_examples = opsvc.reference_block("REGULAR")
     except Exception:
         op_examples = ""
+    import random as _random
+    plan = _template_plan(n, seed=_random.SystemRandom().getrandbits(32) if seed is None else int(seed),
+                          required=[str(x) for x in (required_operators or []) if str(x).strip()] or None)
+    # Rotating roles: complex operators first (least used in earlier suggestions), arithmetic and
+    # logical mechanisms alternate, and scaling/normalisation finishes - so suggestions stop
+    # repeating the same handful of operators.
+    plan_text = ("=== OPERATOR PLAN (one line per template, in order) ===\n"
+                 + ("Every template MUST use at least one of these operators: " + ", ".join(required_operators) + ".\n" if required_operators else "")
+                 + "\n".join(f"  {i + 1}. core {x['core']} - mechanism via {x['kind']} operator {x['mechanism']} - finish with {x['finish']} "
+                              "(scaling/normalisation) when the operator limit allows" for i, x in enumerate(plan))
+                 + "\nBuild template i around its core operator; use the mechanism operator to express a real spread, ratio, "
+                 "interaction, regime gate or condition; you may swap the finish for another scaler. Prefer the complex core "
+                 "over simpler substitutes.\n")
     meta = (
         "Design reusable WorldQuant FastExpr alpha TEMPLATES.\n"
         f"Region {region}, universe {universe}, delay {delay}, {instrument}. Datasets: {', '.join(dataset_names) or 'unspecified'}.\n"
@@ -1428,6 +1441,7 @@ def suggest_templates(*, region, delay, instrument, universe, dataset_names, fie
         "applied at expansion time).\n"
         f"=== OPERATORS ===\n{op_summary}\n{op_examples}"
         f"=== DATAFIELDS (for context only — do NOT put these ids in a template) ===\n{_field_summary(fields, categories)}\n"
+        + plan_text +
         "Return ONLY a JSON array of template strings using placeholders only.")
     progress(message="suggesting templates…")
     res = L.MultiLLM(chain).generate_list(meta, n=n)
@@ -1452,7 +1466,125 @@ def suggest_templates(*, region, delay, instrument, universe, dataset_names, fie
              if "{field}" in t and (need2 is None or need2 in t)
              and not banned.search(t) and not filler.search(t) and literal_free(t)
              and operator_count(t) <= limit]
-    return {"templates": tmpls[:max(1, n * 2)], "provider": res.provider, "model": res.model}
+    kept = tmpls[:max(1, n * 2)]
+    try:   # remember which operators were suggested so the next request rotates to others
+        used = {o for t in kept for o in _operators_in(t.replace("{field2}", "slot_two").replace("{field}", "slot_one"))}
+        record_usage("templates", sorted(used), [])
+    except Exception:
+        pass
+    return {"templates": kept, "provider": res.provider, "model": res.model, "plan": plan}
+
+
+_SCALERS = ("rank", "zscore", "scale", "normalize", "winsorize", "sigmoid", "tanh", "quantile", "truncate", "scale_down",
+            "group_rank", "group_zscore", "group_neutralize", "group_scale", "group_normalize")
+_ARITHMETIC = ("add", "subtract", "multiply", "divide", "power", "signed_power", "log", "s_log_1p", "sqrt", "abs", "sign",
+               "inverse", "reverse", "max", "min")
+_LOGICAL = ("if_else", "trade_when", "greater", "less", "greater_equal", "less_equal", "equal", "not_equal", "and", "or", "not", "keep")
+_COMPLEX_HINTS = ("regression", "corr", "covariance", "proj", "neut", "skew", "kurt", "entropy", "triple", "multi_", "hump",
+                  "kth", "decay", "quantile", "arg_", "av_diff", "backfill", "ir", "min_max", "product", "last_diff", "days_from")
+
+
+def _operator_complexity(op: dict) -> float:
+    """Heuristic richness of an operator: more inputs/settings and model-like behaviour score higher."""
+    name = str(op.get("name") or "")
+    params = [p for p in (op.get("params") or []) if str(p.get("name") or "") not in {"..", "..."}]
+    inputs = sum(1 for p in params if str(p.get("semantic_role") or "") in {"", "input"} and str(p.get("kind") or "positional") != "keyword")
+    score = len(params) + 1.5 * inputs + 2.5 * sum(1 for h in _COMPLEX_HINTS if h in name)
+    if name in _SCALERS or name in _ARITHMETIC or name in _LOGICAL:
+        score -= 4
+    return score
+
+
+def _template_plan(n: int, *, seed: int, required: list[str] | None = None) -> list[dict]:
+    """Per-template operator roles: a complex core (least used in earlier suggestions first), an
+    arithmetic or logical mechanism (alternating) and a scaling/normalisation finish."""
+    import random
+    from app.generation import operator_plan as P
+    rng = random.Random(seed)
+    catalog = {str(x.get("name")): x for x in _regular_operator_catalog() if x.get("name")}
+    used = usage_snapshot("templates").get("operators", {})
+    if required:
+        cores = [o for o in required if o in catalog] or list(required)
+    else:
+        cores = [o for o in catalog if not o.startswith("vec_") and o not in P._NOT_CORE
+                 and o not in _SCALERS and o not in _ARITHMETIC and o not in _LOGICAL]
+        cores.sort(key=lambda o: (used.get(o, 0), -_operator_complexity(catalog[o]), rng.random()))
+    arithmetic = [o for o in _ARITHMETIC if o in catalog] or ["subtract"]
+    logical = [o for o in ("if_else", "trade_when", "greater", "less") if o in catalog] or ["if_else"]
+    scalers = [o for o in _SCALERS if o in catalog] or ["rank"]
+    for pool in (arithmetic, logical, scalers):
+        pool.sort(key=lambda o: (used.get(o, 0), rng.random()))
+    plan = []
+    for i in range(max(1, n)):
+        mechanism = (arithmetic if i % 2 == 0 else logical)[(i // 2) % len(arithmetic if i % 2 == 0 else logical)]
+        plan.append({"core": cores[i % len(cores)], "mechanism": mechanism,
+                     "kind": "arithmetic" if i % 2 == 0 else "logical", "finish": scalers[i % len(scalers)]})
+    return plan
+
+
+def templates_from_operators(operators: list[str], max_operators: int, multi_field: bool, n: int = 24,
+                             seed: int | None = None) -> dict:
+    """Compose templates from operators the user picked (Template Studio operator panel).
+
+    Each picked operator is applied to {field}; picked operators are then nested in every order,
+    combined through arithmetic (spread, ratio, product) and logical (gated, conditional) mechanisms,
+    and finished with scaling/normalisation when the operator limit allows. Every template passes the
+    live structure check before it is returned.
+    """
+    import itertools, random
+    rng = random.Random(random.SystemRandom().getrandbits(32) if seed is None else seed)
+    catalog = {str(x.get("name")): x for x in _regular_operator_catalog() if x.get("name")}
+    picked = [o for o in dict.fromkeys(str(x).strip() for x in operators) if o in catalog]
+    if not picked:
+        return {"templates": [], "error": "Pick at least one known operator."}
+    available = set(catalog); reducers = [x for x in sorted(available) if x.startswith("vec_")]
+    max_ops = _clamp_ops(max_operators)
+
+    def apply(op: str, inner: str, other: str | None = None) -> str | None:
+        return _atlas_direct_expression(catalog[op], {"id": inner, "type": "MATRIX"},
+                                        {"id": other or inner, "type": "MATRIX"}, available, reducers, rng)
+
+    singles = {op: apply(op, "{field}", "{field2}" if multi_field else None) for op in picked}
+    singles2 = {op: apply(op, "{field2}") for op in picked} if multi_field else singles
+    candidates: list[str] = [x for x in singles.values() if x]
+    for size in range(2, min(len(picked), max_ops) + 1):           # nest picked operators in every order
+        for order in itertools.permutations(picked, size):
+            expr = "{field}"
+            for op in order:
+                expr = apply(op, expr, "{field2}" if multi_field and op == order[0] else None) or expr
+            candidates.append(expr)
+    pairs = list(itertools.product(picked, picked))
+    rng.shuffle(pairs)
+    for a, b in pairs[:12]:                                         # arithmetic and logical mechanisms
+        left, right = singles.get(a), singles2.get(b)
+        if not left or not right or (left == right and not multi_field):
+            continue
+        for template in (f"subtract({left}, {right})", f"divide({left}, add(abs({right}), 1))", f"multiply({left}, sign({right}))",
+                         f"if_else(greater({left}, 0), {right}, -({right}))", f"trade_when(greater({left}, 0), {right}, -1)"):
+            if template.split("(")[0] in available:
+                candidates.append(template)
+    finished = []
+    for expr in candidates:                                          # scaling / normalisation finish
+        for scaler in ("rank", "zscore", "group_neutralize"):
+            if scaler in available and not expr.startswith(scaler + "("):
+                finished.append(f"group_neutralize({expr}, subindustry)" if scaler == "group_neutralize" else f"{scaler}({expr})")
+    pool = list(dict.fromkeys(candidates + finished))
+    check = check_templates(pool, max_operators, multi_field, ["vec_avg"])
+    ok = [line for line in check["lines"] if line["ok"] and (not multi_field or "{field2}" in line["template"])]
+
+    def richness(line):
+        ops = _operators_in(line["template"].replace("{field2}", "slot_two").replace("{field}", "slot_one"))
+        return (-sum(1 for o in set(ops) if o in picked), -(line["operators"] or 0), -sum(_operator_complexity(catalog[o]) for o in set(ops) if o in catalog))
+    ok.sort(key=richness)
+    chosen, seen_shapes = [], set()
+    for line in ok:
+        shape = re.sub(r"\d+", "N", line["template"])
+        if shape in seen_shapes:
+            continue
+        seen_shapes.add(shape); chosen.append({"template": line["template"], "operators": line["operators"]})
+        if len(chosen) >= n:
+            break
+    return {"templates": chosen, "picked": picked, "considered": len(pool)}
 
 
 def operator_summary() -> str:

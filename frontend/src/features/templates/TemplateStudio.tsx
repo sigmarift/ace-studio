@@ -88,6 +88,12 @@ export function TemplateStudio() {
   const [serverCheck, setServerCheck] = useState<{ key: string; lines: any[] } | null>(null);
   const [busyS, setBusyS] = useState(false);     // Suggest from data
   const [suggestN, setSuggestN] = usePersistentState("tpl:suggestn", 8);   // how many templates to suggest
+  // Operator panel: pick operators, get templates built from them (locally, or via AI).
+  const [ideaSource, setIdeaSource] = usePersistentState<"data" | "operators">("tpl:idea-source", "data");
+  const [pickedOps, setPickedOps] = usePersistentState<string[]>("tpl:picked-ops", []);
+  const [opQuery, setOpQuery] = useState("");
+  const [opTemplates, setOpTemplates] = useState<{ template: string; operators: number }[]>([]);
+  const [busyOps, setBusyOps] = useState(false);
   const [variants,setVariants]=usePersistentState<string[]>("tpl:variants",["original"]);
   const [profile,setProfile]=usePersistentState("tpl:profile","medium");
   // Datasets to retry with, set when a near-miss result is reused as a template.
@@ -266,7 +272,18 @@ export function TemplateStudio() {
     if(d.error)return toastErr(d.error);setBindingPlan(d);
   }
 
-  async function suggest() {
+  async function buildFromOperators() {
+    if (!pickedOps.length) return toast("Pick one or more operators first.", "warn");
+    setBusyOps(true);
+    const d = await api.post<any>("/generate/templates/from-operators", { operators: pickedOps, max_operators: maxOps, multi_field: multi, n: Math.max(12, suggestN * 3) });
+    setBusyOps(false);
+    if (d.error) return toastErr(d.error);
+    setOpTemplates(d.templates || []);
+    toast(d.templates?.length ? `${d.templates.length} templates built from ${pickedOps.length} operator${pickedOps.length === 1 ? "" : "s"}.` : "No valid templates for that combination within the operator limit.", d.templates?.length ? "ok" : "warn");
+  }
+  const useTemplates = (items: string[]) => { setTmpl((cur) => [...lines(cur), ...items].filter((x, i, a) => a.indexOf(x) === i).join("\n")); toast(`${items.length} template${items.length === 1 ? "" : "s"} added.`, "ok"); };
+
+  async function suggest(required?: string[]) {
     if (!selFields.length) return toast("Select datafields first.", "warn");
     setBusyS(true);
     const start = await api.post<any>("/generate/templates/suggest", {
@@ -274,6 +291,7 @@ export function TemplateStudio() {
       dataset_names: R.datasets.filter((d) => R.selDatasets.includes(d.id)).map((d) => d.name || d.id),
       fields: selFields.map((f) => ({ id: f.id, type: f.type, description: f.description })),
       categories: fieldCats, max_operators: maxOps, n: suggestN, multi_field: multi,
+      required_operators: required || [],
     });
     if (start.error || !start.job_id) { setBusyS(false); return toastErr(start.error || "Could not start."); }
     let s: any = {};
@@ -407,14 +425,37 @@ export function TemplateStudio() {
           <div className="dx-filters" style={{ marginTop: 12, alignItems: "center" }}>
             <button className="btn" onClick={expand} disabled={busy || busyS}>
               {busy ? <><span className="spin" /> Expanding…</> : "Preview & Validate"}</button>
-            <button className="btn ghost" onClick={suggest} disabled={busy || busyS}>
-              {busyS ? <><span className="spin" /> Suggesting…</> : "✦ Suggest From Data"}</button>
+            <span className="seg" role="group" aria-label="Template ideas from">
+              <span className={"pill" + (ideaSource === "data" ? " on" : "")} onClick={() => setIdeaSource("data")}>From data</span>
+              <span className={"pill" + (ideaSource === "operators" ? " on" : "")} onClick={() => setIdeaSource("operators")}>From operators</span>
+            </span>
+            {ideaSource === "data" ? <button className="btn ghost" onClick={() => void suggest()} disabled={busy || busyS}>
+              {busyS ? <><span className="spin" /> Suggesting…</> : "✦ Suggest From Data"}</button> : null}
             <span className="mut" style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12 }}>
               how many
               <span style={{ width: 60 }}><NumberInput min={1} max={50} fallback={8} value={suggestN} onChange={setSuggestN} /></span>
             </span>
           </div>
 
+          {ideaSource === "operators" ? <div className="tpl-subsection"><div className="dx-head"><div className="tpl-head-copy"><span className="eyebrow">OPERATOR PANEL</span><b>Build templates from operators you choose</b><small>Pick one or more operators. ACE nests them in every order, combines them through arithmetic and logical mechanisms, adds scaling, and keeps only structurally valid templates within {maxOps} operators.</small></div></div>
+            <input value={opQuery} onChange={(e) => setOpQuery(e.target.value)} placeholder="Find an operator (e.g. regression, corr, decay, group)" style={{ width: "100%", marginTop: 6 }} />
+            <div className="dx-filters wrap" style={{ marginTop: 6, maxHeight: 132, overflow: "auto" }}>
+              {ops.filter((o) => !opQuery || o.name.toLowerCase().includes(opQuery.toLowerCase())).slice(0, 80).map((o) =>
+                <span key={o.name} className={"pill" + (pickedOps.includes(o.name) ? " on" : "")} onClick={() => setPickedOps((x) => x.includes(o.name) ? x.filter((y) => y !== o.name) : [...x, o.name])}>{o.name}</span>)}
+            </div>
+            <div className="dx-filters" style={{ marginTop: 6, alignItems: "center" }}>
+              <span className="mut" style={{ fontSize: 11 }}>{pickedOps.length ? `Picked: ${pickedOps.join(", ")}` : "No operators picked"}</span>
+              {pickedOps.length ? <button className="btn ghost sm" onClick={() => setPickedOps([])}>Clear</button> : null}
+              <button className="btn sm" style={{ marginLeft: "auto" }} disabled={busyOps || !pickedOps.length} onClick={() => void buildFromOperators()}>{busyOps ? <span className="spin" /> : null}Build templates</button>
+              <button className="btn ghost sm" disabled={busyS || !pickedOps.length || !selFields.length} title="LLM suggestions that must use the picked operators" onClick={() => void suggest(pickedOps)}>{busyS ? <span className="spin" /> : null}✦ Ask AI with these</button>
+            </div>
+            {opTemplates.length ? <div style={{ maxHeight: 220, overflow: "auto", marginTop: 6 }}>
+              <div className="dx-filters"><span className="mut" style={{ fontSize: 11 }}>{opTemplates.length} templates · most operators and richest first</span><button className="btn ghost sm" style={{ marginLeft: "auto" }} onClick={() => useTemplates(opTemplates.map((x) => x.template))}>Use all</button></div>
+              {opTemplates.map((x) => <div key={x.template} style={{ display: "grid", gridTemplateColumns: "28px 1fr auto", gap: 6, padding: "4px 0", borderTop: "1px solid var(--line)", alignItems: "center" }}>
+                <b className="mut" style={{ fontSize: 11 }}>{x.operators}</b><code style={{ fontSize: 10 }}>{x.template}</code>
+                <button className="btn ghost sm" onClick={() => useTemplates([x.template])}>Use</button></div>)}
+            </div> : null}
+          </div> : null}
           <div className="tpl-subsection"><div className="dx-head"><div className="tpl-head-copy"><span className="eyebrow">STEP 4 · EXPAND RESEARCH VARIANTS</span><b>Typed transformation sweep</b><small>Apply only transformations that preserve type/arity validity.</small></div><select value={profile} onChange={e=>setProfile(e.target.value)}><option value="short">Short horizon</option><option value="medium">Medium horizon</option><option value="low-turnover">Low turnover</option></select></div><div className="mut" style={{fontSize:11}}>Every expansion retains placeholder types and is checked for arity, required keywords, redundancy, field count and complexity.</div><div className="dx-filters wrap" style={{marginTop:6}}>{[["original","Original"],["invert","Invert sign"],["rank","Rank"],["zscore","Z-score"],["scale","Scale"],["level","Level"],["change","Change"],["acceleration","Acceleration"],["dispersion","Dispersion"],["persistence","Persistence"],["reversal","Reversal"],["industry","Industry rank"]].map(([id,label])=><span key={id} className={"pill"+(variants.includes(id)?" on":"")} onClick={()=>setVariants(x=>x.includes(id)?x.filter(v=>v!==id):[...x,id])}>{label}</span>)}</div></div>
           <div className="tpl-subsection"><div className="dx-head"><div className="tpl-head-copy"><span className="eyebrow">REUSE & EVIDENCE</span><b>Saved template intelligence</b><small>Compare revisions, measured outcomes and optimized field bindings.</small></div><button className="btn ghost sm" style={{marginLeft:"auto"}} onClick={saveCurrentTemplate}>Save current</button></div><div className="dx-filters wrap">{savedTemplates.slice(0,20).map((a:any)=><button key={a.id} className={"pill"+(selectedAsset?.id===a.id?" on":"")} onClick={()=>openSavedTemplate(a)}>{a.name} · v{a.revision}</button>)}</div>{templateIntel?<><div className="mut" style={{fontSize:11,marginTop:6}}>Typed slots: {(templateIntel.current_ir?.slots||[]).map((x:any)=>`${x.name} [${(x.required_types||[]).join("/")}]`).join(" · ")||"none"}</div><div className="dx-filters" style={{marginTop:6}}><button className="btn ghost sm" onClick={optimizeBindings}>Optimize field bindings</button><span className="mut">{templateIntel.revisions?.map((r:any)=>`v${r.revision}: ${r.passed}/${r.trialed} passed`).join(" · ")}</span></div></>:null}{bindingPlan?.bindings?.length?<div style={{maxHeight:150,overflow:"auto",marginTop:8}}>{bindingPlan.bindings.map((b:any,i:number)=><div key={i} style={{display:"grid",gridTemplateColumns:"50px 1fr auto",gap:6,padding:"4px 0",borderTop:"1px solid var(--line)"}}><b>{b.score.toFixed(3)}</b><code style={{fontSize:10}}>{b.expression}</code><button className="btn ghost sm" onClick={()=>{setTmpl(selectedAsset?.template_text||tmpl);R.setPending([b.expression]);nav("/simulate")}}>Simulate</button></div>)}</div>:null}</div>
         </div>
