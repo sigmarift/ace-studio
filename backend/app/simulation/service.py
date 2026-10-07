@@ -427,6 +427,16 @@ def run_simulation(*, expressions, region, delay, universes, neutralizations, de
              effective_concurrency=effective_conc, retry_limit=plan.retry_limit)
 
     flat, cancelled, errors = [], False, []
+    # Stop is soft: no new batches are submitted, but simulations already running on BRAIN keep
+    # being polled so their results are saved (BRAIN finishes them and spends the quota anyway).
+    # In-flight polling is abandoned only if it outlives a grace period after the stop.
+    stop_seen = [0.0]
+    stop_grace = max(120, int(brain_batch_timeout))
+
+    def inflight_cancel():
+        if should_cancel() and not stop_seen[0]:
+            stop_seen[0] = time.monotonic()
+        return bool(stop_seen[0]) and time.monotonic() - stop_seen[0] > stop_grace
     failure_summary: dict[str, int] = {}
     failure_examples: dict[str, str] = {}
     pending=list(alpha_list)
@@ -525,7 +535,7 @@ def run_simulation(*, expressions, region, delay, universes, neutralizations, de
             publish_batch_progress(phase=phase)
         try:
             res=ace.simulate_multi_alpha(s,batch,max_wait_seconds=max(60,int(brain_batch_timeout)),
-                                         should_cancel=should_cancel,progress=remote_progress)
+                                         should_cancel=inflight_cancel,progress=remote_progress)
         except Exception as exc:  # noqa: BLE001
             res=[{"alpha_id":None,"simulate_data":item,"error":str(exc),"error_kind":"orchestrator_exception"} for item in batch]
         final=[]; retried=recovered=throttles=0
@@ -559,8 +569,12 @@ def run_simulation(*, expressions, region, delay, universes, neutralizations, de
             it=pool.imap_unordered(simulate_batch,wave)
             remaining=len(wave)
             while remaining:
-                if should_cancel():
-                    cancelled=True; pool.terminate(); progress(log="STOP requested"); break
+                if should_cancel() and not cancelled:
+                    cancelled=True
+                    progress(message="Stopping: collecting results of simulations already running on BRAIN…",
+                             log="STOP requested - no new batches; finishing in-flight batches so their results are kept")
+                if inflight_cancel():
+                    pool.terminate(); progress(log="in-flight batches exceeded the stop grace period"); break
                 try:
                     batch_index,res,tel=it.next(timeout=1)
                 except multiprocessing.TimeoutError:

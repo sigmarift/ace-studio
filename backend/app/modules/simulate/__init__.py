@@ -139,6 +139,59 @@ def run(req: SimulationReq):
     return {"job_id": jobs.submit("simulate", task)}
 
 
+class StagedSimReq(SimulationReq):
+    budget: int = 0              # max simulations; 0 = automatic from the staged estimate
+    broaden: int = 2             # extra configurations for each promising expression
+    bar_sharpe: float = 1.0      # promote when |Sharpe| reaches this (negatives are retried negated)
+    bar_fitness: float = 0.7
+    test_negations: bool = True
+
+
+@router.post("/staged/plan")
+def staged_plan(req: StagedSimReq):
+    """Preview: configurations ranked by the user's own history, and manual vs staged cost."""
+    from app.simulation import staged
+    priors = staged.config_priors(req.region, req.delay, req.universes or ["TOP3000"], req.neutralizations or ["INDUSTRY"])
+    n = len({x.strip() for x in req.expressions if x.strip()})
+    return {"priors": priors, "expressions": n, **staged.estimate(n, len(priors), req.broaden)}
+
+
+@router.post("/staged/run")
+def staged_run(req: StagedSimReq):
+    """Auto-configured run: screen on the best configuration, broaden only promising expressions."""
+    from app.simulation import staged
+    if not req.expressions:
+        raise HTTPException(400, "No expressions to simulate.")
+    try: engine.require_session_window(600)
+    except engine.SessionExpired as e: raise HTTPException(409, str(e))
+    t = service.gate_thresholds(req.delay)
+    min_sharpe = req.min_sharpe if req.min_sharpe is not None else t["sharpe"]
+    min_fitness = req.min_fitness if req.min_fitness is not None else t["fitness"]
+
+    def task(progress, should_cancel):
+        def simulate(expressions, explicit_configs, stage):
+            return service.run_simulation(
+                expressions=expressions, region=req.region, delay=req.delay, instrument=req.instrument,
+                universes=list(dict.fromkeys(c["universe"] for c in explicit_configs)),
+                neutralizations=list(dict.fromkeys(c["neutralization"] for c in explicit_configs)),
+                explicit_configs=explicit_configs, decay=req.decay, truncation=req.truncation, test_period=req.test_period,
+                pasteurization=req.pasteurization, unit_handling=req.unit_handling, nan_handling=req.nan_handling,
+                max_trade=req.max_trade, visualization=req.visualization, concurrency=req.concurrency,
+                limit_of_multi=req.limit_of_multi, max_turnover=req.max_turnover, min_sharpe=min_sharpe,
+                min_fitness=min_fitness, max_corr=req.max_corr, tag=req.tag, winner_tag=req.winner_tag,
+                winner_color=req.winner_color, tag_winners_above=req.tag_winners_above,
+                check_submission=req.check_submission, get_pnl=req.get_pnl, get_stats=req.get_stats,
+                cache_policy="prefer_cache", resource_profile=req.resource_profile,
+                adaptive_orchestration=req.adaptive_orchestration, progress=progress, should_cancel=should_cancel)
+        return staged.run_staged(simulate=simulate, expressions=req.expressions, region=req.region, delay=req.delay,
+                                 universes=req.universes or ["TOP3000"], neutralizations=req.neutralizations or ["INDUSTRY"],
+                                 budget=req.budget, broaden=req.broaden, bar_sharpe=req.bar_sharpe,
+                                 bar_fitness=req.bar_fitness, test_negations=req.test_negations,
+                                 progress=progress, should_cancel=should_cancel)
+
+    return {"job_id": jobs.submit("simulate", task)}
+
+
 class TransferSimReq(BaseModel):
     study_id: int
     expressions: list[str]

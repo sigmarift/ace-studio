@@ -1,4 +1,4 @@
-> Latest release: **v2.4.6 No-Osmosis** — [Overnight reliability, mounted fields, operator panel](docs/RELEASE_2.4.6.md).
+> Latest release: **v2.4.7 No-Osmosis** — [Staged simulation, stop keeps results, new Results view](docs/RELEASE_2.4.7.md).
 
 ## AutoPilot improvements
 

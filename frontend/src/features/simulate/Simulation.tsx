@@ -184,6 +184,34 @@ export function Simulation() {
     else toast(`${detail} · none passed the gate yet.`, "warn");
   }
 
+  // Staged mode: ACE screens each expression on the configuration with the best track record in
+  // your history, then broadens only promising ones (and tests strong negatives negated).
+  const [simMode, setSimMode] = usePersistentState<"manual" | "staged">("sim:mode", "manual");
+  const [stagedBudget, setStagedBudget] = usePersistentState("sim:staged-budget", 0);
+  const [stagedBroaden, setStagedBroaden] = usePersistentState("sim:staged-broaden", 2);
+  const [stagedBar, setStagedBar] = usePersistentState("sim:staged-bar", 1.0);
+  const [stagedPlan, setStagedPlan] = useState<any | null>(null);
+  const stagedParams = () => ({ budget: stagedBudget, broaden: stagedBroaden, bar_sharpe: stagedBar, bar_fitness: .7, test_negations: true });
+  async function previewStaged() {
+    if (!exprs.length) return toast("Add expressions first.", "warn");
+    const d = await api.post<any>("/simulate/staged/plan", { expressions: exprs, region: R.ctx.region, delay: R.ctx.delay, instrument: R.ctx.instrument,
+      universes: unis, neutralizations: neuts, ...stagedParams() });
+    if (d.error) return toastErr(d.error);
+    setStagedPlan(d);
+  }
+
+  // Results ranked by absolute strength: a strongly negative alpha is a candidate after negation,
+  // so it belongs next to strong positive ones rather than at the bottom.
+  const [resultSort, setResultSort] = usePersistentState<"strength" | "passed" | "run">("sim:result-sort", "strength");
+  const strength = (r: any) => Math.abs(Number(r.sharpe) || 0) * 10 + Math.abs(Number(r.fitness) || 0);
+  const sortedResults = (() => {
+    const rows = [...(res?.results || [])];
+    if (resultSort === "strength") rows.sort((a, b) => strength(b) - strength(a));
+    else if (resultSort === "passed") rows.sort((a, b) => Number(!!b.passed) - Number(!!a.passed) || strength(b) - strength(a));
+    return rows;
+  })();
+  const negate = (expr: string) => `-(${expr})`;
+
   function retryFailed() {
     const failed = [...new Set((res?.results || []).filter((r: any) => !r.passed).map((r: any) => String(r.expr || "")).filter(Boolean))] as string[];
     if (!failed.length) return toast("No failed configs to retry.", "warn");
@@ -204,11 +232,13 @@ export function Simulation() {
     if (eff > 300 && !window.confirm(`This will run about ${eff} simulations (of ${total} configs${rnd ? ", randomized" : ""}). That can take a while and use BRAIN quota. Continue?`)) return;
     localStorage.setItem("ace2-tag", tag); localStorage.setItem("ace2-winnertag", winnerTag);
     setBusy(true); setRes(null); setProg({ done: 0, total: 0, msg: "starting…" });
-    const endpoint=transferStudy?"/simulate/transfer/run":"/simulate/run";
+    const staged = simMode === "staged" && !transferStudy;
+    const endpoint=transferStudy?"/simulate/transfer/run":staged?"/simulate/staged/run":"/simulate/run";
     const payload=transferStudy?{study_id:transferStudy.id,expressions:list,context_settings:transferSettings,neutralizations:neuts,decay,truncation:trunc,test_period:testPeriod,concurrency:conc,limit_of_multi:multi,randomize:rnd,range_from:rangeFrom,range_to:rangeTo,pasteurization:pasteur,nan_handling:nanH,max_trade:maxTrade,unit_handling:"VERIFY",min_sharpe:gate.sharpe,min_fitness:gate.fitness,max_turnover:gate.max_turnover,max_corr:gate.max_corr,tag,winner_tag:winnerTag,check_submission:checkSub}:{expressions:list,region:R.ctx.region,delay:R.ctx.delay,instrument:R.ctx.instrument,universes:unis,neutralizations:neuts,decay,truncation:trunc,test_period:testPeriod,concurrency:conc,limit_of_multi:multi,randomize:rnd,range_from:rangeFrom,range_to:rangeTo,pasteurization:pasteur,nan_handling:nanH,max_trade:maxTrade,unit_handling:"VERIFY",min_sharpe:gate.sharpe,min_fitness:gate.fitness,max_turnover:gate.max_turnover,max_corr:gate.max_corr,tag,winner_tag:winnerTag,tag_winners_above:winAbove,check_submission:checkSub,cache_policy:cachePolicy,resource_profile:resourceProfile,adaptive_orchestration:adaptiveOrchestration};
-    const start = await api.post<{ job_id: string; error?: string }>(endpoint,payload);
+    const body = staged ? { ...payload, ...stagedParams() } : payload;
+    const start = await api.post<{ job_id: string; error?: string }>(endpoint,body);
     if (start.error || !start.job_id) { setBusy(false); return toastErr(start.error || "Could not start."); }
-    rememberRun({ endpoint, payload }); setPaused(null);
+    rememberRun({ endpoint, payload: body }); setPaused(null);
     setJobId(start.job_id);
     jobRef.current=start.job_id;
     window.dispatchEvent(new CustomEvent("ace-job-started",{detail:start.job_id}));
@@ -381,9 +411,26 @@ export function Simulation() {
             title="Shuffle ALL configs (expr × universe × neutralization) before applying the range — so the range is a RANDOM sample of the whole config space, not the first N in order.">Randomize configs{rnd ? " ✓" : ""}</span>
         </div>
 
+        {!transferStudy ? <div className="cost-readout">
+          <b>Simulation mode</b>
+          <span className="dx-filters" style={{ margin: "4px 0" }}>
+            <span className={"pill" + (simMode === "manual" ? " on" : "")} onClick={() => setSimMode("manual")} title="Every expression × every selected universe × neutralization">Manual</span>
+            <span className={"pill" + (simMode === "staged" ? " on" : "")} onClick={() => setSimMode("staged")} title="ACE chooses configurations from your results history and broadens only promising expressions">Staged (auto)</span>
+          </span>
+          {simMode === "staged" ? <>
+            <span>Stage 1 screens each expression on the selected universe/neutralization with the best track record in your history. Stage 2 tries promising ones (passed, or |Sharpe| ≥ bar) in the next-best configurations and tests strong negatives negated. Every result improves the next run's choices.</span>
+            <span className="dx-filters" style={{ alignItems: "center", gap: 8 }}>
+              <label className="mut" style={{ fontSize: 11 }}>Budget <NumberInput min={0} fallback={0} value={stagedBudget} onChange={setStagedBudget} placeholder="auto" style={{ width: 70 }} /></label>
+              <label className="mut" style={{ fontSize: 11 }}>Broaden to <NumberInput min={0} max={10} fallback={2} value={stagedBroaden} onChange={setStagedBroaden} style={{ width: 50 }} /> more configs</label>
+              <label className="mut" style={{ fontSize: 11 }}>Promote at |Sharpe| ≥ <NumberInput min={0} fallback={1} value={stagedBar} onChange={setStagedBar} style={{ width: 55 }} /></label>
+              <button className="btn ghost sm" onClick={() => void previewStaged()}>Preview plan</button>
+            </span>
+            {stagedPlan ? <span>Screen on <b>{stagedPlan.priors?.[0]?.universe} / {stagedPlan.priors?.[0]?.neutralization}</b> ({stagedPlan.priors?.[0]?.evidence ?? 0} prior results) · about <b>{stagedPlan.staged_estimate}</b> simulations instead of {stagedPlan.manual} manual ({stagedPlan.saving_pct}% fewer)</span> : null}
+          </> : null}
+        </div> : null}
         <div className="simulation-runbar">
           <button className="btn simulation-run-primary" onClick={() => run()} disabled={busy}>
-            {busy ? <><span className="spin" /> Simulating…</> : "▶ Run Simulation"}</button>
+            {busy ? <><span className="spin" /> Simulating…</> : simMode === "staged" && !transferStudy ? "▶ Run Staged Simulation" : "▶ Run Simulation"}</button>
           {busy ? <button className="btn ghost" onClick={stop}>Stop</button> : null}
         </div>
         {prog ? <div className="simulation-progress-card">
@@ -414,8 +461,12 @@ export function Simulation() {
               Retry {[...new Set(res.results.filter((r: any) => !r.passed).map((r: any) => r.expr))].length} failed</button> : null}
           {res ? <button className="btn ghost sm" style={res.results?.some((r: any) => !r.passed) ? undefined : { marginLeft: "auto" }}
             onClick={() => { setRes(null); toast("Cleared the results panel."); }} disabled={busy}
-            title="Clear these results from this panel only — nothing on BRAIN or your saved data is touched">Clear</button> : null}</div>
+            title="Clear these results from this panel only — nothing on BRAIN or your saved data is touched">Clear</button> : null}
+          {res?.results?.length ? <select aria-label="Sort results" value={resultSort} onChange={(e) => setResultSort(e.target.value as any)} style={{ fontSize: 11 }}>
+            <option value="strength">Strongest first (|Sharpe|)</option><option value="passed">Passed first</option><option value="run">Run order</option></select> : null}</div>
         <div className="panel-scroll">
+          {res?.staged ? <div className="cost-readout" style={{ marginBottom: 8 }}><b>Staged run · {res.staged.simulations} simulations instead of {res.staged.manual_equivalent} ({res.staged.saved} saved)</b>
+            <span>Screened {res.staged.screened} on {res.staged.anchor?.universe} / {res.staged.anchor?.neutralization} · broadened {res.staged.broadened} · {res.staged.negations} negation test(s)</span></div> : null}
           {res?.orchestration ? <div style={{fontSize:11,background:"var(--bg2)",border:"1px solid var(--line)",borderRadius:7,padding:"7px 9px",marginBottom:8,display:"flex",gap:10,flexWrap:"wrap"}}>
             <span><b>{String(res.orchestration.profile||"custom")}</b> orchestration</span>
             <span>{res.orchestration.waves??0} wave(s)</span>
@@ -436,9 +487,11 @@ export function Simulation() {
           {!res ? <div className="empty">Run a simulation. Each alpha is judged against every gate metric; a green ✓ means it passed all of them.</div> :
             !res.results?.length ? <div className="empty">Nothing simulated (check the log / session).</div> :
               <table><thead><tr><th></th><th>Alpha</th><th>Sharpe</th><th>Fit</th><th>Turn</th><th>Uni / Neut</th><th>Why Not</th></tr></thead>
-                <tbody>{res.results.map((r: any, i: number) => (
+                <tbody>{sortedResults.map((r: any, i: number) => (
                   <tr key={i}>
-                    <td>{r.passed ? <span style={{ color: "var(--ok)" }}>✓</span> : <span style={{ color: "var(--bad)" }}>✗</span>}</td>
+                    <td>{r.passed ? <span style={{ color: "var(--ok)" }}>✓</span> : <span style={{ color: "var(--bad)" }}>✗</span>}
+                      {!r.passed && Number(r.sharpe) <= -1 ? <div><span className="badge warn" title="Strong in the opposite direction: test the negated expression">invert</span>
+                        <button className="btn ghost sm" style={{ marginTop: 2 }} disabled={busy} onClick={() => { setExpr(negate(r.expr)); run([negate(r.expr)]); }}>Test −</button></div> : null}</td>
                     <td>{r.alpha_id ? <a href={`https://platform.worldquantbrain.com/alpha/${r.alpha_id}`} target="_blank" rel="noopener"><code>{r.alpha_id}</code></a> : "—"}
                       <div className="sub" style={{ marginTop: 2 }}><AlphaCell expr={r.expr} max={44} /></div></td>
                     <td>{num(r.sharpe)}</td><td>{num(r.fitness)}</td><td>{r.turnover == null ? "—" : (r.turnover * 100).toFixed(0) + "%"}</td>
