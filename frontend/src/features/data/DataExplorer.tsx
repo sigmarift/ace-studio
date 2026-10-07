@@ -33,16 +33,14 @@ export function DataExplorer() {
   const nav = useNavigate();
   const { toast, toastErr } = useToast();
   const [busyDs, setBusyDs] = useState(false);
-  const [busyF, setBusyF] = useState(false);
-  const [mountProgress,setMountProgress]=useState({done:0,total:0,mounted:0,perDataset:0});
   const [fieldRenderLimit,setFieldRenderLimit]=useState(500);
   const datasetRequest = useRef(0);
-  const fieldRequest = useRef(0);
   const [catalogCategories, setCatalogCategories] = useState<string[]>([]);
   const [catalogScope,setCatalogScope]=useState<any>(null);
 
   // Guided flow: carry a pushed strategy's prompt into Generation once its data is ready.
   function continueToGeneration() {
+    localStorage.setItem("ace2:lab:handoff", String(Date.now()));
     localStorage.setItem("ace2:gen:prompt", JSON.stringify(R.flow.promptBody || ""));
     localStorage.setItem("ace2:gen:reqds", JSON.stringify(R.flow.datasets || []));
     R.clearFlow();
@@ -80,7 +78,6 @@ export function DataExplorer() {
   // fields, instead of waiting for an account-wide crawl.
   const [onDemand,setOnDemand]=useState<{busy:boolean;message:string}>({busy:false,message:""});
   const [datasetsTick,setDatasetsTick]=useState(0);
-  const [fieldsTick,setFieldsTick]=useState(0);
   const discoveryTried=useRef(new Set<string>());
   const fieldsTried=useRef(new Set<string>());
   const ctxParams=()=>new URLSearchParams({instrument:R.ctx.instrument,region:R.ctx.region,delay:String(R.ctx.delay),universe:R.ctx.universe});
@@ -111,7 +108,6 @@ export function DataExplorer() {
   useEffect(() => {
     const requestId = ++datasetRequest.current;
     setBusyDs(true);
-    R.setFields([]);
     const key=contextKey;
     api.get<{datasets:Dataset[];catalog?:any;error?:string}>(`/catalog/datasets?${ctxParams()}`).then(async (d) => {
       if (requestId !== datasetRequest.current) return;
@@ -139,7 +135,7 @@ export function DataExplorer() {
     ids.forEach(id=>fieldsTried.current.add(`${contextKey}|${id}`));
     const ok=await runEnsure(ids,`Fetching fields for ${ids.length} dataset${ids.length===1?"":"s"}`);
     await refreshDatasetStatus();
-    if(ok){ids.forEach(id=>mountedFields.current.byDs.delete(id));setFieldsTick(t=>t+1);}
+    if(ok)R.remountDatasets(ids);
   }
   useEffect(()=>{
     const ids=pendingFetch.filter(id=>!fieldsTried.current.has(`${contextKey}|${id}`));
@@ -187,61 +183,9 @@ export function DataExplorer() {
   // mounts a bounded browsing window while AutoPilot and backend research can still use every field.
   // Mounted fields are tracked per dataset: deselecting a dataset unmounts only its fields (and
   // their selections) immediately, without re-fetching the datasets that stay selected.
-  const mountedFields = useRef<{key:string;byDs:Map<string,{limit:number;fields:any[]}>}>({key:"",byDs:new Map()});
-  useEffect(() => {
-    const requestId=++fieldRequest.current;
-    const selected=[...R.selDatasets];
-    if(mountedFields.current.key!==contextKey)mountedFields.current={key:contextKey,byDs:new Map()};
-    const byDs=mountedFields.current.byDs;
-    const keep=new Set(selected);
-    const removed=[...byDs.keys()].filter(id=>!keep.has(id));
-    if(removed.length){
-      const gone=new Set(removed.flatMap(id=>byDs.get(id)!.fields.map((f:any)=>f.id)));
-      removed.forEach(id=>byDs.delete(id));
-      const still=new Set([...byDs.values()].flatMap(v=>v.fields.map((f:any)=>f.id)));
-      const kept=selected.length?R.selFields.filter(id=>!gone.has(id)||still.has(id)):[];
-      if(kept.length!==R.selFields.length)R.setSelFields(kept);
-    }
-    if (!selected.length) { byDs.clear(); R.setFields([]); setBusyF(false); setMountProgress({done:0,total:0,mounted:0,perDataset:0}); return; }
-    const CLIENT_FIELD_BUDGET=12000;
-    const perDataset=Math.max(25,Math.min(1500,Math.floor(CLIENT_FIELD_BUDGET/Math.max(1,selected.length))));
-    // A larger selection lowers the per-dataset budget; trimming the first N rows equals fetching with limit N.
-    for(const entry of byDs.values())if(entry.limit>perDataset){entry.fields=entry.fields.slice(0,perDataset);entry.limit=perDataset;}
-    const publish=()=>{
-      const byId=new Map<string,any>();
-      for(const id of selected)for(const f of byDs.get(id)?.fields||[])byId.set(f.id,f);
-      R.setFields([...byId.values()]);
-      return byId.size;
-    };
-    const missing=selected.filter(id=>!byDs.has(id));
-    const alreadyMounted=selected.length-missing.length;
-    const mountedNow=publish();
-    setMountProgress({done:alreadyMounted,total:selected.length,mounted:mountedNow,perDataset});
-    if(!missing.length){setBusyF(false);return;}
-    let cancelled=false;
-    setBusyF(true); setFPrefix([]); setFieldRenderLimit(500);
-    (async()=>{
-      for(let i=0;i<missing.length;i++){
-        if(cancelled||requestId!==fieldRequest.current)return;
-        const did=missing[i];
-        const q = new URLSearchParams({dataset_ids:did,instrument:R.ctx.instrument,region:R.ctx.region,
-          delay:String(R.ctx.delay),universe:R.ctx.universe,limit:String(perDataset),offset:"0"});
-        const d=await api.get<any>(`/catalog/fields?${q}`);
-        if(cancelled||requestId!==fieldRequest.current)return;
-        // A failed dataset stays unmounted so the next selection change retries it.
-        if(!d.error)byDs.set(did,{limit:perDataset,fields:d.fields||[]});
-        // Update once per dataset and yield to the browser so paint/input events are never starved.
-        const mounted=publish();
-        setMountProgress({done:alreadyMounted+i+1,total:selected.length,mounted,perDataset});
-        // Yield for paint; the timer keeps mounting going while the tab is in the background (rAF pauses there).
-        await new Promise<void>((resolve)=>{const frame=requestAnimationFrame(()=>resolve());window.setTimeout(()=>{cancelAnimationFrame(frame);resolve();},100);});
-      }
-      if(!cancelled&&requestId===fieldRequest.current)setBusyF(false);
-    })();
-    return()=>{cancelled=true};
-  // selFields is read only to drop selections of unmounted datasets; it must not trigger remounts.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [R.selDatasets.join("|"),contextKey,fieldsTick]);
+  // Field mounting lives in the shared research store so fields stay mounted across pages.
+  const busyF = R.mount.busy, mountProgress = R.mount;
+  useEffect(() => { setFPrefix([]); setFieldRenderLimit(500); }, [R.selDatasets.join("|"), contextKey]);
 
   // ── dataset list (text filter + category + coverage/value floors) ───────────────────
   const dsCategories = useMemo(() => [...new Set([...catalogCategories, ...R.datasets.map((d) => catOf(d)).filter(Boolean)])].sort(), [R.datasets,catalogCategories]);

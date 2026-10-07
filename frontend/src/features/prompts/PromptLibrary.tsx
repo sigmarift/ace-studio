@@ -93,7 +93,7 @@ export function PromptLibrary() {
           {sel ? <span className="mut">#{sel.id}</span> : null}
           {sel ? <>
             <button className="btn sm" style={{ marginLeft: "auto" }}
-              onClick={() => { localStorage.setItem("ace2:gen:prompt", JSON.stringify(sel.body)); localStorage.setItem("ace2:gen:reqds", JSON.stringify(sel.datasets || [])); localStorage.setItem("ace2:lab:stage", JSON.stringify("generate")); toast("Loaded into Alpha Lab."); nav("/generate"); }}>Open In Alpha Lab →</button>
+              onClick={() => { localStorage.setItem("ace2:lab:handoff", String(Date.now())); localStorage.setItem("ace2:gen:prompt", JSON.stringify(sel.body)); localStorage.setItem("ace2:gen:reqds", JSON.stringify(sel.datasets || [])); localStorage.setItem("ace2:lab:stage", JSON.stringify("generate")); toast("Loaded into Alpha Lab."); nav("/generate"); }}>Open In Alpha Lab →</button>
             <button className="btn ghost sm" onClick={() => { navigator.clipboard?.writeText(sel.body); toast("Copied."); }}>Copy</button>
             <button className="btn ghost sm" disabled={draft===sel.body} onClick={saveRevision}>Save revision</button>
             <button className="btn ghost sm" style={{ color: "var(--bad)" }} onClick={() => del(sel)}>Delete</button>

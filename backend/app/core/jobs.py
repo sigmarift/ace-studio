@@ -14,6 +14,51 @@ import traceback
 import uuid
 
 _MEMORY_JOB_LIMIT = 64
+_PROTECTED_KINDS = {"simulate", "batch-queue", "cross-region-sweep", "walk-forward", "evolution-study", "robustness-plan",
+                    "super-search", "research-controller", "catalog-sync", "catalog-global-category", "autopilot"}
+
+
+class _KeepAwake:
+    """Ask Windows not to sleep while long BRAIN work runs (overnight simulations used to stop
+    when the PC slept). The display may still turn off. Released when the last such job ends."""
+
+    def __init__(self) -> None:
+        self._count = 0; self._lock = threading.Lock(); self._thread = None
+
+    def _loop(self) -> None:
+        # The execution-state flag belongs to the calling thread, so one helper thread resets the
+        # system idle timer for as long as any protected job is active.
+        import ctypes, sys
+        ES_SYSTEM_REQUIRED = 0x00000001
+        while True:
+            with self._lock:
+                if self._count <= 0:
+                    self._thread = None
+                    return
+            try:
+                if sys.platform == "win32":
+                    ctypes.windll.kernel32.SetThreadExecutionState(ES_SYSTEM_REQUIRED)
+            except Exception:
+                pass
+            time.sleep(30)
+
+    def acquire(self) -> None:
+        with self._lock:
+            self._count += 1
+            if self._thread is None:
+                self._thread = threading.Thread(target=self._loop, daemon=True, name="ace-keep-awake")
+                self._thread.start()
+
+    def release(self) -> None:
+        with self._lock:
+            self._count = max(0, self._count - 1)
+
+    @property
+    def active(self) -> bool:
+        return self._count > 0
+
+
+_keep_awake = _KeepAwake()
 _LOG_LIMIT = 100
 _SNAPSHOT_INTERVAL = 1.5
 _EVENT_INTERVAL = 5.0
@@ -113,6 +158,7 @@ class JobManager:
             if need_event:last_event[0]=now2
             if phase_changed:last_phase[0]=phase
 
+        held_awake=[False]
         def run():
             try:
                 # Propagate the durable job trace into every BRAIN call made on this worker thread.
@@ -121,7 +167,9 @@ class JobManager:
                     _brain_engine.set_trace_id(trace_id)
                 except Exception:
                     pass
-                last_session_check=[0.0]; protected=kind in {"simulate","batch-queue","cross-region-sweep","walk-forward","evolution-study","robustness-plan","super-search","research-controller","catalog-sync","catalog-global-category","autopilot"}
+                last_session_check=[0.0]; protected=kind in _PROTECTED_KINDS
+                if protected:
+                    _keep_awake.acquire(); held_awake[0]=True
                 def guarded_cancel():
                     if protected and not ev.is_set() and time.time()-last_session_check[0]>=15:
                         last_session_check[0]=time.time()
@@ -129,10 +177,15 @@ class JobManager:
                             from app.brain.engine import session_status
                             state=session_status()
                             if not state.get("ok") or int(state.get("remaining") or 0)<600:
-                                ev.set();progress(message="Stopped safely: renew your BRAIN session before continuing.",log="session guard stopped this job below the 10-minute reserve")
+                                stamp=time.strftime("%H:%M")
+                                with self._lock:job["stop_reason"]="session";job["stopped_at"]=time.time()
+                                ev.set();progress(message=f"Paused at {stamp}: the BRAIN session expired or has under 10 minutes left. Log in, then Resume to finish the remaining work.",
+                                                  log="session guard stopped this job below the 10-minute reserve")
                         except Exception:pass
                     return ev.is_set()
                 res=fn(progress,guarded_cancel)
+                if job.get("stop_reason") and isinstance(res,dict):
+                    res={**res,"stopped_reason":job["stop_reason"],"stopped_at":job.get("stopped_at")}
                 with self._lock:job["status"]="cancelled" if ev.is_set() else "done";job["result"]=res
                 self._persist(jid,event_type=job["status"],payload={"result":res},status=job["status"],result_json=json.dumps(res,default=str))
             except Exception as e:
@@ -140,6 +193,8 @@ class JobManager:
                 with self._lock:job["status"]="error";job["error"]=str(e) or e.__class__.__name__;job["trace"]=tr
                 self._persist(jid,event_type="error",level="error",payload={"error":job["error"]},status="error",error=job["error"])
             finally:
+                if held_awake[0]:
+                    _keep_awake.release()
                 try:
                     from app.brain import engine as _brain_engine
                     _brain_engine.set_trace_id("")

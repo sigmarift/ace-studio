@@ -133,6 +133,24 @@ export function Simulation() {
   const previousTotal=useRef(0);
   useEffect(()=>{const before=previousTotal.current;if(totalConfigs>0&&(rangeTo<=0||rangeTo===before))setRangeTo(totalConfigs);previousTotal.current=totalConfigs},[totalConfigs]);
 
+  // A run stopped by the session guard (expired overnight) can be resumed after login: the same
+  // request is re-sent preferring exact cached results, so finished configurations are not re-run.
+  const [paused, setPaused] = usePersistentState<{ at: number; endpoint: string; payload: any; results: number } | null>("sim:paused", null);
+  async function resumePaused() {
+    if (!paused) return;
+    const payload = paused.endpoint === "/simulate/run" ? { ...paused.payload, cache_policy: "prefer_cache" } : paused.payload;
+    setBusy(true); setRes(null); setProg({ done: 0, total: 0, msg: "resuming…" });
+    const start = await api.post<{ job_id: string; error?: string }>(paused.endpoint, payload);
+    if (start.error || !start.job_id) { setBusy(false); return toastErr(start.error || "Could not resume."); }
+    rememberRun({ endpoint: paused.endpoint, payload: paused.payload });
+    setPaused(null); setJobId(start.job_id); jobRef.current = start.job_id;
+    window.dispatchEvent(new CustomEvent("ace-job-started", { detail: start.job_id }));
+    poll(start.job_id);
+  }
+  // Persisted so a run that pauses while the workspace is signed out can still be resumed after login.
+  const lastRun = useRef<{ endpoint: string; payload: any } | null>((() => { try { return JSON.parse(localStorage.getItem("ace2:sim:last-run") || "null"); } catch { return null; } })());
+  const rememberRun = (run: { endpoint: string; payload: any }) => { lastRun.current = run; try { localStorage.setItem("ace2:sim:last-run", JSON.stringify(run)); } catch { /* optional */ } };
+
   async function poll(id: string) {
     let s: any = {};
     for (; ;) {
@@ -156,6 +174,10 @@ export function Simulation() {
     if (s.status === "error") return toastErr(s.error);
     if (!s.result) return;   // job vanished; nothing to show
     setRes(s.result);
+    if (s.result.stopped_reason === "session" && lastRun.current) {
+      setPaused({ at: Number(s.result.stopped_at || Date.now() / 1000), ...lastRun.current, results: Number(s.result.completed_results ?? (s.result.results || []).length) });
+      toastErr("Simulation paused: the BRAIN session expired. Log in, then press Resume — finished configurations are kept.");
+    }
     const fresh=Number(s.result.fresh_simulated ?? s.result.simulated ?? 0), reused=Number(s.result.reused ?? 0), coalesced=Number(s.result.coalesced ?? 0), misses=Number(s.result.cache_misses ?? 0);
     const detail=`${fresh} fresh BRAIN simulation${fresh===1?"":"s"}${reused?` · ${reused} reused`:""}${coalesced?` · ${coalesced} joined`:""}${misses?` · ${misses} cache miss${misses===1?"":"es"}`:""}`;
     if (s.result.passed) toast(`${s.result.passed} passed · ${detail}.`, "ok");
@@ -186,6 +208,7 @@ export function Simulation() {
     const payload=transferStudy?{study_id:transferStudy.id,expressions:list,context_settings:transferSettings,neutralizations:neuts,decay,truncation:trunc,test_period:testPeriod,concurrency:conc,limit_of_multi:multi,randomize:rnd,range_from:rangeFrom,range_to:rangeTo,pasteurization:pasteur,nan_handling:nanH,max_trade:maxTrade,unit_handling:"VERIFY",min_sharpe:gate.sharpe,min_fitness:gate.fitness,max_turnover:gate.max_turnover,max_corr:gate.max_corr,tag,winner_tag:winnerTag,check_submission:checkSub}:{expressions:list,region:R.ctx.region,delay:R.ctx.delay,instrument:R.ctx.instrument,universes:unis,neutralizations:neuts,decay,truncation:trunc,test_period:testPeriod,concurrency:conc,limit_of_multi:multi,randomize:rnd,range_from:rangeFrom,range_to:rangeTo,pasteurization:pasteur,nan_handling:nanH,max_trade:maxTrade,unit_handling:"VERIFY",min_sharpe:gate.sharpe,min_fitness:gate.fitness,max_turnover:gate.max_turnover,max_corr:gate.max_corr,tag,winner_tag:winnerTag,tag_winners_above:winAbove,check_submission:checkSub,cache_policy:cachePolicy,resource_profile:resourceProfile,adaptive_orchestration:adaptiveOrchestration};
     const start = await api.post<{ job_id: string; error?: string }>(endpoint,payload);
     if (start.error || !start.job_id) { setBusy(false); return toastErr(start.error || "Could not start."); }
+    rememberRun({ endpoint, payload }); setPaused(null);
     setJobId(start.job_id);
     jobRef.current=start.job_id;
     window.dispatchEvent(new CustomEvent("ace-job-started",{detail:start.job_id}));
@@ -291,6 +314,7 @@ export function Simulation() {
           {busy ? <span className="badge ok" style={{ marginLeft: "auto" }}>running</span> : null}</div>
         {myAlphasImport?<div className="sim-import-banner"><b>My Alphas rerun</b><span>{myAlphasImport.mode==="original"?`${queue.length} own-region setting group(s) loaded. Use Batch Queue to rerun each only with settings available in its original region.`:"All imported expressions use the shared settings you choose on this screen."}</span><strong>Test period · 2 years</strong></div>:null}
         {transferStudy?<div className="cost-readout"><b>{transferStudy.mode==="regions"?"Cross-region":"D0/D1"} automatic mode · {transferStudy.contexts.length} contexts · {transferStudy.selected_field_ids.length} common fields</b><span>Choose the simulation universes and neutralizations independently below. The shared fields remain fixed.</span></div>:null}
+        {paused&&!busy?<div className="cost-readout" role="alert"><b>Paused at {new Date(paused.at*1000).toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"})}: the BRAIN session expired. {paused.results} result{paused.results===1?"":"s"} saved.</b><span>Log in from the session badge, then Resume. Finished configurations are reused from the local cache; only the rest go to BRAIN.</span><span><button className="btn sm" onClick={()=>void resumePaused()}>Resume</button> <button className="btn ghost sm" onClick={()=>setPaused(null)}>Dismiss</button></span></div>:null}
         {estimate?<div className="cost-readout"><b>{estimate.expressions} expressions × {transferStudy?estimate.context_configurations:`${unis.length} universes × ${neuts.length} neutralizations`} = {estimate.configurations} configurations</b><span>{estimate.new_configurations??0} not cached · {estimate.reusable??0} exact local matches · cache policy {cachePolicy.replace("_"," ")}</span></div>:null}
         <label className="fld"><span>Expressions (One Per Line — From Generation)</span>
           <textarea value={expr} onChange={(e) => setExpr(e.target.value)} style={{ minHeight: 92 }} /></label>

@@ -1064,6 +1064,20 @@ def context_status(instrument, region, delay, universe, dataset_ids=None) -> dic
             "last_complete": dataset_at or 0}
 
 
+def fields_status(instrument, region, delay, universe, dataset_ids) -> dict:
+    """Light readiness check for mounting specific datasets (one indexed query, not the whole context)."""
+    key = _ctx(instrument, region, delay, universe)
+    wanted = sorted({str(x) for x in (dataset_ids or []) if str(x)})
+    with SessionLocal() as db:
+        discovered = _full_dataset_sync_at(db, key) is not None
+        done = set(db.scalars(select(M.CatalogSyncTask.target_id).where(
+            M.CatalogSyncTask.kind == "fields", M.CatalogSyncTask.context_key == key,
+            M.CatalogSyncTask.target_id.in_(wanted), M.CatalogSyncTask.status.in_(["complete", "empty"]))).all()) if wanted else set()
+    missing = [d for d in wanted if d not in done]
+    return {"key": key, "datasets_ready": discovered, "fields_ready": discovered and not missing,
+            "missing_field_datasets": missing}
+
+
 def scope_matrix() -> dict:
     """Every account-valid context, annotated with durable local completeness."""
     records = account_options()

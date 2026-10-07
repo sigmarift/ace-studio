@@ -441,6 +441,39 @@ def get_options(refresh: bool = False) -> dict:
     return data
 
 
+_options_sync = {"done": False, "lock": threading.Lock(), "result": None}
+
+
+def sync_options_once(force: bool = False) -> dict:
+    """Refresh region/delay/universe options from BRAIN once per app start.
+
+    The local file used to be written once and never refreshed, so regions or universes added to an
+    account later never appeared. The fetched matrix replaces the local one only when it differs.
+    """
+    import json
+    with _options_sync["lock"]:
+        if _options_sync["done"] and not force:
+            return {**(_options_sync["result"] or {}), "cached": True}
+        def canonical(data):
+            rows = sorted((r["instrument"], r["region"], int(r["delay"]), tuple(sorted(r["universes"])),
+                           tuple(sorted(r["neutralizations"]))) for r in (data or {}).get("records", []))
+            return json.dumps(rows)
+        local = None
+        try:
+            local = json.loads(_OPTIONS_FILE.read_text()) if _OPTIONS_FILE.exists() else None
+        except Exception:
+            local = None
+        before = _cache["options"]
+        fresh = get_options(refresh=True)          # writes the file and cache
+        changed = canonical(fresh) != canonical(local)
+        if not changed and local is not None:
+            _cache["options"] = before or local     # nothing new: keep the existing objects
+        _options_sync["done"] = True
+        _options_sync["result"] = {"changed": changed, "records": fresh.get("records", []),
+                                   "regions": len({r["region"] for r in fresh.get("records", [])})}
+        return dict(_options_sync["result"])
+
+
 def valid_combo(instrument_type: str, region: str, delay, universe: str):
     """Correct (delay, universe) to a combination that actually exists for this instrument+region,
     using the fetched options. So a fetch works even when the selected universe/delay isn't valid

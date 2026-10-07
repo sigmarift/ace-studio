@@ -1,4 +1,4 @@
-> Latest release: **v2.4.5 No-Osmosis** — [Template Studio live check and full send](docs/RELEASE_2.4.5.md).
+> Latest release: **v2.4.6 No-Osmosis** — [Overnight reliability, mounted fields, operator panel](docs/RELEASE_2.4.6.md).
 
 ## AutoPilot improvements
 
