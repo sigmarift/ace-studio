@@ -32,3 +32,16 @@
 .ra-cards b{font-size:15px}
 .ra-hist{flex:0 0 auto;margin-left:auto;height:34px;width:200px}
 .ra-tools .ra-toggle input{width:auto}
+
+/* Learning loop panels */
+.ra-insights{display:flex;flex-direction:column;gap:6px}
+.ra-panel{display:flex;flex-direction:column;gap:8px;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:var(--surface);font-size:12px;max-height:46vh;overflow:auto}
+.ra-panel-head{display:flex;flex-wrap:wrap;align-items:center;gap:10px}
+.ra-panel h4{margin:4px 0 2px;font-size:11px;text-transform:uppercase;letter-spacing:.04em;color:var(--mut)}
+.ra-learn-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px}
+.ra-learn-grid code{font-size:11px}
+.ra-hyp{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:6px 8px;border:1px solid var(--line);border-radius:6px}
+.ra-top{display:flex;flex-direction:column;gap:4px}
+.ra-short{width:100%;border-collapse:collapse}
+.ra-short th,.ra-short td{text-align:left;padding:4px 6px;border-bottom:1px solid var(--line);vertical-align:top}
+.ra-panel .good{color:var(--ok)}.ra-panel .bad{color:var(--bad)}.ra-panel .warn{color:var(--warn)}

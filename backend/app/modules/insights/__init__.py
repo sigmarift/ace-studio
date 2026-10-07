@@ -98,3 +98,33 @@ def snapshot(req:SnapshotReq):
 def snapshots():
     with SessionLocal() as db: rows=db.scalars(select(M.CatalogSnapshot).order_by(desc(M.CatalogSnapshot.created_at))).all()
     return {"snapshots":[{"id":x.id,"name":x.name,"created_at":x.created_at} for x in rows]}
+
+
+# -- learning shared by every panel (see app/insights/learning.py) --
+
+@router.get("/priors")
+def priors(region:str="",delay:int|None=None):
+    """Operator evidence from your own results (smoothed); used to order exploration."""
+    from app.insights import learning
+    return {"operators":learning.operator_priors(region,delay),"boosted":sorted(learning.boosted_operators(region,delay))}
+
+
+@router.get("/learned")
+def learned(days:int=7):
+    """What we learned this period, with next hypotheses for Alpha Lab."""
+    from app.insights import learning
+    return learning.weekly_learning(max(1,min(int(days),90)))
+
+
+@router.get("/report")
+def report(since:float=0):
+    """Everything that finished since a timestamp (the 'while you were away' report)."""
+    from app.insights import learning
+    return learning.since_report(since)
+
+
+@router.get("/shortlist")
+def shortlist(region:str="",delay:int|None=None,n:int=20):
+    """Passing alphas ranked by quality and uniqueness versus the submitted portfolio, one per idea."""
+    from app.insights import learning
+    return learning.shortlist(region,delay,max(1,min(int(n),200)))

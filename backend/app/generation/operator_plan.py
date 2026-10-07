@@ -151,7 +151,8 @@ def preferred(op_name: str, prof: dict) -> bool:
 
 # ── schedule ──────────────────────────────────────────────────────────────────────────
 
-def build_schedule(operator_names, fields: list[dict], n: int, *, seed: int, mode: str = "single") -> list[dict]:
+def build_schedule(operator_names, fields: list[dict], n: int, *, seed: int, mode: str = "single",
+                   boost: set[str] | None = None) -> list[dict]:
     """Assign a field and a core operator to each of *n* candidate slots.
 
     * fields rotate so every selected field is used before any repeats;
@@ -170,7 +171,10 @@ def build_schedule(operator_names, fields: list[dict], n: int, *, seed: int, mod
         by_family[family(name)].append(name)
     # Compatibility depends only on (operator, field profile): compute it once per field.
     pools = [{fam: [o for o in by_family[fam] if compatible(o, p)] for fam in FAMILIES} for p in profs]
-    liked_by = [{o for ops in pools[k].values() for o in ops if preferred(o, p)} for k, p in enumerate(profs)]
+    # Operators with good evidence in the user's results ("boost") join the data-aware preferences:
+    # they win ties more often but never bypass the no-repeat rotation, so exploration continues.
+    boost = set(boost or ())
+    liked_by = [{o for ops in pools[k].values() for o in ops if preferred(o, p) or o in boost} for k, p in enumerate(profs)]
     any_by = [[o for ops in pools[k].values() for o in ops] or names for k in range(len(profs))]
     field_order = list(range(len(profs))); rng.shuffle(field_order)
     used = Counter(); slots = []

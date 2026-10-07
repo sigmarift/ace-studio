@@ -174,6 +174,10 @@ export function Simulation() {
     if (s.status === "error") return toastErr(s.error);
     if (!s.result) return;   // job vanished; nothing to show
     setRes(s.result);
+    if (autoEvolve && !transferStudy) {
+      const winners = [...new Set((s.result.results || []).filter((r: any) => r.passed).map((r: any) => String(r.expr || "")).filter(Boolean))] as string[];
+      if (winners.length) { R.setEvolutionPending(winners); toast(`${winners.length} passing alpha${winners.length === 1 ? "" : "s"} queued for Evolution variants.`, "ok"); }
+    }
     if (s.result.stopped_reason === "session" && lastRun.current) {
       setPaused({ at: Number(s.result.stopped_at || Date.now() / 1000), ...lastRun.current, results: Number(s.result.completed_results ?? (s.result.results || []).length) });
       toastErr("Simulation paused: the BRAIN session expired. Log in, then press Resume — finished configurations are kept.");
@@ -191,6 +195,11 @@ export function Simulation() {
   const [stagedBroaden, setStagedBroaden] = usePersistentState("sim:staged-broaden", 2);
   const [stagedBar, setStagedBar] = usePersistentState("sim:staged-bar", 1.0);
   const [stagedPlan, setStagedPlan] = useState<any | null>(null);
+  // Auto follow-up: passing alphas get a test-period check in the same job, and can be queued for Evolution.
+  const [followUp, setFollowUp] = usePersistentState("sim:follow-up", true);
+  const [followUpMax, setFollowUpMax] = usePersistentState("sim:follow-up-max", 10);
+  const [autoEvolve, setAutoEvolve] = usePersistentState("sim:auto-evolve", false);
+  const followUpParams = () => (followUp ? { follow_up_test_period: "P3Y0M0D", follow_up_max: followUpMax } : {});
   const stagedParams = () => ({ budget: stagedBudget, broaden: stagedBroaden, bar_sharpe: stagedBar, bar_fitness: .7, test_negations: true });
   async function previewStaged() {
     if (!exprs.length) return toast("Add expressions first.", "warn");
@@ -235,7 +244,7 @@ export function Simulation() {
     const staged = simMode === "staged" && !transferStudy;
     const endpoint=transferStudy?"/simulate/transfer/run":staged?"/simulate/staged/run":"/simulate/run";
     const payload=transferStudy?{study_id:transferStudy.id,expressions:list,context_settings:transferSettings,neutralizations:neuts,decay,truncation:trunc,test_period:testPeriod,concurrency:conc,limit_of_multi:multi,randomize:rnd,range_from:rangeFrom,range_to:rangeTo,pasteurization:pasteur,nan_handling:nanH,max_trade:maxTrade,unit_handling:"VERIFY",min_sharpe:gate.sharpe,min_fitness:gate.fitness,max_turnover:gate.max_turnover,max_corr:gate.max_corr,tag,winner_tag:winnerTag,check_submission:checkSub}:{expressions:list,region:R.ctx.region,delay:R.ctx.delay,instrument:R.ctx.instrument,universes:unis,neutralizations:neuts,decay,truncation:trunc,test_period:testPeriod,concurrency:conc,limit_of_multi:multi,randomize:rnd,range_from:rangeFrom,range_to:rangeTo,pasteurization:pasteur,nan_handling:nanH,max_trade:maxTrade,unit_handling:"VERIFY",min_sharpe:gate.sharpe,min_fitness:gate.fitness,max_turnover:gate.max_turnover,max_corr:gate.max_corr,tag,winner_tag:winnerTag,tag_winners_above:winAbove,check_submission:checkSub,cache_policy:cachePolicy,resource_profile:resourceProfile,adaptive_orchestration:adaptiveOrchestration};
-    const body = staged ? { ...payload, ...stagedParams() } : payload;
+    const body = transferStudy ? payload : { ...payload, ...followUpParams(), ...(staged ? stagedParams() : {}) };
     const start = await api.post<{ job_id: string; error?: string }>(endpoint,body);
     if (start.error || !start.job_id) { setBusy(false); return toastErr(start.error || "Could not start."); }
     rememberRun({ endpoint, payload: body }); setPaused(null);
@@ -428,6 +437,10 @@ export function Simulation() {
             {stagedPlan ? <span>Screen on <b>{stagedPlan.priors?.[0]?.universe} / {stagedPlan.priors?.[0]?.neutralization}</b> ({stagedPlan.priors?.[0]?.evidence ?? 0} prior results) · about <b>{stagedPlan.staged_estimate}</b> simulations instead of {stagedPlan.manual} manual ({stagedPlan.saving_pct}% fewer)</span> : null}
           </> : null}
         </div> : null}
+        {!transferStudy ? <div className="dx-filters" style={{ alignItems: "center", gap: 10, margin: "4px 0" }}>
+          <label className="mut" style={{ fontSize: 11 }} title="After the run, the strongest passing alphas are re-simulated with a 3-year test period in the same job"><input type="checkbox" checked={followUp} onChange={(e) => setFollowUp(e.target.checked)} /> Follow up passing alphas with a 3-year test period (up to <NumberInput min={1} max={100} fallback={10} value={followUpMax} onChange={setFollowUpMax} style={{ width: 50 }} />)</label>
+          <label className="mut" style={{ fontSize: 11 }}><input type="checkbox" checked={autoEvolve} onChange={(e) => setAutoEvolve(e.target.checked)} /> Queue passing alphas for Evolution</label>
+        </div> : null}
         <div className="simulation-runbar">
           <button className="btn simulation-run-primary" onClick={() => run()} disabled={busy}>
             {busy ? <><span className="spin" /> Simulating…</> : simMode === "staged" && !transferStudy ? "▶ Run Staged Simulation" : "▶ Run Simulation"}</button>
@@ -465,6 +478,8 @@ export function Simulation() {
           {res?.results?.length ? <select aria-label="Sort results" value={resultSort} onChange={(e) => setResultSort(e.target.value as any)} style={{ fontSize: 11 }}>
             <option value="strength">Strongest first (|Sharpe|)</option><option value="passed">Passed first</option><option value="run">Run order</option></select> : null}</div>
         <div className="panel-scroll">
+          {res?.follow_up ? <div className="cost-readout" style={{ marginBottom: 8 }}><b>Follow-up · {res.follow_up.held_up} of {res.follow_up.tested} passing alpha(s) held up with a {String(res.follow_up.test_period).replace("P","").replace("Y0M0D"," year")} test period</b>
+            <span>{(res.follow_up.results || []).slice(0, 5).map((r: any) => `${r.passed ? "✓" : "✗"} ${String(r.expr || "").slice(0, 40)} (Sharpe ${num(r.sharpe)})`).join(" · ")}</span></div> : null}
           {res?.staged ? <div className="cost-readout" style={{ marginBottom: 8 }}><b>Staged run · {res.staged.simulations} simulations instead of {res.staged.manual_equivalent} ({res.staged.saved} saved)</b>
             <span>Screened {res.staged.screened} on {res.staged.anchor?.universe} / {res.staged.anchor?.neutralization} · broadened {res.staged.broadened} · {res.staged.negations} negation test(s)</span></div> : null}
           {res?.orchestration ? <div style={{fontSize:11,background:"var(--bg2)",border:"1px solid var(--line)",borderRadius:7,padding:"7px 9px",marginBottom:8,display:"flex",gap:10,flexWrap:"wrap"}}>

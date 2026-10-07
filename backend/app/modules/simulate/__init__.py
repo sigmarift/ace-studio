@@ -73,6 +73,9 @@ class SimulationReq(BaseModel):
     # concurrency/batch controls; Economy/Balanced/Aggressive choose bounded adaptive caps.
     resource_profile: str = "custom"   # custom | economy | balanced | aggressive
     adaptive_orchestration: bool = True
+    # Auto follow-up: re-run the strongest passing alphas with a test period in the same job.
+    follow_up_test_period: str = ""    # e.g. "P3Y0M0D"; empty = off
+    follow_up_max: int = 10
 
 
 @router.post("/estimate")
@@ -90,6 +93,33 @@ def estimate(req: SimulationReq):
             "configurations":out["configurations"],"reusable":out["cache_hits"],
             "new_configurations":out["fresh"],"batches":resource["initial_batches"],
             "resource_plan":resource,"queue":out["queue"][:1000]}
+
+
+def _with_follow_up(main: dict, req, progress, should_cancel, min_sharpe, min_fitness) -> dict:
+    """Run the follow-up stage: the strongest passing alphas again with a test period, same settings."""
+    period = str(getattr(req, "follow_up_test_period", "") or "")
+    if not period or not isinstance(main, dict) or main.get("cancelled") or should_cancel():
+        return main
+    passing = sorted((r for r in (main.get("results") or []) if r.get("passed") and r.get("expr")),
+                     key=lambda r: -(float(r.get("fitness") or 0)))[:max(1, int(req.follow_up_max or 10))]
+    if not passing:
+        return main
+    configs = [{"expr": r["expr"], "universe": r.get("universe"), "neutralization": r.get("neutralization")} for r in passing]
+    progress(message=f"Follow-up · {len(configs)} passing alpha(s) with a {period} test period", phase="follow_up")
+    follow = service.run_simulation(
+        expressions=[c["expr"] for c in configs], region=req.region, delay=req.delay, instrument=req.instrument,
+        universes=list(dict.fromkeys(c["universe"] for c in configs)), neutralizations=list(dict.fromkeys(c["neutralization"] for c in configs)),
+        explicit_configs=configs, decay=req.decay, truncation=req.truncation, test_period=period,
+        pasteurization=req.pasteurization, unit_handling=req.unit_handling, nan_handling=req.nan_handling,
+        max_trade=req.max_trade, visualization=req.visualization, concurrency=req.concurrency,
+        limit_of_multi=req.limit_of_multi, max_turnover=req.max_turnover, min_sharpe=min_sharpe, min_fitness=min_fitness,
+        max_corr=req.max_corr, tag="", winner_tag="", winner_color=req.winner_color, tag_winners_above=99,
+        check_submission=False, get_pnl=False, get_stats=False, cache_policy="prefer_cache",
+        resource_profile=req.resource_profile, adaptive_orchestration=req.adaptive_orchestration,
+        progress=progress, should_cancel=should_cancel)
+    held = {r.get("expr"): r for r in (follow.get("results") or [])}
+    return {**main, "follow_up": {"test_period": period, "tested": len(configs), "held_up": sum(1 for r in held.values() if r.get("passed")),
+                                  "results": list(held.values()), "cancelled": bool(follow.get("cancelled"))}}
 
 
 @router.post("/run")
@@ -121,6 +151,10 @@ def run(req: SimulationReq):
     min_fitness = req.min_fitness if req.min_fitness is not None else t["fitness"]
 
     def task(progress, should_cancel):
+        main = _run_main(progress, should_cancel)
+        return _with_follow_up(main, req, progress, should_cancel, min_sharpe, min_fitness)
+
+    def _run_main(progress, should_cancel):
         return service.run_simulation(
             expressions=req.expressions, region=req.region, delay=req.delay, instrument=req.instrument,
             universes=req.universes or ["TOP3000"], neutralizations=req.neutralizations or ["INDUSTRY"],
@@ -183,11 +217,12 @@ def staged_run(req: StagedSimReq):
                 check_submission=req.check_submission, get_pnl=req.get_pnl, get_stats=req.get_stats,
                 cache_policy="prefer_cache", resource_profile=req.resource_profile,
                 adaptive_orchestration=req.adaptive_orchestration, progress=progress, should_cancel=should_cancel)
-        return staged.run_staged(simulate=simulate, expressions=req.expressions, region=req.region, delay=req.delay,
+        result = staged.run_staged(simulate=simulate, expressions=req.expressions, region=req.region, delay=req.delay,
                                  universes=req.universes or ["TOP3000"], neutralizations=req.neutralizations or ["INDUSTRY"],
                                  budget=req.budget, broaden=req.broaden, bar_sharpe=req.bar_sharpe,
                                  bar_fitness=req.bar_fitness, test_negations=req.test_negations,
                                  progress=progress, should_cancel=should_cancel)
+        return _with_follow_up(result, req, progress, should_cancel, min_sharpe, min_fitness)
 
     return {"job_id": jobs.submit("simulate", task)}
 

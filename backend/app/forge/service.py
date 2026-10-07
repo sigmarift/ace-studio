@@ -108,7 +108,8 @@ def preview(*, dataset_ids: list[str], region: str, delay: int, universe: str, i
     }
 
 
-def _proposal_pool(fields: list[dict], mode: str, target: int, seed: int, max_operators: int, scope: str = "") -> tuple[list[str], dict[str, str], dict[str, int]]:
+def _proposal_pool(fields: list[dict], mode: str, target: int, seed: int, max_operators: int, scope: str = "",
+                   boost: set[str] | None = None) -> tuple[list[str], dict[str, str], dict[str, int]]:
     rng = random.Random(seed)
     target = max(12, min(int(target), 2000))
     arms = ["operator_atlas", "typed_grammar", "enumeration", "template", "historical_neighbor", "typed_crossover"]
@@ -122,12 +123,12 @@ def _proposal_pool(fields: list[dict], mode: str, target: int, seed: int, max_op
         # The Atlas arm deliberately covers the complete available REGULAR operator catalog and
         # uses the live signatures/keyword metadata. Other arms remain as strong structural priors.
         "operator_atlas": generation._operator_atlas_proposals(
-            fields, mode, max_operators, max(target, allocation["operator_atlas"] * 8), seed=seed
+            fields, mode, max_operators, max(target, allocation["operator_atlas"] * 8), seed=seed, boost=boost
         ),
         # Data-aware plan: operators fit each field's values/events/counts and its data family
         # (analyst, fundamental, price-volume, news, options, model); the run seed keeps resume exact.
         "typed_grammar": generation._grammar_proposals(fields, mode, max(target, allocation["typed_grammar"] * 6),
-                                                       seed=seed ^ 0x6A7A, max_operators=max_operators),
+                                                       seed=seed ^ 0x6A7A, max_operators=max_operators, boost=boost),
         "enumeration": generation._enumeration_proposals(fields, mode, max(target, allocation["enumeration"] * 8)),
         "template": generation._template_proposals(fields, mode, max_operators, max(target, allocation["template"] * 5)),
         "historical_neighbor": generation._historical_neighbor_proposals(fields, max(target, allocation["historical_neighbor"] * 5)),
@@ -363,7 +364,15 @@ def run(*, dataset_ids: list[str], region: str, delay: int, universe: str, instr
                 raise ValueError(f"Configuration budget must cover {candidate_budget} baseline candidates plus at least one finalist validation ({required} minimum).")
             scope = f"{instrument}:{region}:D{delay}:{universe}"
             progress(phase="planning",autopilot_stage="planning",message="Building typed candidates and frozen research protocol",run_id=run_id)
-            proposals, sources, allocation = _proposal_pool(fields,mode,candidate_budget*3,seed,max_operators,scope=scope)
+            # Operators with evidence in your results are explored first (proposals are frozen in the
+            # checkpoint, so Resume stays exact even as new evidence arrives).
+            try:
+                from app.insights.learning import boosted_operators
+                evidence_ops = boosted_operators(region, delay)
+            except Exception:
+                evidence_ops = set()
+            state["evidence_operators"] = sorted(evidence_ops)
+            proposals, sources, allocation = _proposal_pool(fields,mode,candidate_budget*3,seed,max_operators,scope=scope,boost=evidence_ops)
             checked = generation.validate_expressions(proposals,fields,max_operators,multi_field=mode=="multi")
             seen = set()
             for row in checked["results"]:

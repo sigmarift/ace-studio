@@ -7,6 +7,7 @@ import { useResearch } from "../../lib/store";
 import { waitForJob } from "../../lib/jobs";
 import "./results.css";
 import { LedgerPager, LEDGER_PAGE_SIZE } from "../../components/LedgerPager";
+import { ResultsInsights } from "./ResultsInsights";
 
 const n=(v:any,d=2)=>v==null?"—":Number(v).toFixed(d);
 const corr4=(v:any)=>v==null?"—":Number(v).toFixed(4);
@@ -83,6 +84,7 @@ export function ResultsAnalytics(){
   {ledger?.total_simulated>=200?<div className="ra-ledger">Wide-search context: {ledger.total_simulated} simulations. Treat a winner as discovery evidence until its direction survives a holdout or another regime.</div>:null}
   {families?.trial_count?<div className="ra-ledger">AST-family ledger: {families.trial_count} trials across {families.families?.length||0} displayed structural families. Family counts are used for multiple-testing context; windows/field substitutions do not create fake new families.</div>:null}
   {transferSummary?<div className="ra-ledger">Transfer #{R.transferStudy!.id}: {transferSummary.runs} context runs · {transferSummary.families} expression families · {transferSummary.consistent} direction-consistent · {transferSummary.stable} passed every required context.</div>:null}
+  <ResultsInsights onCheck={check} busy={busy}/>
   <div className="ra-chips">{[["useful","Potentially useful"],["passed","Metric pass"],["near","Near pass"],["negative","Invert leads"],["failed","Rejected"],["all","All"]].map(([id,label])=><button key={id} className={only===id?"on":""} onClick={()=>setOnly(id)}>{label}</button>)}
    {regions.length>1?<><i/>{["",...regions].map(rg=><button key={rg||"all"} className={region===rg?"on":""} onClick={()=>setRegion(rg)}>{rg||"All regions"}</button>)}</>:null}</div>
   <div className="ra-main">

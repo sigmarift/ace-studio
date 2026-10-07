@@ -19,6 +19,7 @@ This directory is the documentation hub for ACE Studio. Start with the guide tha
 - [ACE Studio V2 Plan](ACE_STUDIO_V2_PLAN.md) — historical design plan. Some terminology is intentionally superseded by the running product.
 
 ## Release notes
+- [v2.4.8 - Learning loop, shortlist and auto follow-up](RELEASE_2.4.8.md)
 - [v2.4.7 - Staged simulation, stop keeps results, new Results view](RELEASE_2.4.7.md)
 - [v2.4.6 - Overnight reliability, mounted fields, operator panel](RELEASE_2.4.6.md)
 - [v2.4.5 — Template Studio live check and full send](RELEASE_2.4.5.md)

@@ -854,7 +854,12 @@ def run_generation(*, mode, prompt, region, delay, instrument, universe, dataset
     names = [str(x.get("name")) for x in _regular_operator_catalog() if x.get("name")]
     allow = {str(o).strip().lower() for o in (allowed_operators or []) if str(o).strip()}
     plan_ops = ([x for x in names if x.lower() in allow] or names) if allow else names
-    slots = P.build_schedule(plan_ops, fields, n, seed=seed, mode=mode)
+    try:
+        from app.insights.learning import boosted_operators
+        boost = boosted_operators(region, delay)
+    except Exception:
+        boost = set()
+    slots = P.build_schedule(plan_ops, fields, n, seed=seed, mode=mode, boost=boost)
     sizes = [min(LLM_BATCH, n - i) for i in range(0, n, LLM_BATCH)]
 
     def batch_prompt(index: int, start: int, size: int, taken: list[str]) -> str:
@@ -1411,7 +1416,8 @@ def suggest_templates(*, region, delay, instrument, universe, dataset_names, fie
         op_examples = ""
     import random as _random
     plan = _template_plan(n, seed=_random.SystemRandom().getrandbits(32) if seed is None else int(seed),
-                          required=[str(x) for x in (required_operators or []) if str(x).strip()] or None)
+                          required=[str(x) for x in (required_operators or []) if str(x).strip()] or None,
+                          region=region, delay=delay)
     # Rotating roles: complex operators first (least used in earlier suggestions), arithmetic and
     # logical mechanisms alternate, and scaling/normalisation finishes - so suggestions stop
     # repeating the same handful of operators.
@@ -1495,7 +1501,7 @@ def _operator_complexity(op: dict) -> float:
     return score
 
 
-def _template_plan(n: int, *, seed: int, required: list[str] | None = None) -> list[dict]:
+def _template_plan(n: int, *, seed: int, required: list[str] | None = None, region: str = "", delay=None) -> list[dict]:
     """Per-template operator roles: a complex core (least used in earlier suggestions first), an
     arithmetic or logical mechanism (alternating) and a scaling/normalisation finish."""
     import random
@@ -1508,7 +1514,12 @@ def _template_plan(n: int, *, seed: int, required: list[str] | None = None) -> l
     else:
         cores = [o for o in catalog if not o.startswith("vec_") and o not in P._NOT_CORE
                  and o not in _SCALERS and o not in _ARITHMETIC and o not in _LOGICAL]
-        cores.sort(key=lambda o: (used.get(o, 0), -_operator_complexity(catalog[o]), rng.random()))
+        try:
+            from app.insights.learning import operator_priors
+            lift = {o: x["lift"] for o, x in operator_priors(region, delay).items() if x["n"] >= 5}
+        except Exception:
+            lift = {}
+        cores.sort(key=lambda o: (used.get(o, 0), -round(lift.get(o, 1.0), 1), -_operator_complexity(catalog[o]), rng.random()))
     arithmetic = [o for o in _ARITHMETIC if o in catalog] or ["subtract"]
     logical = [o for o in ("if_else", "trade_when", "greater", "less") if o in catalog] or ["if_else"]
     scalers = [o for o in _SCALERS if o in catalog] or ["rank"]
@@ -2272,7 +2283,7 @@ def _unary_helpers(catalog: list[dict]) -> list[str]:
 
 
 def _plan_expressions(fields: list[dict], mode: str, max_operators: int, n: int, seed: int,
-                      fill: bool = False) -> list[str]:
+                      fill: bool = False, boost: set[str] | None = None) -> list[str]:
     """Data-aware composition: each slot's core operator, field and windows come from the plan.
 
     Supporting operators come from every one-input transform in the catalog, least-used first, so
@@ -2295,7 +2306,7 @@ def _plan_expressions(fields: list[dict], mode: str, max_operators: int, n: int,
     usage: Counter = Counter()
     out: list[str] = []
     seen: set[str] = set()
-    for slot in P.build_schedule(available, fields, max(1, int(n)), seed=seed, mode=mode):
+    for slot in P.build_schedule(available, fields, max(1, int(n)), seed=seed, mode=mode, boost=boost):
         primary = field_by.get(slot["field"])
         secondary = field_by.get(slot["partner"] or "") or primary
         wrng = _WindowRng(rng, slot["windows"])
@@ -2330,7 +2341,8 @@ def _plan_expressions(fields: list[dict], mode: str, max_operators: int, n: int,
     return out
 
 
-def _operator_atlas_proposals(fields: list[dict], mode: str, max_operators: int, n: int, seed: int = 731) -> list[str]:
+def _operator_atlas_proposals(fields: list[dict], mode: str, max_operators: int, n: int, seed: int = 731,
+                              boost: set[str] | None = None) -> list[str]:
     """Generate candidates across the *complete* available REGULAR Operator Atlas.
 
     The operator plan pairs each field with operators that fit its data nature (values, counts,
@@ -2344,7 +2356,7 @@ def _operator_atlas_proposals(fields: list[dict], mode: str, max_operators: int,
     if not catalog or not fields:
         return []
     target = max(int(n or 0), len(catalog), len(fields))
-    out = _plan_expressions(fields, mode, max_operators, target * 2, seed=rng.getrandbits(32))
+    out = _plan_expressions(fields, mode, max_operators, target * 2, seed=rng.getrandbits(32), boost=boost)
     # Deeper variants of the same ideas keep 1..N operator structures in the pool.
     max_ops = _clamp_ops(max_operators)
     from app.generation import operator_plan as P
@@ -2361,7 +2373,7 @@ def _operator_atlas_proposals(fields: list[dict], mode: str, max_operators: int,
 # ── Adaptive proposal ensemble ──────────────────────────────────────────────────────
 
 def _grammar_proposals(fields: list[dict], mode: str, n: int, windows=(5,10,20,60,120), seed: int | None = None,
-                       max_operators: int = 3, fill: bool = False) -> list[str]:
+                       max_operators: int = 3, fill: bool = False, boost: set[str] | None = None) -> list[str]:
     """Typed, data-aware baseline drawn from the operator plan.
 
     It used to repeat five fixed operators for every field, which made large runs look like a few
@@ -2370,7 +2382,7 @@ def _grammar_proposals(fields: list[dict], mode: str, n: int, windows=(5,10,20,6
     """
     import random
     seed = random.SystemRandom().getrandbits(32) if seed is None else seed
-    return _plan_expressions(fields, mode, max_operators, max(n * 4, n), seed=seed, fill=fill)
+    return _plan_expressions(fields, mode, max_operators, max(n * 4, n), seed=seed, fill=fill, boost=boost)
 
 
 def _enumeration_proposals(fields: list[dict], mode: str, n: int) -> list[str]:
@@ -2562,7 +2574,12 @@ def run_generation_ensemble(*, mode, prompt, region, delay, instrument, universe
         except Exception as exc:
             rejected.append({"expr":"","issues":[f"LLM unavailable: {exc}"],"source":"llm"})
     # Alpha Lab builds candidates at the requested operator count; enumeration keeps short controls.
-    grammar=_grammar_proposals(fields,mode,max(n,allocations["typed_grammar"]*4),seed=run_seed^0x5EED,max_operators=max_operators,fill=True)
+    try:
+        from app.insights.learning import boosted_operators
+        evidence_ops=boosted_operators(region,delay)
+    except Exception:
+        evidence_ops=set()
+    grammar=_grammar_proposals(fields,mode,max(n,allocations["typed_grammar"]*4),seed=run_seed^0x5EED,max_operators=max_operators,fill=True,boost=evidence_ops)
     pools["typed_grammar"]=grammar
     pools["enumeration"]=_enumeration_proposals(fields,mode,max(n,allocations["enumeration"]*6)) if allocations["enumeration"] else []
     template_records=_template_proposal_records(fields,mode,max_operators,max(1,allocations["template"]*3)) if allocations["template"] else []
