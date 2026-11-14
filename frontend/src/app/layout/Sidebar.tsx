@@ -1,4 +1,4 @@
-import { NavLink } from "react-router-dom";
+import { NavLink, useLocation } from "react-router-dom";
 import { icon } from "../../lib/icons";
 import { useSession } from "../../lib/session";
 import { usePersistentState } from "../../lib/persist";
@@ -10,6 +10,8 @@ import type { NavGroup } from "../types";
 export function Sidebar({ nav }: { nav: NavGroup[] }) {
   const { s: sess, openLogin } = useSession();
   const [collapsed, setCollapsed] = usePersistentState("ui:sidebar-collapsed", false);
+  const [openGroups, setOpenGroups] = usePersistentState<Record<string, boolean>>("ui:sidebar-open-groups", {});
+  const { pathname } = useLocation();
   // Session expiring within the hour: offer a one-click re-login (user-initiated; never automatic).
   const expiring = sess.ok && (sess.remaining ?? 0) > 0 && (sess.remaining ?? 0) < 3600;
 
@@ -30,10 +32,17 @@ export function Sidebar({ nav }: { nav: NavGroup[] }) {
       </div>
 
       <nav className="sidebar-nav">
-        {nav.map((g) => (
+        {nav.map((g) => {
+          // A folded group (Advanced) still opens itself when one of its screens is active.
+          const folded = Boolean(!collapsed && g.collapsed && !(openGroups[g.group] ?? false)
+            && !g.items.some((it) => it.path !== "/" && pathname.startsWith(it.path)));
+          return (
           <div key={g.group}>
-            {!collapsed ? <div className="nav-group-label">{g.group}</div> : null}
-            {g.items.map((it) => (
+            {!collapsed ? (g.collapsed
+              ? <button className="nav-group-label nav-group-toggle" aria-expanded={!folded}
+                  onClick={() => setOpenGroups((o) => ({ ...o, [g.group]: folded }))}>{g.group} <span>{folded ? "▸" : "▾"}</span></button>
+              : <div className="nav-group-label">{g.group}</div>) : null}
+            {folded ? null : g.items.map((it) => (
               <NavLink key={it.id} to={it.path} end={it.path === "/"} title={collapsed ? it.label : undefined}
                 className={({ isActive }) =>
                   "nav-link" + (isActive ? " active" : "") + (it.ready ? "" : " soon")}>
@@ -43,7 +52,8 @@ export function Sidebar({ nav }: { nav: NavGroup[] }) {
               </NavLink>
             ))}
           </div>
-        ))}
+          );
+        })}
       </nav>
 
       {!collapsed ? (

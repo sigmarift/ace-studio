@@ -46,6 +46,7 @@ export interface Schemas {
   "ModelReq": { "model"?: string };
   "MyAlphasSyncReq": { "mode"?: string };
   "NotebookReq": { "kind"?: string; "title"?: string; "body": string; "hypothesis_id"?: number; "hypothesis_revision_id"?: number; "experiment_id"?: string; "candidate_fingerprint"?: string; "evolution_run_id"?: number; "tags"?: Array<string>; "attachments"?: Array<{ [key: string]: unknown }>; "links"?: Array<{ [key: string]: unknown }>; "context"?: { [key: string]: unknown } };
+  "OvernightReq": { "expressions": Array<string>; "region"?: string; "delay"?: number; "instrument"?: string; "universes"?: Array<string>; "neutralizations"?: Array<string>; "decay"?: number; "truncation"?: number; "test_period"?: string; "pasteurization"?: string; "unit_handling"?: string; "nan_handling"?: string; "max_trade"?: string; "visualization"?: boolean; "concurrency"?: number; "limit_of_multi"?: number; "max_turnover"?: number; "max_corr"?: number; "min_sharpe"?: number | null; "min_fitness"?: number | null; "tag"?: string; "winner_tag"?: string; "winner_color"?: string; "tag_winners_above"?: number; "check_submission"?: boolean; "get_pnl"?: boolean; "get_stats"?: boolean; "randomize"?: boolean; "range_from"?: number; "range_to"?: number; "random_seed"?: number | null; "cache_policy"?: string; "reuse_cache"?: boolean; "force_refresh"?: boolean; "resource_profile"?: string; "adaptive_orchestration"?: boolean; "budget"?: number; "broaden"?: number; "bar_sharpe"?: number; "bar_fitness"?: number; "test_negations"?: boolean; "hours"?: number; "smart_order"?: boolean; "skip_dead"?: boolean };
   "PlanReq": { "contexts"?: Array<string>; "instruments"?: Array<string>; "regions"?: Array<string>; "delays"?: Array<number>; "universes"?: Array<string>; "categories"?: Array<string>; "include_fields"?: boolean; "coverage_min"?: number; "value_min"?: number; "request_budget"?: number; "refresh_mode"?: string; "stale_days"?: number; "sync_speed"?: string };
   "PnlClusterReq": { "alpha_ids"?: Array<string>; "years"?: number; "k"?: number; "structural_weight"?: number; "correlation_mode"?: string };
   "PolicyReq": { "updates"?: { [key: string]: unknown }; "preset"?: string };
@@ -809,8 +810,23 @@ export interface ApiPaths {
   "/api/simulate/jobs/{jid}/cancel": {
     post: { request: never; response: unknown; operationId: "cancel_api_simulate_jobs__jid__cancel_post" };
   };
+  "/api/simulate/overnight": {
+    post: { request: Schemas["OvernightReq"]; response: unknown; operationId: "overnight_run_api_simulate_overnight_post" };
+  };
+  "/api/simulate/overnight/plan": {
+    post: { request: Schemas["OvernightReq"]; response: unknown; operationId: "overnight_plan_api_simulate_overnight_plan_post" };
+  };
+  "/api/simulate/report": {
+    get: { request: never; response: unknown; operationId: "report_api_simulate_report_get" };
+  };
   "/api/simulate/results": {
     get: { request: never; response: unknown; operationId: "results_api_simulate_results_get" };
+  };
+  "/api/simulate/resumable": {
+    get: { request: never; response: unknown; operationId: "resumable_api_simulate_resumable_get" };
+  };
+  "/api/simulate/resume/{job_id}": {
+    post: { request: never; response: unknown; operationId: "resume_api_simulate_resume__job_id__post" };
   };
   "/api/simulate/run": {
     post: { request: Schemas["SimulationReq"]; response: unknown; operationId: "run_api_simulate_run_post" };

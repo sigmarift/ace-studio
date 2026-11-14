@@ -13,6 +13,11 @@ _DEFAULT={
     "llm_enabled":True,
     "llm_store_prompts":False,
     "default_fresh_budget":12,
+    # Overnight runs: renew the BRAIN session with the saved login while a long job is running
+    # (never while idle, never after an explicit sign-out). Off restores manual-only login.
+    "auto_renew_session":True,
+    # Ceiling for simultaneous BRAIN simulation batches across ALL jobs (adapts down on throttling).
+    "brain_slots":8,
     "retention_days":{"jobs":30,"audit":365,"research":0,"results":0,"documents":0},
 }
 _PRESETS={
@@ -43,8 +48,15 @@ def set_policy(updates:dict)->dict:
     cur=get_policy();cur.update(clean)
     if isinstance(clean.get("retention_days"),dict):cur["retention_days"]={**_DEFAULT["retention_days"],**clean["retention_days"]}
     cur["default_fresh_budget"]=max(0,min(int(cur.get("default_fresh_budget",12)),10000))
+    cur["auto_renew_session"]=bool(cur.get("auto_renew_session",True))
+    cur["brain_slots"]=max(1,min(int(cur.get("brain_slots",8) or 8),32))
     cur["exact_cache"]=bool(cur.get("exact_cache",True));cur["llm_enabled"]=bool(cur.get("llm_enabled",True));cur["llm_store_prompts"]=bool(cur.get("llm_store_prompts",False))
     with _LOCK:_path().write_text(json.dumps(cur,indent=2,sort_keys=True),encoding="utf-8")
+    try:
+        from app.simulation.slots import slots
+        slots.configure(cur["brain_slots"])
+    except Exception:
+        pass
     return cur
 
 def apply_preset(name:str)->dict:

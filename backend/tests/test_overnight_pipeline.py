@@ -172,3 +172,86 @@ def test_job_writer_coalesces_and_numbers_events(monkeypatch, tmp_path):
         row = db.get(M.JobRun, "j1")
     assert seqs == list(range(1, 52))
     assert row.status == "done"
+
+
+def test_overnight_plan_orders_by_history_and_skips_failed_repeats():
+    from app.simulation import overnight
+    history = ([("rank(ts_delta(close, 5))", 1.6, False)] * 6 +          # close/ts_delta work well here
+               [("rank(volume)", 0.1, False), ("rank(volume)", 0.2, False)] +   # tried twice, never worked
+               [("rank(ts_mean(vwap, 3))", 0.3, False)] * 6)
+    p = overnight.plan(["rank(vwap)", "rank(ts_delta(close, 20))", "rank(volume)", "rank(ts_delta(close, 20))"],
+                       "USA", 1, history=history, submitted=set())
+    assert p["ordered"][0] == "rank(ts_delta(close, 20))"     # most promising first
+    assert "rank(volume)" not in p["ordered"]
+    assert p["skipped"][0]["expression"] == "rank(volume)"     # listed, never silently dropped
+    assert overnight.skeleton("ts_mean(x, 5)") == overnight.skeleton("ts_mean(x,20)")
+    assert overnight.skeleton("ts_mean(fnd6_x1, 5)") != overnight.skeleton("ts_mean(fnd6_x2, 5)")
+
+
+def test_overnight_deadline_is_a_soft_planned_finish(monkeypatch):
+    from app.simulation import overnight
+    monkeypatch.setattr(overnight, "plan", lambda ex, r, d, skip_dead=True: {
+        "ordered": list(ex), "ranking": [], "skipped": [], "history_size": 0, "baseline_rate": 0})
+    monkeypatch.setattr("app.simulation.staged.config_priors", lambda *a: [
+        {"universe": "TOP3000", "neutralization": "INDUSTRY", "evidence": 0}])
+    seen = []
+
+    def simulate(exprs, cfgs, stage, stop):
+        seen.append(stop())
+        return {"results": [{"expr": e, "sharpe": .1, "fitness": .1} for e in exprs], "fresh_simulated": len(exprs)}
+    out = overnight.run_overnight(simulate=simulate, expressions=["a", "b"], region="USA", delay=1,
+                                  universes=["TOP3000"], neutralizations=["INDUSTRY"], hours=1e-9)
+    assert seen == [True]                       # the simulator is told to stop starting new work
+    assert out["overnight"]["time_budget_reached"] and out["cancelled"] is False
+
+
+def test_morning_report_summarises_the_night(monkeypatch, tmp_path):
+    from tests.test_new_intelligence import sessions
+    from app.simulation import overnight
+    from app.db import models as M
+    import json as _json
+    Session = sessions(tmp_path, "report.db")
+    monkeypatch.setattr(overnight, "SessionLocal", Session)
+    now = time.time()
+    with Session() as db:
+        db.add(M.JobRun(id="night", kind="overnight", status="done", created_at=now - 3600, updated_at=now,
+                        checkpoint_json=_json.dumps({"endpoint": "/simulate/overnight", "payload": {"region": "USA", "delay": 1}}),
+                        result_json=_json.dumps({"overnight": {"skipped": [{"expression": "x", "reason": "r"}]}})))
+        db.add(M.SimResult(alpha_id="A", expression="good", region="USA", delay=1, sharpe=2.0, fitness=1.5,
+                           passed_gate=True, gate_reasons="[]", created_at=now - 1800))
+        db.add(M.SimResult(alpha_id="B", expression="flip", region="USA", delay=1, sharpe=-1.8, fitness=1.2,
+                           passed_gate=False, inversion_candidate=True,
+                           gate_reasons=_json.dumps(["Sharpe -1.80<1.58", "promising negative direction — simulate the negated expression"]),
+                           created_at=now - 1200))
+        db.add(M.SimResult(alpha_id="C", expression="old", region="USA", delay=1, sharpe=2.5, fitness=2.0,
+                           passed_gate=True, gate_reasons="[]", created_at=now - 99999))
+        db.commit()
+    rep = overnight.morning_report()
+    assert rep["available"] and rep["simulated"] == 2 and rep["passed"] == 1
+    assert rep["top"][0]["alpha_id"] == "A"
+    assert {"reason": "Strong in the opposite direction", "count": 1} in rep["failures"]
+    neg = [s for s in rep["next_steps"] if s["kind"] == "simulate_negations"][0]
+    assert neg["expressions"] == ["-(flip)"]
+    assert rep["skipped"][0]["expression"] == "x"
+
+
+def test_resume_uses_the_server_side_checkpoint(monkeypatch, tmp_path):
+    from tests.test_new_intelligence import sessions
+    import app.modules.simulate as mod
+    from app.db import models as M
+    import json as _json
+    Session = sessions(tmp_path, "resume.db")
+    monkeypatch.setattr(mod, "SessionLocal", Session)
+    payload = {"expressions": ["rank(close)"], "region": "USA", "cache_policy": "fresh"}
+    with Session() as db:
+        db.add(M.JobRun(id="old", kind="simulate", status="done", created_at=1, updated_at=1))
+        db.add(M.JobRun(id="stopped", kind="simulate", status="cancelled", created_at=2, updated_at=2,
+                        checkpoint_json=_json.dumps({"endpoint": "/simulate/run", "payload": payload}),
+                        result_json=_json.dumps({"stopped_reason": "session"})))
+        db.commit()
+    info = mod.resumable()
+    assert info["available"] and info["job_id"] == "stopped" and info["expressions"] == 1
+    captured = []
+    monkeypatch.setattr(mod, "run", lambda req: captured.append(req) or {"job_id": "new"})
+    assert mod.resume("stopped") == {"job_id": "new"}
+    assert captured[0].cache_policy == "prefer_cache"   # finished configurations are reused

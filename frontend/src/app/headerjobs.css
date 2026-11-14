@@ -34,3 +34,5 @@
 .hjobs-bar > div { height: 100%; background: var(--acc); transition: width var(--tap); }
 .hjobs-stop { flex:none; padding: 3px 9px; border: 1px solid var(--bad); border-radius: 5px; background: var(--surface); color: var(--bad); cursor: pointer; font-size: 10px; }
 .hjobs-stop:hover { background:color-mix(in srgb,var(--bad) 12%,var(--surface)); }
+.hjobs-wait { color: var(--warn); font-weight: 800; }
+.hjobs-waiting { color: var(--warn); }

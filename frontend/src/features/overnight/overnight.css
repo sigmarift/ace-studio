@@ -1,0 +1,33 @@
+.overnight-page{display:grid;grid-template-columns:minmax(360px,40%) minmax(0,1fr);gap:0;min-height:0;height:100%;overflow:hidden}
+.overnight-page>.panel{padding:12px 14px!important;min-height:0;overflow:auto;border-top:0!important}
+.overnight-page>.panel+.panel{border-left:1px solid var(--line)!important}
+.overnight-launch header h1{margin:2px 0 4px;font-size:20px}
+.overnight-launch header p{margin:0 0 10px;color:var(--mut);font-size:12px;line-height:1.45}
+.overnight-launch textarea{font-family:var(--mono);line-height:1.45;min-height:120px}
+.overnight-row{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.overnight-label{font-size:11px;margin:8px 0 4px}
+.overnight-actions{display:flex;gap:8px;justify-content:flex-end;margin-top:10px}
+.overnight-note{font-size:11px;margin-top:10px}
+.overnight-live{border:1px solid var(--acc-line);background:var(--acc-weak);border-radius:var(--radius-sm);padding:9px 10px;margin-bottom:10px}
+.overnight-live-head{display:flex;align-items:center;gap:8px;margin-bottom:6px;font-size:12px}
+.overnight-live-head .btn{margin-left:auto}
+.overnight-live .warn{color:var(--warn)}
+.overnight-stats{display:flex;gap:12px;flex-wrap:wrap;font-size:11px;margin-top:6px}
+.overnight-msg{font-size:11px;margin-top:4px}
+.overnight-report h3{font-size:12px;margin:14px 0 6px;text-transform:uppercase;letter-spacing:.5px;color:var(--mut)}
+.overnight-empty{padding:30px 6px;font-size:13px}
+.overnight-kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
+.overnight-kpis>div{border:1px solid var(--line);border-radius:var(--radius-sm);padding:8px 10px;background:var(--surface)}
+.overnight-kpis span{display:block;font-size:10.5px;color:var(--mut)}
+.overnight-kpis b{font-size:20px}
+.overnight-kpis b.ok{color:var(--ok)}
+.overnight-steps,.overnight-fails{list-style:none;padding:0;margin:0}
+.overnight-steps li,.overnight-fails li{display:flex;align-items:center;gap:10px;padding:6px 0;border-bottom:1px solid var(--line);font-size:12px}
+.overnight-steps li .btn{margin-left:auto}
+.overnight-fails li b,.overnight-fails li .mut{margin-left:auto}
+.overnight-tablewrap{overflow-x:auto}
+.overnight-table{min-width:560px;width:100%;border-collapse:collapse;font-size:12px}
+.overnight-table th{text-align:left;font-size:10.5px;color:var(--mut);font-weight:600;padding:4px 6px;border-bottom:1px solid var(--line)}
+.overnight-table td{padding:5px 6px;border-bottom:1px solid var(--line)}
+.overnight-table tr.pass td:first-child{box-shadow:inset 3px 0 0 var(--ok)}
+@media(max-width:1050px){.overnight-page{grid-template-columns:1fr;height:auto;overflow:visible}.overnight-page>.panel+.panel{border-left:0!important;border-top:1px solid var(--line)!important}.overnight-row,.overnight-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}}

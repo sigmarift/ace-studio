@@ -7,6 +7,7 @@ import { AlphaCell } from "../../lib/AlphaCell";
 import { useToast } from "../../lib/toast";
 
 const num = (v: any) => (v == null ? "—" : (+v).toFixed(3));
+const fmtEta = (sec: number) => sec >= 3600 ? `${Math.floor(sec / 3600)}h ${Math.round((sec % 3600) / 60)}m` : sec >= 60 ? `${Math.round(sec / 60)} min` : `${Math.round(sec)}s`;
 type TransferConfig={universes:string[];neutralizations:string[]};
 
 // Simulation + the success gate. Alphas run across the chosen universes/neutralizations;
@@ -27,7 +28,7 @@ export function Simulation() {
   const [trunc, setTrunc] = usePersistentState("sim:trunc", 0.08);
   const [conc, setConc] = usePersistentState("sim:conc", 3);
   const [multi, setMulti] = usePersistentState("sim:multi", 10);
-  const [resourceProfile, setResourceProfile] = usePersistentState<"custom"|"economy"|"balanced"|"aggressive">("sim:resource-profile", "custom");
+  const [resourceProfile, setResourceProfile] = usePersistentState<"custom"|"economy"|"balanced"|"aggressive">("sim:resource-profile", "balanced");
   const [adaptiveOrchestration, setAdaptiveOrchestration] = usePersistentState("sim:adaptive-orchestration", true);
   const [testPeriod, setTestPeriod] = usePersistentState("sim:testperiod:v3", "P3Y0M0D");
   const [gate, setGate] = usePersistentState("sim:gate", { sharpe: 1.58, fitness: 1.0, max_turnover: 0.7, max_corr: 0.7 });
@@ -35,7 +36,7 @@ export function Simulation() {
   const [checkSub, setCheckSub] = usePersistentState("sim:checksub", false);
   // Exact simulation-cache policy is explicit: fresh BRAIN work, reuse exact hits + simulate misses,
   // or cache-only inspection with zero BRAIN calls.
-  const [cachePolicy, setCachePolicy] = usePersistentState<"fresh"|"prefer_cache"|"cache_only">("sim:cache-policy", "fresh");
+  const [cachePolicy, setCachePolicy] = usePersistentState<"fresh"|"prefer_cache"|"cache_only">("sim:cache-policy", "prefer_cache");
   const [rangeFrom, setRangeFrom] = usePersistentState("sim:rangefrom-zero-based", 0);
   const [rangeTo, setRangeTo] = usePersistentState("sim:rangeto", 0);   // 0 = to the end
   const [rnd, setRnd] = usePersistentState("sim:rnd", false);           // randomize configs before range
@@ -52,7 +53,7 @@ export function Simulation() {
   useEffect(() => { localStorage.setItem("ace2-winnertag", winnerTag); }, [winnerTag]);
 
   const [busy, setBusy] = useState(false);
-  const [prog, setProg] = useState<{ done: number; total: number; msg: string; batchTotal?:number; batchComplete?:number; batchActive?:number; batchQueued?:number; batchFailed?:number; longestActive?:number; inflightConfigs?:number; queuedConfigs?:number; workerTotal?:number; workerActive?:number; configsSucceeded?:number; configsFailed?:number; configsRetried?:number; configsRecovered?:number; throughput?:number; avgBatchSeconds?:number; effectiveBatchSize?:number; effectiveConcurrency?:number; resourceProfile?:string; throttleEvents?:number; waveCount?:number } | null>(null);
+  const [prog, setProg] = useState<{ done: number; total: number; msg: string; batchTotal?:number; batchComplete?:number; batchActive?:number; batchQueued?:number; batchFailed?:number; longestActive?:number; inflightConfigs?:number; queuedConfigs?:number; workerTotal?:number; workerActive?:number; configsSucceeded?:number; configsFailed?:number; configsRetried?:number; configsRecovered?:number; throughput?:number; avgBatchSeconds?:number; effectiveBatchSize?:number; effectiveConcurrency?:number; resourceProfile?:string; throttleEvents?:number; waveCount?:number; passedSoFar?:number; bestFitness?:number|null; bestExpr?:string; eta?:number|null; waitingLogin?:boolean } | null>(null);
   const [res, setRes] = usePersistentState<any | null>("sim:res", null);
   const [jobId, setJobId] = usePersistentState<string>("sim:job", "");
   const [estimate,setEstimate]=useState<any>(null);
@@ -135,21 +136,20 @@ export function Simulation() {
 
   // A run stopped by the session guard (expired overnight) can be resumed after login: the same
   // request is re-sent preferring exact cached results, so finished configurations are not re-run.
-  const [paused, setPaused] = usePersistentState<{ at: number; endpoint: string; payload: any; results: number } | null>("sim:paused", null);
+  // Resume is server-side: each job keeps its own request, so Resume works from any screen,
+  // after a reload, or from another browser. Finished configurations are reused, not re-run.
+  const [paused, setPaused] = useState<{ job_id: string; stopped_at: number; expressions: number; status: string } | null>(null);
+  const checkResumable = () => api.get<any>("/simulate/resumable").then((d) => setPaused(d?.available ? d : null));
+  useEffect(() => { void checkResumable(); }, []);
   async function resumePaused() {
     if (!paused) return;
-    const payload = paused.endpoint === "/simulate/run" ? { ...paused.payload, cache_policy: "prefer_cache" } : paused.payload;
     setBusy(true); setRes(null); setProg({ done: 0, total: 0, msg: "resuming…" });
-    const start = await api.post<{ job_id: string; error?: string }>(paused.endpoint, payload);
-    if (start.error || !start.job_id) { setBusy(false); return toastErr(start.error || "Could not resume."); }
-    rememberRun({ endpoint: paused.endpoint, payload: paused.payload });
+    const start = await api.post<{ job_id: string; error?: string }>(`/simulate/resume/${paused.job_id}`);
+    if (start.error || !start.job_id) { setBusy(false); setProg(null); return toastErr(start.error || "Could not resume."); }
     setPaused(null); setJobId(start.job_id); jobRef.current = start.job_id;
     window.dispatchEvent(new CustomEvent("ace-job-started", { detail: start.job_id }));
     poll(start.job_id);
   }
-  // Persisted so a run that pauses while the workspace is signed out can still be resumed after login.
-  const lastRun = useRef<{ endpoint: string; payload: any } | null>((() => { try { return JSON.parse(localStorage.getItem("ace2:sim:last-run") || "null"); } catch { return null; } })());
-  const rememberRun = (run: { endpoint: string; payload: any }) => { lastRun.current = run; try { localStorage.setItem("ace2:sim:last-run", JSON.stringify(run)); } catch { /* optional */ } };
 
   async function poll(id: string) {
     let s: any = {};
@@ -166,6 +166,7 @@ export function Simulation() {
         throughput:s.throughput_per_min, avgBatchSeconds:s.avg_batch_seconds,
         effectiveBatchSize:s.effective_batch_size, effectiveConcurrency:s.effective_concurrency,
         resourceProfile:s.resource_profile, throttleEvents:s.throttle_events, waveCount:s.wave_count,
+        passedSoFar:s.passed_so_far, bestFitness:s.best_fitness, bestExpr:s.best_expr, eta:s.eta_seconds, waitingLogin:!!s.waiting_login,
       });
       if (s.status !== "running") break;
       await new Promise((r) => setTimeout(r, 1400));
@@ -174,9 +175,9 @@ export function Simulation() {
     if (s.status === "error") return toastErr(s.error);
     if (!s.result) return;   // job vanished; nothing to show
     setRes(s.result);
-    if (s.result.stopped_reason === "session" && lastRun.current) {
-      setPaused({ at: Number(s.result.stopped_at || Date.now() / 1000), ...lastRun.current, results: Number(s.result.completed_results ?? (s.result.results || []).length) });
-      toastErr("Simulation paused: the BRAIN session expired. Log in, then press Resume — finished configurations are kept.");
+    if (s.result.stopped_reason === "session") {
+      void checkResumable();
+      toastErr("Simulation paused: no BRAIN login. Log in, then press Resume — finished configurations are kept.");
     }
     const fresh=Number(s.result.fresh_simulated ?? s.result.simulated ?? 0), reused=Number(s.result.reused ?? 0), coalesced=Number(s.result.coalesced ?? 0), misses=Number(s.result.cache_misses ?? 0);
     const detail=`${fresh} fresh BRAIN simulation${fresh===1?"":"s"}${reused?` · ${reused} reused`:""}${coalesced?` · ${coalesced} joined`:""}${misses?` · ${misses} cache miss${misses===1?"":"es"}`:""}`;
@@ -186,7 +187,7 @@ export function Simulation() {
 
   // Staged mode: ACE screens each expression on the configuration with the best track record in
   // your history, then broadens only promising ones (and tests strong negatives negated).
-  const [simMode, setSimMode] = usePersistentState<"manual" | "staged">("sim:mode", "manual");
+  const [simMode, setSimMode] = usePersistentState<"manual" | "staged">("sim:mode", "staged");
   const [stagedBudget, setStagedBudget] = usePersistentState("sim:staged-budget", 0);
   const [stagedBroaden, setStagedBroaden] = usePersistentState("sim:staged-broaden", 2);
   const [stagedBar, setStagedBar] = usePersistentState("sim:staged-bar", 1.0);
@@ -238,7 +239,7 @@ export function Simulation() {
     const body = staged ? { ...payload, ...stagedParams() } : payload;
     const start = await api.post<{ job_id: string; error?: string }>(endpoint,body);
     if (start.error || !start.job_id) { setBusy(false); return toastErr(start.error || "Could not start."); }
-    rememberRun({ endpoint, payload: body }); setPaused(null);
+    setPaused(null);
     setJobId(start.job_id);
     jobRef.current=start.job_id;
     window.dispatchEvent(new CustomEvent("ace-job-started",{detail:start.job_id}));
@@ -344,13 +345,14 @@ export function Simulation() {
           {busy ? <span className="badge ok" style={{ marginLeft: "auto" }}>running</span> : null}</div>
         {myAlphasImport?<div className="sim-import-banner"><b>My Alphas rerun</b><span>{myAlphasImport.mode==="original"?`${queue.length} own-region setting group(s) loaded. Use Batch Queue to rerun each only with settings available in its original region.`:"All imported expressions use the shared settings you choose on this screen."}</span><strong>Test period · 2 years</strong></div>:null}
         {transferStudy?<div className="cost-readout"><b>{transferStudy.mode==="regions"?"Cross-region":"D0/D1"} automatic mode · {transferStudy.contexts.length} contexts · {transferStudy.selected_field_ids.length} common fields</b><span>Choose the simulation universes and neutralizations independently below. The shared fields remain fixed.</span></div>:null}
-        {paused&&!busy?<div className="cost-readout" role="alert"><b>Paused at {new Date(paused.at*1000).toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"})}: the BRAIN session expired. {paused.results} result{paused.results===1?"":"s"} saved.</b><span>Log in from the session badge, then Resume. Finished configurations are reused from the local cache; only the rest go to BRAIN.</span><span><button className="btn sm" onClick={()=>void resumePaused()}>Resume</button> <button className="btn ghost sm" onClick={()=>setPaused(null)}>Dismiss</button></span></div>:null}
+        {paused&&!busy?<div className="cost-readout" role="alert"><b>A run stopped at {new Date(paused.stopped_at*1000).toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"})} ({paused.status === "interrupted" ? "the app restarted" : "no BRAIN login"}) · {paused.expressions} expression{paused.expressions===1?"":"s"}.</b><span>Resume finishes the remaining work. Finished configurations are reused from the local cache; only the rest go to BRAIN.</span><span><button className="btn sm" onClick={()=>void resumePaused()}>Resume</button> <button className="btn ghost sm" onClick={()=>setPaused(null)}>Dismiss</button></span></div>:null}
         {estimate?<div className="cost-readout"><b>{estimate.expressions} expressions × {transferStudy?estimate.context_configurations:`${unis.length} universes × ${neuts.length} neutralizations`} = {estimate.configurations} configurations</b><span>{estimate.new_configurations??0} not cached · {estimate.reusable??0} exact local matches · cache policy {cachePolicy.replace("_"," ")}</span></div>:null}
         <label className="fld"><span>Expressions (One Per Line — From Generation)</span>
           <textarea value={expr} onChange={(e) => setExpr(e.target.value)} style={{ minHeight: 92 }} /></label>
 
         {!transferStudy?<><label style={{ fontSize: 11, color: "var(--mut)", marginTop: 8, display: "block" }}>Universes</label><div className="dx-filters wrap">{universes.map((u) => <span key={u} className={"pill" + (unis.includes(u) ? " on" : "")} onClick={() => toggle(unis, u, setUnis)}>{u}</span>)}</div><label style={{ fontSize: 11, color: "var(--mut)" }}>Neutralizations</label><div className="dx-filters wrap">{neutOpts.map((nu) =><span key={nu} className={"pill" + (neuts.includes(nu) ? " on" : "")} onClick={() => toggle(neuts, nu, setNeuts)}>{nu}</span>)}</div></>:<><div className="transfer-config-summary"><div>{transferSettings.map(x=><button type="button" key={transferKey(x.region,x.delay)} onClick={()=>setTransferSheetOpen(true)} title={`Configure ${x.region} D${x.delay}`}><b>{x.region} D{x.delay}</b>{x.universes.length}U × {x.neutralizations.length}N <i>›</i></button>)}</div><button className="btn sm" onClick={()=>setTransferSheetOpen(true)}>Configure all markets ({transferStudy.contexts.length})</button></div>{transferSheetOpen?<div className="transfer-sheet-backdrop" onMouseDown={()=>setTransferSheetOpen(false)}><aside className="transfer-sheet" onMouseDown={e=>e.stopPropagation()}><header><div><b>Transfer simulation configurations</b><span>Select one or more universes and neutralizations for every region or delay. Choices save automatically.</span></div><button className="btn ghost sm" onClick={()=>setTransferSheetOpen(false)}>Done</button></header><div className="transfer-sim-grid">{transferStudy.contexts.map((ctx:any,i:number)=>{const key=transferKey(ctx.region,ctx.delay),choice=transferChoices[key]||{universes:[ctx.universe],neutralizations:ctx.neutralizations||[]},availableU=contextUniverses(ctx.region,ctx.delay),availableN=contextNeuts(ctx.region,ctx.delay);return <section key={key}><header><i>{i+1}</i><b>{ctx.region} · D{ctx.delay}</b><span>{choice.universes.length*choice.neutralizations.length} configs / expression</span></header><label>Universes</label><div className="sheet-select-actions"><button onClick={()=>setTransferChoices(v=>({...v,[key]:{...choice,universes:availableU}}))}>All</button><button onClick={()=>setTransferChoices(v=>({...v,[key]:{...choice,universes:[ctx.universe]}}))}>Reference only</button></div><div className="dx-filters wrap">{availableU.map(u=><span key={u} className={"pill"+(choice.universes.includes(u)?" on":"")} onClick={()=>toggleTransfer(key,"universes",u)}>{u}</span>)}</div><label>Neutralizations</label><div className="sheet-select-actions"><button onClick={()=>setTransferChoices(v=>({...v,[key]:{...choice,neutralizations:availableN}}))}>All</button></div><div className="dx-filters wrap">{availableN.map(n=><span key={n} className={"pill"+(choice.neutralizations.includes(n)?" on":"")} onClick={()=>toggleTransfer(key,"neutralizations",n)}>{n}</span>)}</div>{!availableU.length||!availableN.length?<small className="bad">Account options are unavailable for this context. Refresh the BRAIN session and reopen this sheet.</small>:null}</section>})}</div></aside></div>:null}</>}
 
+        <details className="sim-advanced"><summary>Advanced settings · decay, test period, gate, resources, tags, ranges</summary>
         <div className="simulation-parameter-grid">
           <label className="fld"><span>Decay</span><NumberInput min={0} fallback={4} value={decay} onChange={setDecay} /></label>
           <label className="fld"><span>Truncation</span><NumberInput step="0.01" min={0} fallback={0.08} value={trunc} onChange={setTrunc} /></label>
@@ -411,6 +413,8 @@ export function Simulation() {
             title="Shuffle ALL configs (expr × universe × neutralization) before applying the range — so the range is a RANDOM sample of the whole config space, not the first N in order.">Randomize configs{rnd ? " ✓" : ""}</span>
         </div>
 
+        </details>
+
         {!transferStudy ? <div className="cost-readout">
           <b>Simulation mode</b>
           <span className="dx-filters" style={{ margin: "4px 0" }}>
@@ -434,21 +438,25 @@ export function Simulation() {
           {busy ? <button className="btn ghost" onClick={stop}>Stop</button> : null}
         </div>
         {prog ? <div className="simulation-progress-card">
-          <div className="mut" style={{ fontSize: 12 }}><span className="spin" /> {prog.msg}</div>
-          {prog.batchTotal ? <div className="mut" style={{ fontSize: 11, marginTop: 5, display: "flex", gap: 10, flexWrap: "wrap" }}>
-            <span><b>{prog.batchComplete ?? 0}/{prog.batchTotal}</b> batches complete</span>
-            <span><b>{prog.batchActive ?? 0}</b> active{prog.inflightConfigs != null ? ` (${prog.inflightConfigs} sims in flight)` : ""}</span>
-            <span><b>{prog.batchQueued ?? 0}</b> queued{prog.queuedConfigs != null ? ` (${prog.queuedConfigs} sims)` : ""}</span>
-            {prog.batchFailed ? <span style={{ color: "var(--bad)" }}><b>{prog.batchFailed}</b> failed</span> : null}
-            <span><b>{prog.done}/{prog.total}</b> completed results</span>
-            {prog.longestActive ? <span title="Wall-clock time since the currently longest-running active BRAIN batch was submitted. This is not an ETA and not seconds per alpha.">longest active <b>{prog.longestActive}s</b></span> : null}
-          </div> : (prog.total ? <div className="mut" style={{ fontSize: 11, marginTop: 4 }}>{prog.done}/{prog.total} terminal configs</div> : null)}
-          {(prog.effectiveConcurrency||prog.configsRetried||prog.throughput) ? <div style={{display:"grid",gridTemplateColumns:"repeat(4,minmax(0,1fr))",gap:6,marginTop:7,fontSize:11}}>
-            <div className="panel" style={{padding:"6px 8px"}}><span className="mut">Workers</span><br/><b>{prog.workerActive??0}/{prog.workerTotal??prog.effectiveConcurrency??0}</b></div>
-            <div className="panel" style={{padding:"6px 8px"}}><span className="mut">Geometry</span><br/><b>×{prog.effectiveBatchSize??multi} · C{prog.effectiveConcurrency??conc}</b></div>
-            <div className="panel" style={{padding:"6px 8px"}}><span className="mut">Throughput</span><br/><b>{prog.throughput??0}/min</b></div>
-            <div className="panel" style={{padding:"6px 8px"}}><span className="mut">Recovery</span><br/><b>{prog.configsRetried??0}</b> retries · <b>{prog.configsRecovered??0}</b> recovered</div>
-          </div>:null}
+          <div style={{ fontSize: 12 }}>{prog.waitingLogin ? <b style={{ color: "var(--warn)" }}>Waiting for login — the run continues by itself after you log in.</b> : <><span className="spin" /> {prog.msg}</>}</div>
+          {prog.total ? <div className="hjobs-bar" style={{ marginTop: 6 }}><div style={{ width: `${Math.round(100 * prog.done / Math.max(1, prog.total))}%` }} /></div> : null}
+          <div className="mut" style={{ fontSize: 11, marginTop: 6, display: "flex", gap: 12, flexWrap: "wrap" }}>
+            {prog.total ? <span><b>{prog.done}/{prog.total}</b> done</span> : null}
+            <span><b>{prog.passedSoFar ?? 0}</b> passed</span>
+            {prog.eta ? <span>about <b>{fmtEta(prog.eta)}</b> left</span> : null}
+            {prog.bestFitness != null ? <span title={prog.bestExpr || ""}>best fitness <b>{(+prog.bestFitness).toFixed(2)}</b></span> : null}
+          </div>
+          {prog.batchTotal ? <details style={{ marginTop: 6, fontSize: 11 }}><summary className="mut">Details</summary>
+            <div className="mut" style={{ display: "flex", gap: 10, flexWrap: "wrap", marginTop: 4 }}>
+              <span><b>{prog.batchComplete ?? 0}/{prog.batchTotal}</b> batches</span>
+              <span><b>{prog.inflightConfigs ?? 0}</b> on BRAIN</span>
+              <span><b>{prog.queuedConfigs ?? 0}</b> queued</span>
+              {prog.batchFailed ? <span style={{ color: "var(--bad)" }}><b>{prog.batchFailed}</b> failed batches</span> : null}
+              <span>batch ×{prog.effectiveBatchSize ?? multi} · {prog.effectiveConcurrency ?? conc} parallel</span>
+              {prog.throughput ? <span><b>{prog.throughput}</b>/min</span> : null}
+              {prog.configsRetried ? <span><b>{prog.configsRetried}</b> retries · <b>{prog.configsRecovered ?? 0}</b> recovered</span> : null}
+              {prog.longestActive ? <span>longest batch <b>{prog.longestActive}s</b></span> : null}
+            </div></details> : null}
         </div> : null}
       </div>
 

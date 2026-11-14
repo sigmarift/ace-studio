@@ -1,8 +1,7 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 
 const PROFILE_URL = "https://support.worldquantbrain.com/hc/en-us/profiles/22502863900823";
 const DISMISSED_KEY = "ace-creator-bubble-dismissed-at";
-const QUIET_FOR_MS = 7 * 24 * 60 * 60 * 1000;
 const MESSAGES = [
   "Enjoying ACE? Read Fred’s BRAIN posts ✦",
   "Take a research break—see what Fred is exploring.",
@@ -10,19 +9,15 @@ const MESSAGES = [
 ];
 
 export function CreatorBubble() {
-  const initiallyQuiet = useMemo(() => {
-    const dismissed = Number(localStorage.getItem(DISMISSED_KEY) || 0);
-    return dismissed > 0 && Date.now() - dismissed < QUIET_FOR_MS;
-  }, []);
   const [open, setOpen] = useState(false);
   const [message, setMessage] = useState(0);
 
+  // Opens only when clicked; it no longer pops up over work on its own.
   useEffect(() => {
-    if (initiallyQuiet) return;
-    const reveal = window.setTimeout(() => setOpen(true), 2800);
+    if (!open) return;
     const rotate = window.setInterval(() => setMessage(v => (v + 1) % MESSAGES.length), 9000);
-    return () => { window.clearTimeout(reveal); window.clearInterval(rotate); };
-  }, [initiallyQuiet]);
+    return () => window.clearInterval(rotate);
+  }, [open]);
 
   function dismiss() {
     localStorage.setItem(DISMISSED_KEY, String(Date.now()));
@@ -36,7 +31,7 @@ export function CreatorBubble() {
 
   return <div className={"creator-bubble" + (open ? " open" : "")}>
     {open ? <div className="creator-speech" role="status">
-      <button className="creator-dismiss" onClick={dismiss} aria-label="Minimize creator message" title="Hide for seven days">×</button>
+      <button className="creator-dismiss" onClick={dismiss} aria-label="Minimize creator message" title="Close">×</button>
       <span className="creator-label">CREATOR CORNER</span>
       <b>{MESSAGES[message]}</b>
       <div><button onClick={visit}>View posts ↗</button><small>Fred Mwaniki</small></div>

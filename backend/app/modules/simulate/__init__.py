@@ -136,7 +136,7 @@ def run(req: SimulationReq):
             resource_profile=req.resource_profile, adaptive_orchestration=req.adaptive_orchestration,
             progress=progress, should_cancel=should_cancel)
 
-    return {"job_id": jobs.submit("simulate", task)}
+    return {"job_id": jobs.submit("simulate", task, checkpoint={"endpoint": "/simulate/run", "payload": req.model_dump()})}
 
 
 class StagedSimReq(SimulationReq):
@@ -189,7 +189,129 @@ def staged_run(req: StagedSimReq):
                                  bar_fitness=req.bar_fitness, test_negations=req.test_negations,
                                  progress=progress, should_cancel=should_cancel)
 
-    return {"job_id": jobs.submit("simulate", task)}
+    return {"job_id": jobs.submit("simulate", task, checkpoint={"endpoint": "/simulate/staged/run", "payload": req.model_dump()})}
+
+
+class OvernightReq(StagedSimReq):
+    hours: float = 8.0           # time budget; 0 = until the simulation budget is spent
+    smart_order: bool = True     # most promising candidates first (from your own history)
+    skip_dead: bool = True       # skip repeats of ideas that already failed here
+    resource_profile: str = "aggressive"
+    limit_of_multi: int = 10
+
+
+@router.post("/overnight/plan")
+def overnight_plan(req: OvernightReq):
+    """Preview what tonight's run will do: order, skipped repeats and the staged cost."""
+    from app.simulation import overnight, staged
+    p = overnight.plan(req.expressions, req.region, req.delay, skip_dead=req.skip_dead)
+    n = len(p["ordered"])
+    priors = staged.config_priors(req.region, req.delay, req.universes or ["TOP3000"], req.neutralizations or ["INDUSTRY"])
+    return {**p, "ordered": p["ordered"][:200], "candidates": n, **staged.estimate(n, len(priors), req.broaden)}
+
+
+@router.post("/overnight")
+def overnight_run(req: OvernightReq):
+    """One button: smart order, staged screening, time budget, auto-renewed session, morning report."""
+    from app.simulation import overnight, staged
+    if not req.expressions:
+        raise HTTPException(400, "No expressions to simulate.")
+    try: engine.require_session_window(600)
+    except engine.SessionExpired as e: raise HTTPException(409, str(e))
+    t = service.gate_thresholds(req.delay)
+    min_sharpe = req.min_sharpe if req.min_sharpe is not None else t["sharpe"]
+    min_fitness = req.min_fitness if req.min_fitness is not None else t["fitness"]
+
+    def task(progress, should_cancel):
+        def simulate(expressions, explicit_configs, stage, stop):
+            return service.run_simulation(
+                expressions=expressions, region=req.region, delay=req.delay, instrument=req.instrument,
+                universes=list(dict.fromkeys(c["universe"] for c in explicit_configs)),
+                neutralizations=list(dict.fromkeys(c["neutralization"] for c in explicit_configs)),
+                explicit_configs=explicit_configs, decay=req.decay, truncation=req.truncation, test_period=req.test_period,
+                pasteurization=req.pasteurization, unit_handling=req.unit_handling, nan_handling=req.nan_handling,
+                max_trade=req.max_trade, visualization=req.visualization, concurrency=req.concurrency,
+                limit_of_multi=req.limit_of_multi, max_turnover=req.max_turnover, min_sharpe=min_sharpe,
+                min_fitness=min_fitness, max_corr=req.max_corr, tag=req.tag, winner_tag=req.winner_tag,
+                winner_color=req.winner_color, tag_winners_above=req.tag_winners_above,
+                check_submission=req.check_submission, get_pnl=req.get_pnl, get_stats=req.get_stats,
+                cache_policy="prefer_cache", resource_profile=req.resource_profile,
+                adaptive_orchestration=True, progress=progress, should_cancel=stop)
+        return overnight.run_overnight(simulate=simulate, expressions=req.expressions, region=req.region, delay=req.delay,
+                                       universes=req.universes or ["TOP3000"], neutralizations=req.neutralizations or ["INDUSTRY"],
+                                       hours=req.hours, budget=req.budget, broaden=req.broaden, bar_sharpe=req.bar_sharpe,
+                                       bar_fitness=req.bar_fitness, test_negations=req.test_negations,
+                                       smart_order=req.smart_order, skip_dead=req.skip_dead,
+                                       progress=progress, should_cancel=should_cancel)
+
+    return {"job_id": jobs.submit("overnight", task, checkpoint={"endpoint": "/simulate/overnight", "payload": req.model_dump()})}
+
+
+@router.get("/report")
+def report(job_id: str = ""):
+    """Morning report for the latest overnight run (or a given job)."""
+    from app.simulation import overnight
+    return overnight.morning_report(job_id)
+
+
+_RESUMABLE_KINDS = ["simulate", "overnight"]
+
+
+def _resumable_row(db, job_id: str = ""):
+    q = db.query(M.JobRun).filter(M.JobRun.kind.in_(_RESUMABLE_KINDS))
+    if job_id:
+        return q.filter(M.JobRun.id == job_id).first()
+    for row in q.order_by(M.JobRun.created_at.desc()).limit(10).all():
+        if row.status in {"running", "queued", "cancelling"} and jobs.is_active(row.id):
+            return None                     # newest work is still running; nothing to resume
+        if row.status == "interrupted":
+            return row
+        if row.status == "cancelled":
+            try:
+                res = json.loads(row.result_json or "{}") or {}
+            except Exception:
+                res = {}
+            return row if res.get("stopped_reason") == "session" else None
+        if row.status in {"done", "error"}:
+            return None
+    return None
+
+
+@router.get("/resumable")
+def resumable():
+    """The latest simulation stopped by a session problem or a restart, if any (server-side)."""
+    with SessionLocal() as db:
+        row = _resumable_row(db)
+        if row is None:
+            return {"available": False}
+        try:
+            cp = json.loads(row.checkpoint_json or "{}")
+        except Exception:
+            cp = {}
+        if not cp.get("endpoint"):
+            return {"available": False}
+        n = len((cp.get("payload") or {}).get("expressions") or [])
+        return {"available": True, "job_id": row.id, "kind": row.kind, "status": row.status,
+                "stopped_at": row.updated_at, "endpoint": cp["endpoint"], "expressions": n, "message": row.message}
+
+
+@router.post("/resume/{job_id}")
+def resume(job_id: str):
+    """Restart a stopped simulation from its saved request; finished configurations are reused."""
+    with SessionLocal() as db:
+        row = _resumable_row(db, job_id)
+        cp = json.loads(row.checkpoint_json or "{}") if row is not None else {}
+    endpoint = cp.get("endpoint"); payload = dict(cp.get("payload") or {})
+    if not endpoint or not payload:
+        raise HTTPException(404, "Nothing to resume for this job.")
+    if endpoint == "/simulate/run":
+        payload["cache_policy"] = "prefer_cache"; payload["force_refresh"] = False
+        return run(SimulationReq(**payload))
+    if endpoint == "/simulate/staged/run":
+        return staged_run(StagedSimReq(**payload))
+    if endpoint == "/simulate/overnight":
+        return overnight_run(OvernightReq(**payload))
+    raise HTTPException(400, f"Cannot resume {endpoint}.")
 
 
 class TransferSimReq(BaseModel):

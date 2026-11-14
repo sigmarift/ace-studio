@@ -11,6 +11,9 @@ def test_session_guard_pause_is_reported_and_keep_awake_is_released(monkeypatch)
     states = iter([{"ok": True, "remaining": 5000}] + [{"ok": False, "remaining": 0}] * 50)
     monkeypatch.setattr(engine, "session_status", lambda: next(states))
     monkeypatch.setattr(J.JobManager, "_persist", lambda *a, **k: None)
+    monkeypatch.setattr(engine, "renew_session_for_job", lambda: {"state": "unavailable"})
+    monkeypatch.setattr(J, "_LOGIN_WAIT_SECONDS", 0)      # no login wait: pause as before
+    monkeypatch.setattr(J, "_session_guard", J._SessionGuard())
     manager = J.JobManager(); manager._ready = True
     done = threading.Event()
 
@@ -119,3 +122,44 @@ def test_update_check_explains_missing_feed_access(monkeypatch):
     monkeypatch.setattr(u, "_latest", missing)
     out = u.check()
     assert out["access"] is False and "cannot read the update feed" in out["error"]
+
+
+def test_job_waits_for_login_and_continues_without_resume(monkeypatch):
+    """An expired session pauses new work in place; logging in lets the same job finish."""
+    from app.core import jobs as J
+    from app.brain import engine
+    valid = threading.Event()
+    monkeypatch.setattr(engine, "session_status",
+                        lambda: {"ok": True, "remaining": 7200} if valid.is_set() else {"ok": False, "remaining": 0})
+    monkeypatch.setattr(engine, "renew_session_for_job", lambda: {"state": "biometrics"})
+    monkeypatch.setattr(J.JobManager, "_persist", lambda *a, **k: None)
+    monkeypatch.setattr(J, "_session_guard", J._SessionGuard())
+    manager = J.JobManager(); manager._ready = True
+    poller_saw = []
+
+    def work(progress, should_cancel):
+        def poll_in_flight():
+            with J.poller_thread():
+                time.sleep(.3)
+                poller_saw.append(should_cancel())      # never blocked by the login wait
+        t = threading.Thread(target=poll_in_flight); t.start()
+        stopped = should_cancel()                     # main thread: waits here for login
+        t.join()
+        return {"stopped": stopped}
+
+    jid = manager.submit("simulate", work)
+    for _ in range(40):
+        if manager._jobs[jid].get("waiting_login"):
+            break
+        time.sleep(.05)
+    assert manager._jobs[jid].get("waiting_login")
+    time.sleep(.5)
+    assert poller_saw == [False]
+    valid.set()                                       # the user logs in
+    for _ in range(200):
+        if manager._jobs[jid]["status"] != "running":
+            break
+        time.sleep(.05)
+    job = manager._jobs[jid]
+    assert job["status"] == "done" and job["result"] == {"stopped": False}
+    assert not job.get("waiting_login")

@@ -34,6 +34,7 @@ from app.core.research_policy import get_policy
 from app.experiment_core.identity import configuration_payload, trial_fingerprint
 from app.simulation import orchestration
 from app.simulation.slots import slots as brain_slots
+from app.core.jobs import poller_thread
 from app.db import models as M
 from app.generation.service import _operators_in, _fields_in, _leaf_idents  # reuse AST walkers
 
@@ -427,6 +428,12 @@ def run_simulation(*, expressions, region, delay, universes, neutralizations, de
                 "failure_summary":{},"failure_examples":{},
                 "thresholds":{"sharpe":min_sharpe,"fitness":min_fitness},"results":available,"random_seed":seed}
     s = session or engine.require_session()
+    try:
+        import os as _os
+        cap=_os.environ.get("ACE_BRAIN_SLOTS") or get_policy().get("brain_slots")
+        if cap: brain_slots.configure(int(cap))
+    except Exception:
+        pass
     plan = orchestration.resolve_resource_plan(resource_profile, requested_concurrency=concurrency,
                                                 requested_batch_size=limit_of_multi,
                                                 adaptive=adaptive_orchestration)
@@ -459,7 +466,7 @@ def run_simulation(*, expressions, region, delay, universes, neutralizations, de
         # A renewed BRAIN session replaces the shared session object; always submit with the
         # newest one so an overnight run survives a silent re-authentication.
         try:
-            return engine.session_or_none() or s
+            return engine.current_session() or s
         except Exception:
             return s
 
@@ -548,6 +555,11 @@ def run_simulation(*, expressions, region, delay, universes, neutralizations, de
         return last,attempts,recovered,throttles
 
     def simulate_batch(pair):
+        # Polling simulations already on BRAIN must continue while the job waits for login.
+        with poller_thread():
+            return _simulate_batch(pair)
+
+    def _simulate_batch(pair):
         batch_index,batch=pair
         with batch_lock:
             batch_states[batch_index]["status"]="waiting_slot"
@@ -719,6 +731,10 @@ def run_simulation(*, expressions, region, delay, universes, neutralizations, de
                 "evidence_error": r.get("evidence_error"), "alpha_id": aid}
 
     def evidence_task(x):
+        with poller_thread():
+            return _evidence_task(x)
+
+    def _evidence_task(x):
         r = fetch(x)
         try:
             return judge(r)

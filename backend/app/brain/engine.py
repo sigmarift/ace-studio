@@ -259,7 +259,7 @@ def session_logout() -> dict:
     protected = {
         "simulate", "batch-queue", "cross-region-sweep", "walk-forward",
         "evolution-study", "robustness-plan", "super-search",
-        "research-controller", "catalog-sync", "catalog-global-category",
+        "research-controller", "catalog-sync", "catalog-global-category", "overnight",
     }
     cancelled = jobs.cancel_kinds(
         protected,
@@ -308,6 +308,28 @@ def session_or_none():
         return sm.get_session(login=False)
     except sm.SessionExpired:
         return None
+
+
+def current_session():
+    """Latest session object without a network probe; used between batches of a running job."""
+    try:
+        return sm.current_session()
+    except Exception:
+        return None
+
+
+def renew_session_for_job() -> dict:
+    """Renew with the saved login if the user allows it (Settings → automatic renewal)."""
+    try:
+        from app.core.research_policy import get_policy
+        if not get_policy().get("auto_renew_session", True):
+            return {"state": "disabled"}
+    except Exception:
+        pass
+    out = sm.renew_session()
+    if out.get("state") == "done":
+        accept_authenticated_session(int(out.get("remaining") or 0))
+    return out
 
 
 def require_session():

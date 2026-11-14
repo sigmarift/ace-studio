@@ -8,8 +8,10 @@ export const ANIMATION_QUALITIES = [
 ];
 export function useAnimationQuality() {
   const [quality,setQualityState]=useState(()=>{
-    try { const value=localStorage.getItem("ace2-animation-quality");return ANIMATION_QUALITIES.some(x=>x.id===value)?value!:"balanced"; }
-    catch { return "balanced"; }
+    // Static by default: a long-running research machine should not spend GPU on decoration.
+    // A saved choice in Settings still wins.
+    try { const value=localStorage.getItem("ace2-animation-quality");return ANIMATION_QUALITIES.some(x=>x.id===value)?value!:"off"; }
+    catch { return "off"; }
   });
   useEffect(()=>{
     const sync=(e:Event)=>setQualityState((e as CustomEvent<string>).detail);

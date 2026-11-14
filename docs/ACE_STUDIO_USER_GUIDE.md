@@ -34,6 +34,14 @@ The application shell contains:
 - BRAIN account/profile access;
 - a fixed workspace area where individual screens own their own scrolling.
 
+The sidebar follows the research order: **Ideas** (Data Explorer, Template Studio, Alpha Lab, AutoPilot), **Test** (Overnight Run, Simulation) and **Review** (Results, My Alphas, Portfolio Lab). System Overview, Data Catalog, Strategy Lab, Prompt Library, Evolution Lab, SuperAlpha, Research Graph, Operator Atlas and Transfer Lab are under **Advanced**, folded by default; it opens itself when you are on one of those screens. Settings is the gear icon.
+
+The job tray in the header shows every running job with Stop. When a long job needs a BRAIN login it shows **Log in**; the job waits and continues by itself afterwards. With notifications allowed, ACE also notifies you when the tab is in the background.
+
+### Overnight Run (home screen)
+
+Paste expressions (one per line), set the hours and optional maximum simulations, pick universes and neutralizations, and press **Start overnight run**. **Preview** shows the order, the simulation estimate and which ideas will be skipped as repeats of structures that already failed in this market. The run screens each idea on your best configuration, broadens only promising ones, checks correlation for finalists, and stops softly at the time limit, collecting simulations already on BRAIN. The right side is the **morning report**: simulated, passed, pass rate, per hour, the best alphas, why the rest failed, and next steps such as loading the negated versions of strong negative alphas. If a run stopped (no login, or the app restarted) a **Resume** banner appears; Resume reuses every finished configuration.
+
 ACE tries to avoid page-level scrolling on dense research screens. Tables, catalog panels, ledgers, graphs, and long inspectors should scroll inside their own bounded workspaces.
 
 ## 3. Data Catalog

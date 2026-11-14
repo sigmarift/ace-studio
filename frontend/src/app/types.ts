@@ -8,4 +8,5 @@ export interface NavItem {
 export interface NavGroup {
   group: string;
   items: NavItem[];
+  collapsed?: boolean;   // starts folded (e.g. Advanced); the user's choice is remembered
 }

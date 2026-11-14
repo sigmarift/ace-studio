@@ -1,9 +1,19 @@
 import { useEffect, useRef, useState } from "react";
 import { cancelJob, useRecentJobs } from "../lib/jobs";
 import { useToast } from "../lib/toast";
+import { useSession } from "../lib/session";
 import "./headerjobs.css";
 
-interface Job { id: string; kind: string; status: string; message: string; total: number; done: number; }
+interface Job { id: string; kind: string; status: string; message: string; total: number; done: number; waiting_login?: boolean; passed_so_far?: number | null; }
+
+const ACTIVE = new Set(["running", "cancelling"]);
+// A desktop notification reaches the user when the tab is in the background (e.g. overnight).
+function notify(title: string, body: string) {
+  try {
+    if (typeof Notification === "undefined" || Notification.permission !== "granted" || !document.hidden) return;
+    new Notification(title, { body, tag: "ace-" + title });
+  } catch { /* optional */ }
+}
 
 const LABEL: Record<string, string> = {
   generate: "Generation", simulate: "Simulation", research: "Research", strategy: "Strategy Atlas",
@@ -12,7 +22,7 @@ const LABEL: Record<string, string> = {
   "knowledge-xregion": "Cross-region", "cross-region-sweep": "Cross-region sweep", "batch-queue": "Batch queue",
   "walk-forward": "Walk-forward", "prod-corr": "Prod-corr", correlation: "Correlation",
   "account-research-sync": "Account Metrics Sync", "my-alphas-sync": "My Alphas Sync", "catalog-sync": "Data Catalog Sync",
-  evolve: "Evolution Study", evolution: "Evolution Study",
+  evolve: "Evolution Study", evolution: "Evolution Study", overnight: "Overnight Run",
 };
 const WORDS: Record<string,string> = { ai:"AI", api:"API", llm:"LLM", pnl:"PnL", prod:"Production", corr:"Correlation", d0:"D0", d1:"D1" };
 const label = (k: string) => LABEL[k] || String(k || "background-job")
@@ -25,6 +35,8 @@ const label = (k: string) => LABEL[k] || String(k || "background-job")
 export function HeaderJobs() {
   const { toast, toastErr } = useToast();
   const { jobs } = useRecentJobs(40);
+  const { openLogin } = useSession();
+  const waitedFor = useRef<Set<string>>(new Set());
   const [open, setOpen] = useState(false);
   const prev = useRef<Record<string, string>>({});
   const seeded = useRef(false);
@@ -36,17 +48,24 @@ export function HeaderJobs() {
     if (seeded.current) {
       for (const j of list) {
         const was = prev.current[j.id];
-        if (was === "running" && j.status !== "running") {
-          if (j.status === "done") toast(`✓ ${label(j.kind)} finished.`, "ok");
-          else if (j.status === "error") toastErr(`${label(j.kind)} failed.`);
+        if (was && ACTIVE.has(was) && !ACTIVE.has(j.status)) {
+          if (j.status === "done") { toast(`✓ ${label(j.kind)} finished.`, "ok"); notify(`${label(j.kind)} finished`, j.message || ""); }
+          else if (j.status === "error") { toastErr(`${label(j.kind)} failed.`); notify(`${label(j.kind)} failed`, j.message || ""); }
         }
       }
+    }
+    for (const j of list) {
+      if (j.waiting_login && !waitedFor.current.has(j.id)) {
+        waitedFor.current.add(j.id);
+        toastErr(`${label(j.kind)} is waiting for you to log in to BRAIN.`);
+        notify("ACE Studio needs a BRAIN login", `${label(j.kind)} continues as soon as you log in.`);
+      } else if (!j.waiting_login) waitedFor.current.delete(j.id);
     }
     prev.current = Object.fromEntries(list.map((j) => [j.id, j.status]));
     seeded.current = true;
   }, [jobs]);
 
-  const runningCount = jobs.filter((j) => j.status === "running").length;
+  const runningCount = jobs.filter((j) => ACTIVE.has(j.status)).length;
 
   // Auto-open the dropdown whenever jobs are active — unless the user has closed it. When work
   // finishes (idle), reset so the next batch opens it again.
@@ -60,14 +79,15 @@ export function HeaderJobs() {
   // around the app while jobs run never dismisses the progress panel.
   const close = () => { userClosed.current = true; setOpen(false); };
 
-  const running = jobs.filter((j) => j.status === "running");
+  const running = (jobs as Job[]).filter((j) => ACTIVE.has(j.status));
+  const waiting = running.some((j) => j.waiting_login);
   const cancel=async(id:string)=>{const d=await cancelJob(id);if(d.error)toastErr(d.error);else if(d.cancelled)toast("Stopping job…","warn");};
   if (!running.length) return null;
 
   return (
     <div className="hjobs" ref={wrap}>
       <button className="hjobs-btn" onClick={() => setOpen((v) => { const nv = !v; userClosed.current = !nv; return nv; })} title={`${running.length} job(s) running`}>
-        <span className="spin" /> <b>{running.length}</b>
+        {waiting ? <b className="hjobs-wait">!</b> : <span className="spin" />} <b>{running.length}</b>
       </button>
       {open ? (
         <div className="hjobs-pop">
@@ -78,7 +98,9 @@ export function HeaderJobs() {
           {running.map((j) => (
             <div key={j.id} className="hjobs-item">
               <div className="hjobs-itemhead"><div className="hjobs-kind">{label(j.kind)}</div><button className="hjobs-stop" onClick={()=>cancel(j.id)}>Stop</button></div>
-              <div className="hjobs-msg">{j.message || "working…"}{j.total ? ` · ${j.done}/${j.total}` : ""}</div>
+              {j.waiting_login
+                ? <div className="hjobs-msg hjobs-waiting">Waiting for login — continues by itself after you log in. <button className="hjobs-stop" onClick={openLogin}>Log in</button></div>
+                : <div className="hjobs-msg">{j.message || "working…"}</div>}
               {j.total ? <div className="hjobs-bar"><div style={{ width: `${Math.round(100 * (j.done ?? 0) / Math.max(1, j.total))}%` }} /></div> : null}
             </div>
           ))}

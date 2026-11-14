@@ -23,6 +23,8 @@ A persisted session file is not equivalent to a permanent login. BRAIN remains a
 
 ACE begins authentication only after the user explicitly starts the login flow, using saved credentials or explicit email/password input. If BRAIN requires biometrics, ACE surfaces the verification URL and waits for explicit completion. Missing session files never trigger authentication automatically.
 
+**Renewal during long runs.** While a long BRAIN job (simulation, overnight run, AutoPilot, catalog sync and similar) is running, ACE renews the session with the *saved* credentials about 30 minutes before it expires. This is controlled by Settings → Workspace → "Renew the session automatically during long runs" (on by default; stored as `auto_renew_session` in `research_policy.json`). It never runs while ACE is idle, never after **Sign out & lock**, and never without saved credentials. If BRAIN requires biometrics, ACE does not prompt on its own: the job waits in place, the header shows **Log in**, and the job continues after the user completes the normal login. With renewal off, the job still waits for login instead of stopping.
+
 Re-authentication can invalidate the currently active BRAIN session, so ACE warns when a background task is running.
 
 ## Sign out, lock, and renewal

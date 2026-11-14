@@ -461,6 +461,54 @@ def complete_login() -> dict:
                 "message": "Biometrics not complete yet. Finish in the browser, then retry."}
 
 
+def current_session():
+    """The in-memory session object, without any network probe (None when signed out)."""
+    if _state.get("signed_out"):
+        return None
+    return _state.get("session")
+
+
+def renew_session() -> dict:
+    """Re-authenticate with the SAVED credentials, used only to keep a running job alive.
+
+    Callers (the job runner) invoke this only while long BRAIN work is active and the user has
+    enabled automatic renewal.  It never runs after an explicit sign-out and never prompts.
+    Returns {"state": "done"|"biometrics"|"unavailable"|"error", ...}.  For "biometrics" the
+    pending login is kept so the normal Finish login button completes it.
+    """
+    import platform_log as plog
+    if _state.get("signed_out"):
+        return {"state": "unavailable", "message": "Signed out by the user."}
+    if not _have_credentials():
+        return {"state": "unavailable", "message": "No saved BRAIN login."}
+    if not _login_lock.acquire(timeout=5):
+        return {"state": "error", "message": "Another login is in progress."}
+    try:
+        try:
+            s = ace.SingleSession()
+            s.auth = ace.get_credentials()
+            r = s.post(ace.brain_api_url + "/authentication", timeout=LOGIN_REQUEST_TIMEOUT)
+        except Exception as e:  # noqa: BLE001
+            return {"state": "error", "message": f"Could not reach BRAIN: {e}"}
+        if r.status_code // 100 == 2:
+            _save_pkl(s)
+            state, remaining = _probe(s, retries=1, timeout=UI_PROBE_TIMEOUT)
+            if state != VALID:
+                remaining = 3600
+            _adopt_session(s, remaining)
+            plog.info("session", f"Session renewed automatically for a running job ({format_time(remaining)}).")
+            return {"state": "done", "remaining": remaining}
+        if r.status_code == 401 and r.headers.get("WWW-Authenticate") == "persona":
+            location = urljoin(r.url, r.headers["Location"])
+            _pending["session"] = s
+            _pending["location"] = location
+            plog.warn("session", "Session renewal needs biometrics — finish it, then click Finish login.")
+            return {"state": "biometrics", "url": location}
+        return {"state": "error", "message": f"Renewal refused (status {r.status_code})."}
+    finally:
+        _login_lock.release()
+
+
 def soft_reset() -> dict:
     """Drop the in-memory session and any half-finished login, then reload from the
     pkl on disk. Fixes a stuck/stale session WITHOUT restarting the process."""

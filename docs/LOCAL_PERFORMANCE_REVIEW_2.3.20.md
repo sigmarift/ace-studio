@@ -2,7 +2,7 @@
 
 This review concerns local startup, rendering, memory, serialization and SQLite work. It does not claim to reduce BRAIN's response times. Findings are based on the imported v2.3.20 source and local build/startup checks, not a before-and-after performance benchmark.
 
-The first five priorities below are implemented in [v2.3.21](RELEASE_2.3.21.md). Relocating existing user databases remains a separate, explicit migration decision.
+The first five priorities below are implemented in [v2.3.21](CHANGELOG.md). Relocating existing user databases remains a separate, explicit migration decision.
 
 ## What the upgrade already improves
 

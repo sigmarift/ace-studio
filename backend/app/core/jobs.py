@@ -16,7 +16,7 @@ import uuid
 
 _MEMORY_JOB_LIMIT = 64
 _PROTECTED_KINDS = {"simulate", "batch-queue", "cross-region-sweep", "walk-forward", "evolution-study", "robustness-plan",
-                    "super-search", "research-controller", "catalog-sync", "catalog-global-category", "autopilot"}
+                    "super-search", "research-controller", "catalog-sync", "catalog-global-category", "autopilot", "overnight"}
 
 
 class _KeepAwake:
@@ -60,6 +60,59 @@ class _KeepAwake:
 
 
 _keep_awake = _KeepAwake()
+
+
+# How long a job waits in place for the user to log in before it pauses for a manual Resume.
+_LOGIN_WAIT_SECONDS = max(0, int(__import__("os").environ.get("ACE_LOGIN_WAIT_SECONDS", str(12 * 3600)) or 0))
+_RENEW_AHEAD_SECONDS = 1800      # try a silent renewal this long before expiry
+_RESERVE_SECONDS = 600           # below this no new BRAIN work starts until the session is renewed
+_tls = threading.local()
+
+
+class poller_thread:
+    """Mark the current thread as polling BRAIN work that is already running.
+
+    While a job waits for login, its main thread stops starting new work, but threads that only
+    poll simulations already on BRAIN keep going so their results are not lost.
+    """
+
+    def __enter__(self):
+        self._prev = getattr(_tls, "poller", False); _tls.poller = True
+        return self
+
+    def __exit__(self, *exc):
+        _tls.poller = self._prev
+        return False
+
+
+class _SessionGuard:
+    """Shared by all jobs: renews once (single-flight, with cooldown) instead of once per job."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock(); self.last_attempt = 0.0; self.last: dict = {}
+
+    def check(self) -> dict:
+        from app.brain import engine
+        state = engine.session_status()
+        ok = bool(state.get("ok")); remaining = int(state.get("remaining") or 0)
+        if ok and remaining >= _RENEW_AHEAD_SECONDS:
+            return {"needs_login": False, "remaining": remaining}
+        if time.monotonic() - self.last_attempt >= 300 and self._lock.acquire(blocking=False):
+            try:
+                self.last_attempt = time.monotonic()
+                try:
+                    self.last = engine.renew_session_for_job() or {}
+                except Exception as exc:  # noqa: BLE001
+                    self.last = {"state": "error", "message": str(exc)[:200]}
+            finally:
+                self._lock.release()
+            if self.last.get("state") == "done":
+                return {"needs_login": False, "renewed": True, "remaining": int(self.last.get("remaining") or 0)}
+        return {"needs_login": (not ok) or remaining < _RESERVE_SECONDS, "remaining": remaining,
+                "ok": ok, "renewal": dict(self.last)}
+
+
+_session_guard = _SessionGuard()
 
 
 class _JobWriter:
@@ -238,7 +291,8 @@ class JobManager:
                                 "batch_total","batch_complete","batch_active","batch_queued","batch_failed","longest_active_seconds",
                                 "inflight_configs","queued_configs","worker_total","worker_active","configs_succeeded","configs_failed","configs_retried","configs_recovered",
                                 "throughput_per_min","avg_batch_seconds","effective_batch_size","effective_concurrency","resource_profile","throttle_events","wave_count","retry_limit",
-                                "run_id","configuration_budget","configurations_reserved","autopilot_stage","sample","sample_candidates","strategy_allocation","proposal_count","validated_count","survivor_count"}:job[key]=value
+                                "run_id","configuration_budget","configurations_reserved","autopilot_stage","sample","sample_candidates","strategy_allocation","proposal_count","validated_count","survivor_count",
+                                "passed_so_far","best_fitness","best_expr","eta_seconds","brain_slots"}:job[key]=value
                 if log is not None:
                     job["log"].append({"t":time.time(),"msg":str(log)[:500]});job["log"][:]=job["log"][-_LOG_LIMIT:]
                 snapshot={"message":job.get("message", ""),"total":job.get("total",0),"done":job.get("done",0),"status":job.get("status","running")}
@@ -268,18 +322,59 @@ class JobManager:
                 last_session_check=[0.0]; protected=kind in _PROTECTED_KINDS
                 if protected:
                     _keep_awake.acquire(); held_awake[0]=True
-                def guarded_cancel():
-                    if protected and not ev.is_set() and time.time()-last_session_check[0]>=15:
-                        last_session_check[0]=time.time()
+                login_ok=threading.Event(); login_ok.set(); checker=threading.Lock()
+
+                def wait_for_login(state):
+                    """Pause new work in place until the session is valid again (no Resume needed)."""
+                    renewal=state.get("renewal") or {}
+                    why=("needs biometrics to renew" if renewal.get("state")=="biometrics"
+                         else "expired" if not state.get("ok") else "has under 10 minutes left")
+                    stamp=time.strftime("%H:%M")
+                    with self._lock:job["waiting_login"]=True;job["waiting_since"]=time.time()
+                    progress(message=f"Waiting for login since {stamp}: the BRAIN session {why}. "
+                                     "Log in and this job continues automatically.",
+                             log=f"session guard: waiting for login ({why})",phase="waiting_login")
+                    deadline=time.monotonic()+_LOGIN_WAIT_SECONDS
+                    while not ev.is_set():
+                        if time.monotonic()>=deadline:
+                            with self._lock:job["stop_reason"]="session";job["stopped_at"]=time.time()
+                            ev.set()
+                            progress(message=f"Paused at {time.strftime('%H:%M')}: no login after waiting. "
+                                             "Log in, then Resume to finish the remaining work.",
+                                     log="session guard stopped this job after the login wait")
+                            break
+                        ev.wait(min(5.0,max(0.05,deadline-time.monotonic())))
+                        if ev.is_set():break
                         try:
-                            from app.brain.engine import session_status
-                            state=session_status()
-                            if not state.get("ok") or int(state.get("remaining") or 0)<600:
-                                stamp=time.strftime("%H:%M")
-                                with self._lock:job["stop_reason"]="session";job["stopped_at"]=time.time()
-                                ev.set();progress(message=f"Paused at {stamp}: the BRAIN session expired or has under 10 minutes left. Log in, then Resume to finish the remaining work.",
-                                                  log="session guard stopped this job below the 10-minute reserve")
-                        except Exception:pass
+                            if not _session_guard.check().get("needs_login"):
+                                progress(message="Login confirmed — continuing.",log="session valid again; job continues",phase="resumed")
+                                break
+                        except Exception:
+                            pass
+                    with self._lock:job["waiting_login"]=False
+
+                def guarded_cancel():
+                    if protected and not ev.is_set():
+                        if not login_ok.is_set():
+                            if getattr(_tls,"poller",False):
+                                return ev.is_set()
+                            while not login_ok.is_set() and not ev.is_set():
+                                login_ok.wait(1)
+                            return ev.is_set()
+                        if time.time()-last_session_check[0]>=15 and checker.acquire(blocking=False):
+                            try:
+                                last_session_check[0]=time.time()
+                                state=_session_guard.check()
+                                if state.get("renewed"):
+                                    progress(log="BRAIN session renewed automatically")
+                                if state.get("needs_login") and not getattr(_tls,"poller",False):
+                                    login_ok.clear()
+                                    try:wait_for_login(state)
+                                    finally:login_ok.set()
+                            except Exception:
+                                login_ok.set()
+                            finally:
+                                checker.release()
                     return ev.is_set()
                 res=fn(progress,guarded_cancel)
                 if job.get("stop_reason") and isinstance(res,dict):
@@ -360,7 +455,15 @@ class JobManager:
                 items=[{"id":r.id,"trace_id":r.trace_id,"kind":r.kind,"status":r.status,"message":r.message,"total":r.total,"done":r.done,"created":r.created_at} for r in rows]
         except Exception:
             with self._lock:items=[{"id":j["id"],"kind":j["kind"],"status":j["status"],"message":j.get("message",""),"total":j.get("total",0),"done":j.get("done",0),"created":j.get("created",0)} for j in self._jobs.values()]
-        items.sort(key=lambda j:(j["status"] not in {"running","queued"},-j["created"]));return items[:limit]
+        # Running jobs: show live in-memory progress (durable rows lag by the writer interval).
+        with self._lock:
+            live={jid:j for jid,j in self._jobs.items() if j.get("status") in {"running","cancelling"}}
+            for it in items:
+                j=live.get(it["id"])
+                if j:
+                    it.update(status=j.get("status"),message=j.get("message",""),total=j.get("total",0),done=j.get("done",0),
+                              waiting_login=bool(j.get("waiting_login")),passed_so_far=j.get("passed_so_far"),eta_seconds=j.get("eta_seconds"))
+        items.sort(key=lambda j:(j["status"] not in {"running","queued","cancelling"},-j["created"]));return items[:limit]
 
     def cancel(self,jid:str)->bool:
         with self._lock:

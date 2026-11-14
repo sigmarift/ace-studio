@@ -4,6 +4,7 @@ import { api } from "./api";
 export interface AceJob {
   id:string; trace_id?:string; kind:string; status:string; message?:string;
   total?:number; done?:number; result?:any; error?:string|null; created?:number;
+  waiting_login?:boolean; passed_so_far?:number|null; eta_seconds?:number|null;
 }
 export const terminal=(s?:string)=>["done","error","failed","cancelled","interrupted"].includes(String(s||""));
 

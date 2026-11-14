@@ -14,7 +14,7 @@ def test_fresh_simulation_start_skips_exact_cache_scan(monkeypatch):
 
     monkeypatch.setattr(mod.service, "estimate_exact_cache", forbidden_cache)
     monkeypatch.setattr(mod.engine, "require_session_window", lambda *_a, **_k: calls.__setitem__("session", calls["session"] + 1))
-    monkeypatch.setattr(mod.jobs, "submit", lambda kind, fn: (calls.__setitem__("submit", calls["submit"] + 1) or "perf-job"))
+    monkeypatch.setattr(mod.jobs, "submit", lambda kind, fn, **_k: (calls.__setitem__("submit", calls["submit"] + 1) or "perf-job"))
 
     req = mod.SimulationReq(expressions=["rank(field_a)"], cache_policy="fresh")
     out = mod.run(req)

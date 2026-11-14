@@ -16,40 +16,35 @@ router = APIRouter()
 
 # groups the sidebar renders, in order. `ready=False` screens show a "coming soon"
 # placeholder until their module lands in a later phase.
+# Four steps in the order research happens. Everything else lives under Advanced, collapsed
+# by default, so the sidebar shows the workflow rather than every tool. Settings is the gear icon.
 NAV = [
-    {"group": "Overview", "items": [
-        {"id": "command", "path": "/", "label": "System Overview", "icon": "grid", "ready": True},
-    ]},
-    {"group": "Research", "items": [
-        {"id": "catalog", "path": "/catalog", "label": "Data Catalog", "icon": "catalog", "ready": True},
+    {"group": "Ideas", "items": [
         {"id": "data", "path": "/data", "label": "Data Explorer", "icon": "database", "ready": True},
-        # Strategy Lab absorbs the old Knowledge Graph + Strategy Atlas: semantic + AI per-field
-        # hypotheses/operators, composed straight into Alpha Lab.
-        {"id": "strategies", "path": "/strategies", "label": "Strategy Lab", "icon": "share", "ready": True},
-        {"id": "prompts", "path": "/prompts", "label": "Prompt Library", "icon": "bookmark", "ready": True},
-    ]},
-    {"group": "Build", "items": [
         {"id": "templates", "path": "/templates", "label": "Template Studio", "icon": "layout", "ready": True},
-        # Research Lab merged into this unified workspace: hypotheses/papers -> composed instruction
-        # -> validated alphas, all in one screen.
         {"id": "generate", "path": "/generate", "label": "Alpha Lab", "icon": "flask", "ready": True},
         {"id": "autopilot", "path": "/autopilot", "label": "AutoPilot", "icon": "flask", "ready": True},
     ]},
-    {"group": "Run", "items": [
+    {"group": "Test", "items": [
+        {"id": "overnight", "path": "/", "label": "Overnight Run", "icon": "play", "ready": True},
         {"id": "simulate", "path": "/simulate", "label": "Simulation", "icon": "play", "ready": True},
+    ]},
+    {"group": "Review", "items": [
+        {"id": "results", "path": "/results", "label": "Results", "icon": "chart", "ready": True},
+        {"id": "account", "path": "/my-alphas", "label": "My Alphas", "icon": "footprint", "ready": True},
+        {"id": "portfolio", "path": "/portfolio", "label": "Portfolio Lab", "icon": "network", "ready": True},
+    ]},
+    {"group": "Advanced", "collapsed": True, "items": [
+        {"id": "command", "path": "/overview", "label": "System Overview", "icon": "grid", "ready": True},
+        {"id": "catalog", "path": "/catalog", "label": "Data Catalog", "icon": "catalog", "ready": True},
+        {"id": "strategies", "path": "/strategies", "label": "Strategy Lab", "icon": "share", "ready": True},
+        {"id": "prompts", "path": "/prompts", "label": "Prompt Library", "icon": "bookmark", "ready": True},
         {"id": "evolution", "path": "/evolution", "label": "Evolution Lab", "icon": "diff", "ready": True},
         {"id": "super", "path": "/super", "label": "SuperAlpha", "icon": "star", "ready": True},
-    ]},
-    {"group": "Analyse", "items": [
         {"id": "graph", "path": "/graph", "label": "Research Graph", "icon": "share", "ready": True},
-        {"id": "results", "path": "/results", "label": "Results & Analytics", "icon": "chart", "ready": True},
-        {"id": "portfolio", "path": "/portfolio", "label": "Portfolio Lab", "icon": "network", "ready": True},
-        {"id": "account", "path": "/my-alphas", "label": "My Alphas", "icon": "footprint", "ready": True},
         {"id": "operators", "path": "/operators", "label": "Operator Atlas", "icon": "list", "ready": True},
         {"id": "regions", "path": "/regions", "label": "Transfer Lab", "icon": "globe", "ready": True},
     ]},
-    # Settings lives on the header (gear icon) and Success is reached from there — neither clutters
-    # the sidebar. Their routes still exist; they are just not sidebar entries.
 ]
 
 

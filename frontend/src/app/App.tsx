@@ -10,7 +10,6 @@ import { ResearchProvider } from "../lib/store";
 import { ToastProvider } from "../lib/toast";
 import { SessionProvider, useSession } from "../lib/session";
 import { AuthLanding, LoginGate } from "./LoginGate";
-import { DailyQuote } from "./DailyQuote";
 import { api } from "../lib/api";
 import { useButtonBusyFeedback } from "../lib/useButtonBusyFeedback";
 import type { NavGroup } from "./types";
@@ -36,10 +35,12 @@ const StrategyLab = lazy(() => import("../features/strategy/StrategyLab").then(m
 const TemplateStudio = lazy(() => import("../features/templates/TemplateStudio").then(m => ({ default: m.TemplateStudio })));
 const CatalogSync = lazy(() => import("../features/catalog/CatalogSync").then(m => ({ default: m.CatalogSync })));
 const MyAlphas = lazy(() => import("../features/account/MyAlphas").then(m => ({ default: m.MyAlphas })));
+const Overnight = lazy(() => import("../features/overnight/Overnight").then(m => ({ default: m.Overnight })));
 const RegionAtlas = lazy(() => import("../features/regions/RegionAtlas").then(m => ({ default: m.RegionAtlas })));
 
 const SCREENS: Record<string, ComponentType> = {
-  "/": CommandCenter,
+  "/": Overnight,
+  "/overview": CommandCenter,
   "/data": DataExplorer,
   "/catalog": CatalogSync,
   "/my-alphas": MyAlphas,
@@ -116,7 +117,6 @@ const WorkspaceShell = memo(function WorkspaceShell() {
         <Sidebar nav={nav} />
         <div className="shell-main">
           <Header nav={nav} />
-          <DailyQuote />
           {/* This modal is now renewal-only. A missing session unmounts the shell entirely. */}
           <LoginGate />
           <main className="shell-content">
@@ -133,7 +133,8 @@ const WorkspaceShell = memo(function WorkspaceShell() {
                   );
                 })}
                 <Route path="/forge" element={<AutoPilot />} />
-                <Route path="/" element={<CommandCenter />} />
+                <Route path="/" element={<Overnight />} />
+                <Route path="/overview" element={<CommandCenter />} />
                 <Route path="/settings" element={<Settings />} />
                 <Route path="*" element={<Placeholder title="Not found" ready={false} />} />
               </Routes></Suspense>

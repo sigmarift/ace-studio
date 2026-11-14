@@ -88,6 +88,9 @@
   color: var(--mut-2); margin: 15px 18px 5px; font:700 9px var(--mono);
 }
 .sidebar-nav > div:first-child .nav-group-label { margin-top: 4px; }
+.nav-group-toggle { display: flex; width: calc(100% - 36px); align-items: center; justify-content: space-between;
+  background: none; border: 0; padding: 0; cursor: pointer; text-align: left; }
+.nav-group-toggle:hover { color: var(--fg); }
 .nav-link {
   position: relative;
   display: flex; align-items: center; gap: 11px;
