@@ -7,6 +7,7 @@ endpoints can restart them from their own checkpoints.
 """
 from __future__ import annotations
 
+import atexit
 import json
 import threading
 import time
@@ -59,6 +60,111 @@ class _KeepAwake:
 
 
 _keep_awake = _KeepAwake()
+
+
+class _JobWriter:
+    """One background thread owns every job progress/event write.
+
+    Job workers used to open their own SQLite write transaction for each progress snapshot and
+    event, so several busy jobs competed for SQLite's single writer lock (up to the 30 s busy
+    timeout each).  Now workers only append to an in-memory buffer; this thread merges snapshots
+    per job and commits everything in one short transaction every ``interval`` seconds.  Event
+    sequence numbers are counted in memory (one lookup per job, ever).
+    """
+
+    def __init__(self, interval: float = 0.25) -> None:
+        self.interval = interval
+        self._cond = threading.Condition()
+        self._fields: dict[str, dict] = {}
+        self._events: list[tuple] = []
+        self._seq: dict[str, int] = {}
+        self._queued = 0
+        self._written = 0
+        self._thread: threading.Thread | None = None
+
+    def put(self, jid: str, fields: dict, event: tuple | None) -> None:
+        now = time.time()
+        with self._cond:
+            merged = self._fields.setdefault(jid, {})
+            merged.update(fields)
+            merged["updated_at"] = now; merged["heartbeat_at"] = now
+            if event is not None:
+                self._events.append((jid, *event, now))
+            self._queued += 1
+            if self._thread is None or not self._thread.is_alive():
+                self._thread = threading.Thread(target=self._loop, daemon=True, name="ace-job-writer")
+                self._thread.start()
+            self._cond.notify_all()
+
+    def flush(self, timeout: float = 10.0) -> bool:
+        """Block until everything queued before this call is committed (or ``timeout``)."""
+        with self._cond:
+            target = self._queued
+            end = time.monotonic() + timeout
+            while self._written < target:
+                left = end - time.monotonic()
+                if left <= 0:
+                    return False
+                self._cond.wait(timeout=min(left, self.interval))
+            return True
+
+    def _loop(self) -> None:
+        idle = 0
+        while True:
+            with self._cond:
+                if not self._fields and not self._events:
+                    self._cond.wait(timeout=5)
+                    if not self._fields and not self._events:
+                        idle += 1
+                        if idle >= 6:            # exit after ~30 s idle; restarted on demand
+                            self._thread = None
+                            return
+                        continue
+                idle = 0
+            time.sleep(self.interval)            # coalesce a burst into one transaction
+            with self._cond:
+                fields, self._fields = self._fields, {}
+                events, self._events = self._events, []
+                upto = self._queued
+            try:
+                self._write(fields, events)
+            except Exception:
+                # Keep the data and retry next cycle (e.g. a long external reader).
+                with self._cond:
+                    for jid, f in fields.items():
+                        self._fields[jid] = {**f, **self._fields.get(jid, {})}
+                    self._events[:0] = events
+                time.sleep(1.0)
+                continue
+            with self._cond:
+                self._written = max(self._written, upto)
+                self._cond.notify_all()
+
+    def _write(self, fields: dict[str, dict], events: list[tuple]) -> None:
+        from app.db.base import SessionLocal
+        from app.db import models as M
+        with SessionLocal() as db:
+            for jid, f in fields.items():
+                row = db.get(M.JobRun, jid)
+                if row is None:
+                    continue
+                for k, v in f.items():
+                    if hasattr(row, k):
+                        setattr(row, k, v)
+            for jid, level, event_type, payload_json, created in events:
+                if jid not in self._seq:
+                    last = db.query(M.JobEvent.seq).filter_by(job_id=jid).order_by(M.JobEvent.seq.desc()).first()
+                    self._seq[jid] = int(last[0]) if last else 0
+                self._seq[jid] += 1
+                db.add(M.JobEvent(job_id=jid, seq=self._seq[jid], level=level, event_type=event_type,
+                                  payload_json=payload_json, created_at=created))
+            db.commit()
+        if len(self._seq) > 512:
+            self._seq.clear()
+
+
+_writer = _JobWriter()
+atexit.register(lambda: _writer.flush(timeout=3))
 _LOG_LIMIT = 100
 _SNAPSHOT_INTERVAL = 1.5
 _EVENT_INTERVAL = 5.0
@@ -97,21 +203,13 @@ class JobManager:
     def _next_seq(db,M,jid):
         row=db.query(M.JobEvent).filter_by(job_id=jid).order_by(M.JobEvent.seq.desc()).first(); return int(row.seq+1 if row else 1)
 
-    def _persist(self,jid:str,*,event_type:str|None=None,level="info",payload:dict|None=None,**fields):
+    def _persist(self,jid:str,*,event_type:str|None=None,level="info",payload:dict|None=None,sync:bool=False,**fields):
+        """Queue a durable job update for the single writer thread (never blocks on SQLite)."""
         self._db_ready()
         try:
-            from app.db.base import SessionLocal
-            from app.db import models as M
-            with SessionLocal() as db:
-                row=db.get(M.JobRun,jid)
-                if row:
-                    for k,v in fields.items():
-                        if hasattr(row,k):setattr(row,k,v)
-                    row.updated_at=time.time();row.heartbeat_at=time.time()
-                if event_type:
-                    db.add(M.JobEvent(job_id=jid,seq=self._next_seq(db,M,jid),level=level,event_type=event_type,
-                                      payload_json=json.dumps(payload or {},default=str)))
-                db.commit()
+            event=(level,event_type,json.dumps(payload or {},default=str)) if event_type else None
+            _writer.put(jid,fields,event)
+            if sync:_writer.flush()
         except Exception:
             pass
 
@@ -187,11 +285,11 @@ class JobManager:
                 if job.get("stop_reason") and isinstance(res,dict):
                     res={**res,"stopped_reason":job["stop_reason"],"stopped_at":job.get("stopped_at")}
                 with self._lock:job["status"]="cancelled" if ev.is_set() else "done";job["result"]=res
-                self._persist(jid,event_type=job["status"],payload={"result":res},status=job["status"],result_json=json.dumps(res,default=str))
+                self._persist(jid,event_type=job["status"],payload={"result":res},status=job["status"],result_json=json.dumps(res,default=str),sync=True)
             except Exception as e:
                 tr=traceback.format_exc()
                 with self._lock:job["status"]="error";job["error"]=str(e) or e.__class__.__name__;job["trace"]=tr
-                self._persist(jid,event_type="error",level="error",payload={"error":job["error"]},status="error",error=job["error"])
+                self._persist(jid,event_type="error",level="error",payload={"error":job["error"]},status="error",error=job["error"],sync=True)
             finally:
                 if held_awake[0]:
                     _keep_awake.release()

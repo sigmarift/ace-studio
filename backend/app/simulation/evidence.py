@@ -7,7 +7,13 @@ import pandas as pd
 
 def fetch_evidence(session, alpha_id, simulate_data, *, base_url, get_pnl=False,
                    get_stats=False, check_submission=False, should_cancel=lambda: False,
-                   max_seconds=90):
+                   max_seconds=90, check_submission_if=None):
+    """Fetch IS metrics plus optional PnL/yearly stats/submission check.
+
+    ``check_submission_if(metrics)`` limits the costly submission/correlation check to alphas
+    worth checking (finalists).  When it returns False the check is skipped and
+    ``submission_checked`` is False on the result.
+    """
     result = dict(alpha_id=alpha_id, simulate_data=simulate_data, is_stats=None,
                   is_tests=None, pnl=None, stats=None, train=None, test=None)
     deadline = time.monotonic() + max_seconds
@@ -64,7 +70,15 @@ def fetch_evidence(session, alpha_id, simulate_data, *, base_url, get_pnl=False,
             result['pnl']=records('pnl')
         if get_stats:
             result['stats']=records('yearly-stats')
-        if check_submission:
+        wants_check = bool(check_submission)
+        if wants_check and check_submission_if is not None:
+            try:
+                wants_check = bool(check_submission_if(metrics))
+            except Exception:
+                wants_check = True
+        if check_submission and not wants_check:
+            result['submission_checked']=False
+        if wants_check:
             result['is_tests']=pd.DataFrame((load(f'/alphas/{alpha_id}/check').get('is') or {}).get('checks') or [])
             result['submission_checked']=True
     except Exception as exc:

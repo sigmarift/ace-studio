@@ -154,6 +154,8 @@ def test_run_simulation_defaults_to_fresh_brain_work(monkeypatch):
     monkeypatch.setattr(sim.xrepo,"cached_trial",cached)
     monkeypatch.setattr(sim.xrepo,"acquire_lease",lambda *a,**k:True)
     monkeypatch.setattr(sim.xrepo,"release_lease",lambda *a,**k:None)
+    monkeypatch.setattr(sim.xrepo,"release_leases",lambda *a,**k:None)
+    monkeypatch.setattr(sim.xrepo,"acquire_leases",lambda *a,**k:set(a[0]))
     monkeypatch.setattr(sim.xrepo,"record_trial",lambda *a,**k:"trial-1")
     monkeypatch.setattr(sim.engine,"require_session",lambda:object())
     monkeypatch.setattr(sim.engine,"current_trace_id",lambda:"0123456789abcdef")
@@ -229,6 +231,8 @@ def test_parallel_simulation_progress_is_aggregate_and_monotonic(monkeypatch):
     monkeypatch.setattr(sim, "get_policy", lambda: {"exact_cache": True})
     monkeypatch.setattr(sim.xrepo, "acquire_lease", lambda *a, **k: True)
     monkeypatch.setattr(sim.xrepo, "release_lease", lambda *a, **k: None)
+    monkeypatch.setattr(sim.xrepo, "release_leases", lambda *a, **k: None)
+    monkeypatch.setattr(sim.xrepo, "acquire_leases", lambda *a, **k: set(a[0]))
     monkeypatch.setattr(sim.xrepo, "record_trial", lambda *a, **k: "trial")
     monkeypatch.setattr(sim.engine, "require_session", lambda: object())
     monkeypatch.setattr(sim.engine, "current_trace_id", lambda: "trace-progress")
@@ -284,8 +288,8 @@ def test_parallel_simulation_progress_is_aggregate_and_monotonic(monkeypatch):
     assert max(completes) == 2
     assert any(int(e.get("longest_active_seconds") or 0) == 120 for e in aggregate)
     assert any(int(e.get("inflight_configs") or 0) > 0 for e in aggregate)
-    assert any("simulations in flight" in str(e.get("message", "")) for e in aggregate)
-    assert any("completed results" in str(e.get("message", "")) for e in aggregate)
+    assert any(" running" in str(e.get("message", "")) for e in aggregate)
+    assert any(" passed" in str(e.get("message", "")) for e in aggregate)
 
 
 def test_mcts_is_cycle_safe_for_inverse_neighbor_graph():

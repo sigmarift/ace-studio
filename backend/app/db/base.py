@@ -43,12 +43,22 @@ engine = create_engine(
 SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False, future=True)
 
 
+_wal_ready = False
+
+
 @event.listens_for(engine, "connect")
 def _sqlite_pragmas(dbapi_connection, _connection_record):
-    """Apply bounded, concurrency-friendly SQLite settings to every connection."""
+    """Apply bounded, concurrency-friendly SQLite settings to every connection.
+
+    ``journal_mode=WAL`` is stored in the database file itself, so it is set once per process
+    rather than on every short-lived connection (changing journal mode needs a lock).
+    """
+    global _wal_ready
     cursor = dbapi_connection.cursor()
     try:
-        cursor.execute("PRAGMA journal_mode=WAL")
+        if not _wal_ready:
+            cursor.execute("PRAGMA journal_mode=WAL")
+            _wal_ready = True
         cursor.execute("PRAGMA synchronous=NORMAL")
         cursor.execute(f"PRAGMA busy_timeout={_BUSY_MS}")
         cursor.execute("PRAGMA foreign_keys=ON")

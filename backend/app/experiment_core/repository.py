@@ -449,6 +449,60 @@ def acquire_lease(fingerprint: str, owner: str, ttl_seconds: int = 900) -> bool:
             db.rollback();return False
 
 
+def acquire_leases(fingerprints: list[str], owner: str, ttl_seconds: int = 900) -> set[str]:
+    """Acquire many evaluation leases in one short write transaction.
+
+    Same rules as :func:`acquire_lease` (expired, self-owned or dead-owner leases are reclaimed),
+    but a 5,000-configuration run takes one writer transaction instead of 5,000.  Returns the
+    fingerprints now owned by ``owner``; the caller handles the rest individually.
+    """
+    wanted=list(dict.fromkeys(str(f) for f in fingerprints if f))
+    if not wanted:
+        return set()
+    now=time.time(); expires=now+max(30,int(ttl_seconds))
+    got: set[str] = set()
+    with SessionLocal() as db:
+        existing: dict[str,M.EvaluationLease] = {}
+        for start in range(0,len(wanted),500):
+            chunk=wanted[start:start+500]
+            for row in db.query(M.EvaluationLease).filter(M.EvaluationLease.fingerprint.in_(chunk)).all():
+                existing[row.fingerprint]=row
+        traces={str(r.owner_job_id or "") for r in existing.values()
+                if re.fullmatch(r"[0-9a-f]{16}",str(r.owner_job_id or "")) and r.owner_job_id != owner}
+        live_traces: set[str] = set()
+        trace_list=list(traces)
+        for start in range(0,len(trace_list),500):
+            chunk=trace_list[start:start+500]
+            for (trace,) in db.query(M.JobRun.trace_id).filter(M.JobRun.trace_id.in_(chunk),
+                                                              M.JobRun.status.in_(["queued","running","cancelling"])).all():
+                live_traces.add(str(trace))
+        for fp in wanted:
+            row=existing.get(fp)
+            if row is None:
+                db.add(M.EvaluationLease(fingerprint=fp,owner_job_id=owner,acquired_at=now,expires_at=expires)); got.add(fp)
+                continue
+            key=str(row.owner_job_id or "")
+            if re.fullmatch(r"[0-9a-f]{16}",key):
+                owner_active=key in live_traces or key == owner
+            else:
+                owner_active=not key.startswith("sim_")
+            if float(row.expires_at or 0) <= now or key == owner or not owner_active:
+                row.owner_job_id=owner;row.acquired_at=now;row.expires_at=expires;got.add(fp)
+        db.commit()
+    return got
+
+
+def release_leases(fingerprints: list[str], owner: str) -> None:
+    fps=list(dict.fromkeys(str(f) for f in fingerprints if f))
+    if not fps:
+        return
+    with SessionLocal() as db:
+        for start in range(0,len(fps),500):
+            db.query(M.EvaluationLease).filter(M.EvaluationLease.fingerprint.in_(fps[start:start+500]),
+                                               M.EvaluationLease.owner_job_id==owner).delete(synchronize_session=False)
+        db.commit()
+
+
 def release_lease(fingerprint: str, owner: str) -> None:
     with SessionLocal() as db:
         db.query(M.EvaluationLease).filter_by(fingerprint=fingerprint,owner_job_id=owner).delete();db.commit()

@@ -37,6 +37,8 @@ def _wire_sim(monkeypatch, sim):
     monkeypatch.setattr(sim, "get_policy", lambda: {"exact_cache": True})
     monkeypatch.setattr(sim.xrepo, "acquire_lease", lambda *a, **k: True)
     monkeypatch.setattr(sim.xrepo, "release_lease", lambda *a, **k: None)
+    monkeypatch.setattr(sim.xrepo, "release_leases", lambda *a, **k: None)
+    monkeypatch.setattr(sim.xrepo, "acquire_leases", lambda *a, **k: set(a[0]))
     monkeypatch.setattr(sim.xrepo, "record_trial", lambda *a, **k: "trial")
     monkeypatch.setattr(sim.engine, "require_session", lambda: object())
     monkeypatch.setattr(sim.engine, "current_trace_id", lambda: "trace-p8")

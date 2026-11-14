@@ -24,7 +24,6 @@ import math
 import re
 import time
 from functools import partial
-from multiprocessing.pool import ThreadPool
 
 from app.brain import engine
 import ace_lib as ace  # noqa: E402
@@ -34,6 +33,7 @@ from app.experiment_core import repository as xrepo
 from app.core.research_policy import get_policy
 from app.experiment_core.identity import configuration_payload, trial_fingerprint
 from app.simulation import orchestration
+from app.simulation.slots import slots as brain_slots
 from app.db import models as M
 from app.generation.service import _operators_in, _fields_in, _leaf_idents  # reuse AST walkers
 
@@ -166,6 +166,11 @@ def _corr_from_submission(df, *needles) -> float | None:
     return None
 
 
+def _is_throttle(row: dict) -> bool:
+    txt=(str((row or {}).get("error") or "")+" "+str((row or {}).get("status") or "")).lower()
+    return "429" in txt or "rate limit" in txt or "too many requests" in txt
+
+
 def _credit_usage(region: str, operators: list, fields: list, fitness: float) -> None:
     """Credit successful research with one SQLite UPSERT instead of SELECT+UPDATE per token."""
     from sqlalchemy.dialects.sqlite import insert as sqlite_insert
@@ -224,7 +229,6 @@ def run_simulation(*, expressions, region, delay, universes, neutralizations, de
                    randomize=False, range_from=0, range_to=0, transfer_study_id=0, random_seed=None, experiment_id="",
                    reuse_cache=False, force_refresh=False, cache_policy="", brain_batch_timeout=1800,
                    resource_profile="custom", adaptive_orchestration=True, explicit_configs=None) -> dict:
-    import multiprocessing
     import threading
     test_period = normalize_test_period(test_period)
     # Resolve cache policy before any market-option lookup. Cache-only is deliberately offline:
@@ -326,9 +330,22 @@ def run_simulation(*, expressions, region, delay, universes, neutralizations, de
         else:
             cache_hits_by_fp=xrepo.cached_trials(cache_lookup)
     session=None
+    lease_ttl=max(900,int(brain_batch_timeout)+300)
+    for item in requested:
+        item["_tfp"]=trial_fingerprint(item["expr"],item["_cfg_payload"])
+    # Reserve every fresh configuration in ONE write transaction (was one per configuration).
+    preleased: set[str] = set()
+    if not cache_only:
+        fresh_fps=[it["_tfp"] for it in requested if not (use_exact_cache and it["_tfp"] in cache_hits_by_fp)]
+        if fresh_fps:
+            session = engine.require_session()
+            try:
+                preleased = set(xrepo.acquire_leases(fresh_fps, lease_owner, ttl_seconds=lease_ttl))
+            except Exception:
+                preleased = set()
     for item in requested:
         cfg_payload=item.pop("_cfg_payload")
-        tfp=trial_fingerprint(item["expr"],cfg_payload)
+        tfp=item.pop("_tfp")
         cached = cache_hits_by_fp.get(tfp) if use_exact_cache else None
         if cached:
             row=dict(cached); row.setdefault("expr", item["expr"]); row.setdefault("region", region); row.setdefault("delay", delay)
@@ -344,7 +361,7 @@ def run_simulation(*, expressions, region, delay, universes, neutralizations, de
         # failure could strand leases and make later jobs appear stuck.
         if session is None:
             session = engine.require_session()
-        if not xrepo.acquire_lease(tfp,lease_owner,ttl_seconds=max(900,int(brain_batch_timeout)+300)):
+        if tfp not in preleased and not xrepo.acquire_lease(tfp,lease_owner,ttl_seconds=lease_ttl):
             # Another local job owns this exact evaluation. Never silently skip it. Wait visibly
             # for the owner to publish the result, then reuse that completed BRAIN result.
             try: progress(message="waiting for an identical BRAIN evaluation already in flight…", phase="lease_wait",
@@ -357,7 +374,7 @@ def run_simulation(*, expressions, region, delay, universes, neutralizations, de
                 waited=xrepo.cached_trial(item["expr"],cfg_payload)
                 if waited: break
                 # An expired lease can be reclaimed, turning this item back into fresh work.
-                if xrepo.acquire_lease(tfp,lease_owner,ttl_seconds=max(900,int(brain_batch_timeout)+300)):
+                if xrepo.acquire_lease(tfp,lease_owner,ttl_seconds=lease_ttl):
                     held_leases.append(tfp); waited=None; break
             if waited:
                 row=dict(waited); row.setdefault("expr",item["expr"]); row.setdefault("region",region); row.setdefault("delay",delay)
@@ -392,11 +409,11 @@ def run_simulation(*, expressions, region, delay, universes, neutralizations, de
                  log=f"prepared: {len(alpha_list)} fresh · {len(cached_rows)} explicit cache reuse · {len(coalesced_rows)} coalesced")
     except Exception: pass
     def release_all_leases():
-        for _tfp in list(held_leases):
-            try: xrepo.release_lease(_tfp,lease_owner)
-            except Exception: pass
-            try: held_leases.remove(_tfp)
-            except ValueError: pass
+        if not held_leases:
+            return
+        try: xrepo.release_leases(list(held_leases),lease_owner)
+        except Exception: pass
+        held_leases.clear()
 
     if not alpha_list:
         release_all_leases()
@@ -426,7 +443,7 @@ def run_simulation(*, expressions, region, delay, universes, neutralizations, de
              resource_profile=plan.profile, effective_batch_size=effective_multi,
              effective_concurrency=effective_conc, retry_limit=plan.retry_limit)
 
-    flat, cancelled, errors = [], False, []
+    cancelled, errors = False, []
     # Stop is soft: no new batches are submitted, but simulations already running on BRAIN keep
     # being polled so their results are saved (BRAIN finishes them and spends the quota anyway).
     # In-flight polling is abandoned only if it outlives a grace period after the stop.
@@ -437,6 +454,15 @@ def run_simulation(*, expressions, region, delay, universes, neutralizations, de
         if should_cancel() and not stop_seen[0]:
             stop_seen[0] = time.monotonic()
         return bool(stop_seen[0]) and time.monotonic() - stop_seen[0] > stop_grace
+
+    def live_session():
+        # A renewed BRAIN session replaces the shared session object; always submit with the
+        # newest one so an overnight run survives a silent re-authentication.
+        try:
+            return engine.session_or_none() or s
+        except Exception:
+            return s
+
     failure_summary: dict[str, int] = {}
     failure_examples: dict[str, str] = {}
     pending=list(alpha_list)
@@ -447,6 +473,12 @@ def run_simulation(*, expressions, region, delay, universes, neutralizations, de
     orchestration_started=time.monotonic()
     telemetry={"retried":0,"recovered":0,"throttle_events":0,"submitted_batches":0,"submitted_configs":0,
                "wave_count":0,"geometry_changes":0,"batch_seconds":[]}
+    # Results are judged and saved as each batch finishes, so a crash, sleep or power cut never
+    # loses work that BRAIN already completed, and a resume reuses every saved configuration.
+    fresh_rows: list[dict] = []
+    seen_alpha_ids: set[str] = set()
+    counters={"passed":0,"tagged":0,"evidence_done":0,"evidence_total":0,"persist_errors":0}
+    best={"fitness":None,"expr":""}
 
     def publish_batch_progress(*, phase="brain_poll"):
         nonlocal max_batch_total_seen
@@ -455,7 +487,7 @@ def run_simulation(*, expressions, region, delay, universes, neutralizations, de
             pending_count=len(pending)
         completed_batches=sum(1 for x in states if x["status"] in {"done","failed"})
         failed_batches=sum(1 for x in states if x["status"]=="failed")
-        active=sum(1 for x in states if x["status"] in {"submitting","working","finalizing","retrying"})
+        active=sum(1 for x in states if x["status"] in {"submitting","working","finalizing","retrying","waiting_slot"})
         queued_batch_est=math.ceil(pending_count/max(2,effective_multi)) if pending_count else 0
         active_configs=sum(int(x.get("size") or 0) for x in states if x["status"] in {"submitting","working","finalizing","retrying"})
         success_configs=sum(int(x.get("results") or 0) for x in states)
@@ -466,16 +498,15 @@ def run_simulation(*, expressions, region, delay, universes, neutralizations, de
         estimated_total=completed_batches+active+queued_batch_est
         max_batch_total_seen=max(max_batch_total_seen,estimated_total)
         elapsed=max(.001,time.monotonic()-orchestration_started)
-        throughput=orchestration.throughput_per_minute(terminal_configs-len(cached_rows)-len(coalesced_rows),elapsed)
+        fresh_terminal=terminal_configs-len(cached_rows)-len(coalesced_rows)
+        throughput=orchestration.throughput_per_minute(fresh_terminal,elapsed)
+        remaining=max(0,len(requested)-terminal_configs)
+        eta=int(remaining*60/throughput) if throughput else None
         avg_batch=(sum(telemetry["batch_seconds"])/len(telemetry["batch_seconds"])) if telemetry["batch_seconds"] else 0.0
-        msg=(f"BRAIN · {terminal_configs}/{len(requested)} configs terminal · {active} active "
-             f"({active_configs} simulations in flight) · {pending_count} queued · {completed_results} completed results")
-        if telemetry["retried"]:
-            msg += f" · {telemetry['retried']} targeted retries / {telemetry['recovered']} recovered"
+        msg=(f"{terminal_configs}/{len(requested)} done · {counters['passed']} passed · "
+             f"{active_configs} running · {pending_count} queued")
         if throughput:
-            msg += f" · {throughput:.1f} configs/min"
-        if longest:
-            msg += f" · longest active {longest}s"
+            msg += f" · {throughput:.1f}/min"
         progress(message=msg,phase=phase,done=terminal_configs,total=len(requested),
                  batch_total=max_batch_total_seen,batch_complete=completed_batches,batch_active=active,
                  batch_queued=queued_batch_est,batch_failed=failed_batches,longest_active_seconds=longest,
@@ -485,7 +516,9 @@ def run_simulation(*, expressions, region, delay, universes, neutralizations, de
                  configs_recovered=telemetry["recovered"],throughput_per_min=throughput,
                  avg_batch_seconds=round(avg_batch,2),effective_batch_size=effective_multi,
                  effective_concurrency=effective_conc,resource_profile=plan.profile,
-                 throttle_events=telemetry["throttle_events"],wave_count=telemetry["wave_count"])
+                 throttle_events=telemetry["throttle_events"],wave_count=telemetry["wave_count"],
+                 passed_so_far=counters["passed"],best_fitness=best["fitness"],best_expr=best["expr"][:160],
+                 eta_seconds=eta,brain_slots=brain_slots.snapshot())
 
     def _retry_one(row, batch_index):
         retryable,_reason=orchestration.classify_retryable_failure(row)
@@ -500,7 +533,7 @@ def run_simulation(*, expressions, region, delay, universes, neutralizations, de
                 batch_states[batch_index]["status"]="retrying"
             publish_batch_progress(phase="brain_retry")
             try:
-                retry_rows=ace.simulate_multi_alpha(s,[sim_data],max_wait_seconds=max(60,int(brain_batch_timeout)),
+                retry_rows=ace.simulate_multi_alpha(live_session(),[sim_data],max_wait_seconds=max(60,int(brain_batch_timeout)),
                                                     should_cancel=should_cancel,progress=None)
             except Exception as exc:  # noqa: BLE001
                 retry_rows=[{"alpha_id":None,"simulate_data":sim_data,"error":str(exc),"error_kind":"retry_exception"}]
@@ -508,8 +541,7 @@ def run_simulation(*, expressions, region, delay, universes, neutralizations, de
             if candidate.get("alpha_id"):
                 recovered=1; last=candidate; break
             last=candidate
-            txt=(str(last.get("error") or "")+" "+str(last.get("status") or "")).lower()
-            if "429" in txt or "rate limit" in txt or "too many requests" in txt:
+            if _is_throttle(last):
                 throttles+=1
             can_again,_=orchestration.classify_retryable_failure(last)
             if not can_again: break
@@ -517,151 +549,73 @@ def run_simulation(*, expressions, region, delay, universes, neutralizations, de
 
     def simulate_batch(pair):
         batch_index,batch=pair
-        started=time.monotonic()
         with batch_lock:
-            batch_states[batch_index]["status"]="submitting"
-        publish_batch_progress(phase="brain_submit")
-        def remote_progress(**kw):
-            phase=kw.get("phase") or "brain_poll"
+            batch_states[batch_index]["status"]="waiting_slot"
+        # One shared BRAIN slot per batch across every job in this process.
+        with brain_slots.slot(should_cancel) as got:
+            if not got:
+                return batch_index,[],{"duration":0.0,"retried":0,"recovered":0,"throttles":0,"failures":0,"skipped":len(batch)}
+            started=time.monotonic()
             with batch_lock:
-                st=batch_states[batch_index]
-                if phase=="brain_submit": st["status"]="submitting"
-                elif phase in {"brain_poll","brain_child_poll"}:
-                    brain_status=str(kw.get("brain_status") or kw.get("child_status") or "WORKING").upper()
-                    st["status"]="working" if brain_status in {"WORKING","RUNNING","PENDING","QUEUED","PROCESSING"} else "finalizing"
-                    if kw.get("elapsed_seconds") is not None: st["elapsed"]=int(kw.get("elapsed_seconds") or 0)
-                    if kw.get("child_elapsed_seconds") is not None: st["elapsed"]=max(st.get("elapsed",0),int(kw.get("child_elapsed_seconds") or 0))
-                    if kw.get("child_count") is not None: st["children"]=int(kw.get("child_count") or 0)
-            publish_batch_progress(phase=phase)
-        try:
-            res=ace.simulate_multi_alpha(s,batch,max_wait_seconds=max(60,int(brain_batch_timeout)),
-                                         should_cancel=inflight_cancel,progress=remote_progress)
-        except Exception as exc:  # noqa: BLE001
-            res=[{"alpha_id":None,"simulate_data":item,"error":str(exc),"error_kind":"orchestrator_exception"} for item in batch]
-        final=[]; retried=recovered=throttles=0
-        for row in res:
-            if row.get("alpha_id"):
-                final.append(row); continue
-            row2,a,r,t=_retry_one(row,batch_index)
-            retried+=a; recovered+=r; throttles+=t; final.append(row2)
-        duration=max(0.0,time.monotonic()-started)
-        return batch_index,final,{"duration":duration,"retried":retried,"recovered":recovered,
-                                 "throttles":throttles,"failures":sum(1 for x in final if not x.get("alpha_id"))}
-
-    progress(message="starting adaptive BRAIN orchestration…",phase="brain_submit")
-    while pending and not cancelled:
-        if should_cancel():
-            cancelled=True; progress(log="STOP requested"); break
-        telemetry["wave_count"]+=1
-        wave=[]
-        with batch_lock:
-            for _ in range(min(effective_conc,math.ceil(len(pending)/max(2,effective_multi)))):
-                if not pending: break
-                batch=pending[:effective_multi]; del pending[:effective_multi]
-                idx=next_batch_index; next_batch_index+=1
-                batch_states[idx]={"status":"queued","elapsed":0,"children":0,"results":0,"failures":0,"size":len(batch)}
-                wave.append((idx,batch))
-        if not wave: break
-        telemetry["submitted_batches"]+=len(wave); telemetry["submitted_configs"]+=sum(len(x[1]) for x in wave)
-        publish_batch_progress(phase="brain_submit")
-        wave_durations=[]; wave_failures=0; wave_configs=sum(len(x[1]) for x in wave); wave_throttles=0
-        with ThreadPool(max(1,min(effective_conc,len(wave)))) as pool:
-            it=pool.imap_unordered(simulate_batch,wave)
-            remaining=len(wave)
-            while remaining:
-                if should_cancel() and not cancelled:
-                    cancelled=True
-                    progress(message="Stopping: collecting results of simulations already running on BRAIN…",
-                             log="STOP requested - no new batches; finishing in-flight batches so their results are kept")
-                if inflight_cancel():
-                    pool.terminate(); progress(log="in-flight batches exceeded the stop grace period"); break
-                try:
-                    batch_index,res,tel=it.next(timeout=1)
-                except multiprocessing.TimeoutError:
-                    continue
-                except StopIteration:
-                    break
-                except Exception as exc:  # noqa: BLE001
-                    msg=str(exc).strip().splitlines()[0][:180] if str(exc).strip() else type(exc).__name__
-                    if msg not in errors: errors.append(msg)
-                    progress(log=f"BATCH ERROR: {msg}"); remaining-=1; continue
-                remaining-=1
-                real=[x for x in res if x.get("alpha_id")]
-                failures=[x for x in res if not x.get("alpha_id")]
-                for x in failures:
-                    err=x.get("error")
-                    if err:
-                        kind=str(x.get("error_kind") or "brain_failure")
-                        failure_summary[kind]=failure_summary.get(kind,0)+1
-                        failure_examples.setdefault(kind,str(err)[:240])
-                        if err not in errors: errors.append(err)
-                flat.extend(real)
-                telemetry["retried"]+=int(tel.get("retried") or 0); telemetry["recovered"]+=int(tel.get("recovered") or 0)
-                telemetry["throttle_events"]+=int(tel.get("throttles") or 0); telemetry["batch_seconds"].append(float(tel.get("duration") or 0))
-                wave_durations.append(float(tel.get("duration") or 0)); wave_failures+=len(failures); wave_throttles+=int(tel.get("throttles") or 0)
+                batch_states[batch_index]["status"]="submitting"
+            publish_batch_progress(phase="brain_submit")
+            def remote_progress(**kw):
+                phase=kw.get("phase") or "brain_poll"
                 with batch_lock:
-                    st=batch_states[batch_index]; st["results"]=len(real); st["failures"]=len(failures)
-                    st["elapsed"]=int(tel.get("duration") or 0); st["status"]="done" if real else "failed"
-                publish_batch_progress(phase="brain_poll")
-                progress(log=(f"batch {batch_index+1} complete · {len(real)} result(s) · {len(failures)} failed"
-                              + (f" · {tel.get('retried')} retry attempt(s), {tel.get('recovered')} recovered" if tel.get('retried') else "")))
-            if cancelled: break
-        avg_wave=sum(wave_durations)/len(wave_durations) if wave_durations else 0.0
-        old=(effective_conc,effective_multi)
-        effective_conc,effective_multi,why=orchestration.adapt_geometry(
-            current_concurrency=effective_conc,current_batch_size=effective_multi,plan=plan,
-            wave_configs=wave_configs,wave_failures=wave_failures,average_batch_seconds=avg_wave,
-            throttle_events=wave_throttles)
-        if (effective_conc,effective_multi)!=old:
-            telemetry["geometry_changes"]+=1
-            progress(log=(f"orchestration adjusted: conc {old[0]}→{effective_conc}, batch {old[1]}→{effective_multi} · {why}"),
-                     effective_concurrency=effective_conc,effective_batch_size=effective_multi,resource_profile=plan.profile)
-        publish_batch_progress(phase="brain_orchestrate")
+                    st=batch_states[batch_index]
+                    if phase=="brain_submit": st["status"]="submitting"
+                    elif phase in {"brain_poll","brain_child_poll"}:
+                        brain_status=str(kw.get("brain_status") or kw.get("child_status") or "WORKING").upper()
+                        st["status"]="working" if brain_status in {"WORKING","RUNNING","PENDING","QUEUED","PROCESSING"} else "finalizing"
+                        if kw.get("elapsed_seconds") is not None: st["elapsed"]=int(kw.get("elapsed_seconds") or 0)
+                        if kw.get("child_elapsed_seconds") is not None: st["elapsed"]=max(st.get("elapsed",0),int(kw.get("child_elapsed_seconds") or 0))
+                        if kw.get("child_count") is not None: st["children"]=int(kw.get("child_count") or 0)
+                publish_batch_progress(phase=phase)
+            try:
+                res=ace.simulate_multi_alpha(live_session(),batch,max_wait_seconds=max(60,int(brain_batch_timeout)),
+                                             should_cancel=inflight_cancel,progress=remote_progress)
+            except Exception as exc:  # noqa: BLE001
+                res=[{"alpha_id":None,"simulate_data":item,"error":str(exc),"error_kind":"orchestrator_exception"} for item in batch]
+            final=[]; retried=recovered=0
+            throttles=sum(1 for row in res if not row.get("alpha_id") and _is_throttle(row))
+            for row in res:
+                if row.get("alpha_id"):
+                    final.append(row); continue
+                row2,a,r,t=_retry_one(row,batch_index)
+                retried+=a; recovered+=r; throttles+=t; final.append(row2)
+            duration=max(0.0,time.monotonic()-started)
+            return batch_index,final,{"duration":duration,"retried":retried,"recovered":recovered,
+                                     "throttles":throttles,"failures":sum(1 for x in final if not x.get("alpha_id"))}
 
-    ok = [x for x in flat if x.get("alpha_id")]
-    if not ok:
-        release_all_leases()
-        available=cached_rows+coalesced_rows
-        if available:
-            return {"configs":len(requested),"simulated":0,"fresh_simulated":0,"reused":len(cached_rows),
-                    "coalesced":len(coalesced_rows),"fresh_calls":telemetry["submitted_configs"],"cache_hits":len(cached_rows),
-                    "completed_results":len(available),"passed":sum(1 for x in available if x.get("passed")),
-                    "cancelled":cancelled,"errors":list(dict.fromkeys(errors+lease_errors))[:20],
-                    "failure_summary":failure_summary,"failure_examples":failure_examples,
-                    "results":available,"random_seed":seed}
-        return {"configs": len(requested), "simulated": 0, "fresh_calls": telemetry["submitted_configs"], "cache_hits": 0, "passed": 0, "cancelled": cancelled,
-                "errors": list(dict.fromkeys(errors+lease_errors))[:20],
-                "failure_summary":failure_summary,"failure_examples":failure_examples,
-                "orchestration":{"profile":plan.profile,"adaptive":plan.adaptive,"retried_configs":telemetry["retried"],
-                    "recovered_configs":telemetry["recovered"],"throttle_events":telemetry["throttle_events"],
-                    "submitted_batches":telemetry["submitted_batches"],"submitted_configs":telemetry["submitted_configs"],
-                    "waves":telemetry["wave_count"],"final_concurrency":effective_conc,"final_batch_size":effective_multi},
-                "results": [], "random_seed":seed}
+    thr_sharpe, thr_fit = min_sharpe, min_fitness
 
-    sim_cfg = {"get_pnl": get_pnl, "get_stats": get_stats, "check_submission": check_submission,
-               "check_self_corr": check_submission, "check_prod_corr": check_submission}
-    progress(message=f"fetching stats for {len(ok)} fresh alpha(s)…", phase="fetching_stats", log=f"fetching stats ({len(ok)})")
+    def _finalist(metrics: dict) -> bool:
+        # The submission/correlation check is the most expensive evidence call. Only alphas that
+        # already clear the Sharpe and Fitness bars can pass the gate, so only they are checked.
+        sharpe=_num((metrics or {}).get("sharpe")); fitness=_num((metrics or {}).get("fitness"))
+        return sharpe is not None and fitness is not None and sharpe >= thr_sharpe and fitness >= thr_fit
+
+    def evidence_cancel():
+        # Evidence for alphas BRAIN already finished is kept after Stop, within the grace period.
+        return inflight_cancel()
 
     def fetch(x):
         try:
-            from app.simulation.evidence import fetch_evidence
-            return fetch_evidence(s, x["alpha_id"], x["simulate_data"], base_url=ace.brain_api_url,
-                get_pnl=get_pnl,get_stats=get_stats,check_submission=check_submission,should_cancel=should_cancel)
+            from app.simulation import evidence as _evidence
+            return _evidence.fetch_evidence(live_session(), x["alpha_id"], x["simulate_data"], base_url=ace.brain_api_url,
+                get_pnl=get_pnl,get_stats=get_stats,check_submission=check_submission,should_cancel=evidence_cancel,
+                check_submission_if=_finalist)
+        except TypeError:
+            # Older/stubbed evidence fetchers do not accept the finalist predicate.
+            from app.simulation import evidence as _evidence
+            return _evidence.fetch_evidence(live_session(), x["alpha_id"], x["simulate_data"], base_url=ace.brain_api_url,
+                get_pnl=get_pnl,get_stats=get_stats,check_submission=check_submission,should_cancel=evidence_cancel)
         except Exception:
             return {"alpha_id": x.get("alpha_id"), "simulate_data": x.get("simulate_data"),
                     "is_stats": None, "is_tests": None}
 
-    stats_list = []
-    with ThreadPool(plan.stats_concurrency) as pool:
-        for r in pool.imap_unordered(fetch, ok):
-            stats_list.append(r)
-            progress(phase="fetching_stats", message=f"Evidence {len(stats_list)}/{len(ok)} · {r.get('alpha_id')}" + (f" · {r['evidence_error']}" if r.get('evidence_error') else ""))
-    result = ace._delete_duplicates_from_result(stats_list)
-
-    thr_sharpe, thr_fit = min_sharpe, min_fitness
-    rows, passed, tagged = [], 0, 0
-    sim_result_rows=[]
-    for r in result:
+    def judge(r):
+        """Gate one evidence result. Runs on an evidence worker (tagging is a network call)."""
         aid = r.get("alpha_id")
         cfg = r.get("simulate_data", {}) or {}
         settings = cfg.get("settings", {}) if isinstance(cfg.get("settings"), dict) else {}
@@ -676,12 +630,13 @@ def run_simulation(*, expressions, region, delay, universes, neutralizations, de
         tests = r.get("is_tests")
         tests_failed = int((tests["result"] == "FAIL").sum()) if (hasattr(tests, "empty") and not tests.empty and "result" in tests.columns) else 0
 
-        # ace_lib returns GET /alphas/{id}/check in is_tests.  There is no
-        # separate `check_submission` member on this result object.
-        sub = tests if check_submission else None
-        self_c = _corr_from_submission(sub, "self") if check_submission else None
-        prod_c = _corr_from_submission(sub, "prod") if check_submission else None
-        pool_c = _corr_from_submission(sub, "pool") or _corr_from_submission(sub, "power") if check_submission else None
+        # ace_lib returns GET /alphas/{id}/check in is_tests.  There is no separate
+        # `check_submission` member on this result object.  Non-finalists skip the check.
+        checked = bool(check_submission and r.get("submission_checked", True))
+        sub = tests if checked else None
+        self_c = _corr_from_submission(sub, "self") if checked else None
+        prod_c = _corr_from_submission(sub, "prod") if checked else None
+        pool_c = (_corr_from_submission(sub, "pool") or _corr_from_submission(sub, "power")) if checked else None
         sub_fail = bool(hasattr(sub, "empty") and not sub.empty and "result" in sub.columns and (sub["result"] == "FAIL").any())
 
         turn = _norm_turnover(turnover)
@@ -703,7 +658,7 @@ def run_simulation(*, expressions, region, delay, universes, neutralizations, de
             reasons.append(f"turnover {turn:.0%}≥{max_turnover:.0%}")
         if tests_failed:
             reasons.append(f"{tests_failed} IS test fail")
-        if check_submission:
+        if checked:
             if sub_fail:
                 reasons.append("submission check FAIL")
             for label, val in (("self", self_c), ("prod", prod_c), ("powerpool", pool_c)):
@@ -715,83 +670,278 @@ def run_simulation(*, expressions, region, delay, universes, neutralizations, de
 
         # tag FIRST (winner tag if strong & passing, else the plain tag — both user-chosen),
         # so the applied tag is recorded on the stored row.
-        tag_used = ""
+        tag_used = ""; was_winner = False
         if aid:
             try:
                 if ok_gate and fitness is not None and fitness >= tag_winners_above and winner_tag:
-                    ace.set_alpha_properties(s, aid, color=winner_color or "GREEN", tags=[winner_tag])
-                    tag_used = winner_tag; tagged += 1
+                    ace.set_alpha_properties(live_session(), aid, color=winner_color or "GREEN", tags=[winner_tag])
+                    tag_used = winner_tag; was_winner = True
                 elif tag:
-                    ace.set_alpha_properties(s, aid, tags=[tag])
+                    ace.set_alpha_properties(live_session(), aid, tags=[tag])
                     tag_used = tag
             except Exception:
                 pass
+
+        row = {"alpha_id": aid, "expr": expr, "region":region,"delay":delay,"universe": settings.get("universe"),
+               "neutralization": settings.get("neutralization"), "sharpe": sharpe,
+               "fitness": fitness, "turnover": turn, "returns": returns, "margin": margin,
+               "drawdown": drawdown, "self_corr": self_c, "prod_corr": prod_c,
+               "powerpool_corr": pool_c, "tests_failed": tests_failed, "passed": ok_gate,
+               "reasons": reasons, "tag": tag_used, "test_period": test_period,
+               "inversion_candidate": inversion_candidate,
+               "train": engine._json_safe(r.get("train")), "test": engine._json_safe(r.get("test")),
+               "suggested_expression": f"-({expr})" if inversion_candidate else ""}
 
         # pandas uses NaN for absent cells (e.g. a check without competitions); store null instead.
         check_records = engine._json_safe(tests.to_dict(orient="records")) if (hasattr(tests, "empty") and not tests.empty) else []
         evidence = ({"submission_tests": check_records,
                      "self": {"focus": self_c}, "production": {"focus": prod_c},
-                     "powerpool": {"focus": pool_c}} if check_submission else {})
+                     "powerpool": {"focus": pool_c}} if checked else {})
         from app.simulation.history import fetched_history
         history = fetched_history(r)
         if history:
             evidence["pnl_cache"] = engine._json_safe(history)
         evidence["train"] = engine._json_safe(r.get("train"))
         evidence["test"] = engine._json_safe(r.get("test"))
-        sim_result_rows.append(M.SimResult(alpha_id=aid or "", expression=expr, region=region, delay=delay,
-                               universe=settings.get("universe", ""), neutralization=settings.get("neutralization", ""),
-                               sharpe=sharpe, fitness=fitness, turnover=turn, returns=returns,
-                               margin=margin, drawdown=drawdown,
-                               self_corr=self_c, prod_corr=prod_c, powerpool_corr=pool_c,
-                               tests_failed=tests_failed, passed_gate=ok_gate,
-                               gate_reasons=json.dumps(reasons), n_ops=n_ops, tagged=tag_used,
-                               test_period=test_period, inversion_candidate=inversion_candidate,
-                               transfer_study_id=int(transfer_study_id or 0),
-                               evidence_json=json.dumps(evidence, default=str),
-                               metrics_json=json.dumps({k: (_num(v) if hasattr(v, "item") else v)
-                                                        for k, v in d.items()}, default=str)))
+        sim_obj = M.SimResult(alpha_id=aid or "", expression=expr, region=region, delay=delay,
+                              universe=settings.get("universe", ""), neutralization=settings.get("neutralization", ""),
+                              sharpe=sharpe, fitness=fitness, turnover=turn, returns=returns,
+                              margin=margin, drawdown=drawdown,
+                              self_corr=self_c, prod_corr=prod_c, powerpool_corr=pool_c,
+                              tests_failed=tests_failed, passed_gate=ok_gate,
+                              gate_reasons=json.dumps(reasons), n_ops=n_ops, tagged=tag_used,
+                              test_period=test_period, inversion_candidate=inversion_candidate,
+                              transfer_study_id=int(transfer_study_id or 0),
+                              evidence_json=json.dumps(evidence, default=str),
+                              metrics_json=json.dumps({k: (_num(v) if hasattr(v, "item") else v)
+                                                       for k, v in d.items()}, default=str))
+        return {"row": row, "sim": sim_obj, "settings": settings, "winner": was_winner,
+                "evidence_error": r.get("evidence_error"), "alpha_id": aid}
 
-        if fitness is not None and fitness > 0:
+    def evidence_task(x):
+        r = fetch(x)
+        try:
+            return judge(r)
+        except Exception as exc:  # noqa: BLE001 - one malformed response must not end the run
+            return {"row": None, "sim": None, "error": f"{type(exc).__name__}: {exc}"[:240], "alpha_id": x.get("alpha_id")}
+
+    def persist_batch(judged: list[dict]):
+        """Save one finished batch: trials (exact-reuse cache) plus the Results ledger in one write."""
+        sim_objs=[]; done_fps=[]
+        for item in judged:
+            row=item.get("row")
+            if not row:
+                continue
+            fresh_rows.append(row)
+            if row.get("passed"):
+                counters["passed"]+=1
+            if item.get("winner"):
+                counters["tagged"]+=1
+            fit=row.get("fitness")
+            if fit is not None and (best["fitness"] is None or fit > best["fitness"]):
+                best["fitness"]=fit; best["expr"]=row.get("expr") or ""
+            settings=item.get("settings") or {}
             try:
-                # Credit the operators this alpha used, weighted by |fitness|, so the
-                # diversity engine learns what actually WORKED (not just what was tried).
-                _credit_usage(region, list(set(_operators_in(expr))), [], fitness)
+                cfg_payload = configuration_payload(instrument=instrument, region=region, delay=delay,
+                    universe=settings.get("universe", ""), neutralization=settings.get("neutralization", ""),
+                    decay=settings.get("decay", decay), truncation=settings.get("truncation", truncation),
+                    test_period=test_period, pasteurization=pasteurization, unit_handling=unit_handling,
+                    nan_handling=nan_handling, max_trade=max_trade, visualization=visualization,
+                    check_submission=check_submission, get_pnl=get_pnl, get_stats=get_stats, simulation_version="ace-sim-v2")
+                saved_tfp=xrepo.record_trial(row["expr"], cfg_payload, row, experiment_id=experiment_id, source="brain", cost=1.0)
+                done_fps.append(saved_tfp)
             except Exception:
                 pass
+            if item.get("sim") is not None:
+                sim_objs.append(item["sim"])
+        if done_fps:
+            try: xrepo.release_leases(done_fps,lease_owner)
+            except Exception: pass
+            for fp in done_fps:
+                if fp in held_leases: held_leases.remove(fp)
+        if sim_objs:
+            try:
+                with SessionLocal() as db:
+                    for obj in sim_objs: db.add(obj)
+                    db.commit()
+            except Exception as exc:  # noqa: BLE001
+                counters["persist_errors"]+=1
+                progress(log=f"could not save {len(sim_objs)} result(s) to the Results ledger: {str(exc)[:160]}")
+        for item in judged:
+            row=item.get("row") or {}
+            if row.get("fitness") is not None and row["fitness"] > 0:
+                try:
+                    # Credit the operators this alpha used, weighted by |fitness|, so the
+                    # diversity engine learns what actually WORKED (not just what was tried).
+                    _credit_usage(region, list(set(_operators_in(row.get("expr") or ""))), [], row["fitness"])
+                except Exception:
+                    pass
 
-        if ok_gate:
-            passed += 1
-        rows.append({"alpha_id": aid, "expr": expr, "region":region,"delay":delay,"universe": settings.get("universe"),
-                     "neutralization": settings.get("neutralization"), "sharpe": sharpe,
-                     "fitness": fitness, "turnover": turn, "returns": returns, "margin": margin,
-                     "drawdown": drawdown, "self_corr": self_c, "prod_corr": prod_c,
-                     "powerpool_corr": pool_c, "tests_failed": tests_failed, "passed": ok_gate,
-                     "reasons": reasons, "tag": tag_used, "test_period": test_period,
-                     "inversion_candidate": inversion_candidate,
-                     "train": engine._json_safe(r.get("train")), "test": engine._json_safe(r.get("test")),
-                     "suggested_expression": f"-({expr})" if inversion_candidate else ""})
+    # ── rolling pipeline ─────────────────────────────────────────────────────────────
+    # A freed concurrency slot is refilled immediately; one slow batch no longer leaves the
+    # other slots idle. Evidence retrieval overlaps with simulation instead of waiting for it.
+    from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait as _wait_futures
+    sim_pool=ThreadPoolExecutor(max_workers=max(1,plan.max_concurrency,effective_conc),thread_name_prefix="ace-sim")
+    ev_pool=ThreadPoolExecutor(max_workers=max(1,plan.stats_concurrency),thread_name_prefix="ace-evidence")
+    sim_futs: dict = {}
+    ev_futs: dict = {}
+    batch_left: dict[int,int] = {}
+    batch_judged: dict[int,list] = {}
+    window: list[dict] = []
+
+    def submit_more():
+        nonlocal next_batch_index, cancelled
+        submitted=0
+        while pending and not cancelled and len(sim_futs) < effective_conc:
+            if should_cancel():
+                cancelled=True
+                progress(message="Stopping: collecting results of simulations already running on BRAIN…",
+                         log="STOP requested - no new batches; finishing in-flight batches so their results are kept")
+                break
+            with batch_lock:
+                batch=pending[:effective_multi]; del pending[:effective_multi]
+                idx=next_batch_index; next_batch_index+=1
+                batch_states[idx]={"status":"queued","elapsed":0,"children":0,"results":0,"failures":0,"size":len(batch)}
+            telemetry["submitted_batches"]+=1; telemetry["submitted_configs"]+=len(batch)
+            sim_futs[sim_pool.submit(simulate_batch,(idx,batch))]=idx
+            submitted+=1
+        if submitted:
+            telemetry["wave_count"]+=1
+            publish_batch_progress(phase="brain_submit")
+
+    def adapt(force=False):
+        nonlocal effective_conc, effective_multi
+        if not window or (not force and len(window) < max(1,effective_conc)):
+            return
+        cfgs=sum(int(x["configs"]) for x in window); fails=sum(int(x["failures"]) for x in window)
+        thr=sum(int(x["throttles"]) for x in window)
+        avg=sum(float(x["duration"]) for x in window)/len(window)
+        window.clear()
+        old=(effective_conc,effective_multi)
+        effective_conc,effective_multi,why=orchestration.adapt_geometry(
+            current_concurrency=effective_conc,current_batch_size=effective_multi,plan=plan,
+            wave_configs=cfgs,wave_failures=fails,average_batch_seconds=avg,throttle_events=thr)
+        if (effective_conc,effective_multi)!=old:
+            telemetry["geometry_changes"]+=1
+            progress(log=(f"orchestration adjusted: conc {old[0]}→{effective_conc}, batch {old[1]}→{effective_multi} · {why}"),
+                     effective_concurrency=effective_conc,effective_batch_size=effective_multi,resource_profile=plan.profile)
+
+    def handle_sim(fut):
+        sim_futs.pop(fut,None)
         try:
-            cfg_payload = configuration_payload(instrument=instrument, region=region, delay=delay,
-                universe=settings.get("universe", ""), neutralization=settings.get("neutralization", ""),
-                decay=settings.get("decay", decay), truncation=settings.get("truncation", truncation),
-                test_period=test_period, pasteurization=pasteurization, unit_handling=unit_handling,
-                nan_handling=nan_handling, max_trade=max_trade, visualization=visualization,
-                check_submission=check_submission, get_pnl=get_pnl, get_stats=get_stats, simulation_version="ace-sim-v2")
-            saved_tfp=xrepo.record_trial(expr, cfg_payload, rows[-1], experiment_id=experiment_id, source="brain", cost=1.0)
-            xrepo.release_lease(saved_tfp,lease_owner)
-            if saved_tfp in held_leases: held_leases.remove(saved_tfp)
-        except Exception:
-            pass
+            batch_index,res,tel=fut.result()
+        except Exception as exc:  # noqa: BLE001
+            msg=str(exc).strip().splitlines()[0][:180] if str(exc).strip() else type(exc).__name__
+            if msg not in errors: errors.append(msg)
+            progress(log=f"BATCH ERROR: {msg}")
+            return
+        if tel.get("skipped"):
+            with batch_lock:
+                batch_states[batch_index]["status"]="skipped"; batch_states[batch_index]["size"]=0
+            return
+        real=[x for x in res if x.get("alpha_id")]
+        failures=[x for x in res if not x.get("alpha_id")]
+        for x in failures:
+            err=x.get("error")
+            if err:
+                kind=str(x.get("error_kind") or "brain_failure")
+                failure_summary[kind]=failure_summary.get(kind,0)+1
+                failure_examples.setdefault(kind,str(err)[:240])
+                if err not in errors: errors.append(err)
+        telemetry["retried"]+=int(tel.get("retried") or 0); telemetry["recovered"]+=int(tel.get("recovered") or 0)
+        telemetry["throttle_events"]+=int(tel.get("throttles") or 0); telemetry["batch_seconds"].append(float(tel.get("duration") or 0))
+        if tel.get("throttles"):
+            brain_slots.report_throttle()
+        elif real:
+            brain_slots.report_healthy()
+        with batch_lock:
+            st=batch_states[batch_index]; st["results"]=len(real); st["failures"]=len(failures)
+            st["elapsed"]=int(tel.get("duration") or 0); st["status"]="done" if real else "failed"
+        window.append({"configs":len(res),"failures":len(failures),"throttles":int(tel.get("throttles") or 0),
+                       "duration":float(tel.get("duration") or 0)})
+        adapt(force=bool(tel.get("throttles")))
+        unique=[]
+        for x in real:
+            aid=str(x.get("alpha_id"))
+            if aid in seen_alpha_ids: continue
+            seen_alpha_ids.add(aid); unique.append(x)
+        if unique:
+            batch_left[batch_index]=len(unique); batch_judged[batch_index]=[]
+            counters["evidence_total"]+=len(unique)
+            for x in unique:
+                ev_futs[ev_pool.submit(evidence_task,x)]=batch_index
+        publish_batch_progress(phase="brain_poll")
+        progress(log=(f"batch {batch_index+1} complete · {len(real)} result(s) · {len(failures)} failed"
+                      + (f" · {tel.get('retried')} retry attempt(s), {tel.get('recovered')} recovered" if tel.get('retried') else "")))
 
-    # Persist the read-side simulation ledger in one transaction per completed stats batch rather
-    # than one writer transaction per alpha. Trial/evidence persistence remains independently
-    # durable, while this removes a major source of SQLite writer lock churn.
-    if sim_result_rows:
-        with SessionLocal() as db:
-            for obj in sim_result_rows:db.add(obj)
-            db.commit()
+    def handle_evidence(fut):
+        batch_index=ev_futs.pop(fut)
+        try:
+            item=fut.result()
+        except Exception as exc:  # noqa: BLE001
+            item={"row":None,"sim":None,"error":str(exc)[:240]}
+        counters["evidence_done"]+=1
+        if item.get("error") and item["error"] not in errors:
+            errors.append(item["error"])
+        batch_judged[batch_index].append(item)
+        batch_left[batch_index]-=1
+        progress(phase="fetching_stats",
+                 message=f"Evidence {counters['evidence_done']}/{counters['evidence_total']} · {item.get('alpha_id') or ''}"
+                         + (f" · {item['evidence_error']}" if item.get('evidence_error') else ""))
+        if batch_left[batch_index] <= 0:
+            persist_batch(batch_judged.pop(batch_index)); batch_left.pop(batch_index,None)
+            publish_batch_progress(phase="saved")
+
+    progress(message="starting adaptive BRAIN orchestration…",phase="brain_submit")
+    abandoned=False
+    try:
+        submit_more()
+        while sim_futs or ev_futs:
+            if should_cancel() and not cancelled:
+                cancelled=True
+                progress(message="Stopping: collecting results of simulations already running on BRAIN…",
+                         log="STOP requested - no new batches; finishing in-flight batches so their results are kept")
+            if sim_futs and inflight_cancel():
+                progress(log="in-flight batches exceeded the stop grace period")
+                for f in list(sim_futs): f.cancel()
+                sim_futs.clear(); abandoned=True
+                if not ev_futs: break
+            done,_=_wait_futures(list(sim_futs)+list(ev_futs),timeout=1,return_when=FIRST_COMPLETED)
+            for f in done:
+                if f in sim_futs: handle_sim(f)
+                elif f in ev_futs: handle_evidence(f)
+            submit_more()
+    finally:
+        sim_pool.shutdown(wait=False,cancel_futures=True)
+        ev_pool.shutdown(wait=not abandoned,cancel_futures=True)
+        # Any batch whose evidence was cut short still keeps what was judged.
+        for idx in list(batch_judged):
+            persist_batch(batch_judged.pop(idx))
+        adapt(force=True)
+    if should_cancel():
+        cancelled=True
+
+    if not fresh_rows and not seen_alpha_ids:
+        release_all_leases()
+        available=cached_rows+coalesced_rows
+        if available:
+            return {"configs":len(requested),"simulated":0,"fresh_simulated":0,"reused":len(cached_rows),
+                    "coalesced":len(coalesced_rows),"fresh_calls":telemetry["submitted_configs"],"cache_hits":len(cached_rows),
+                    "completed_results":len(available),"passed":sum(1 for x in available if x.get("passed")),
+                    "cancelled":cancelled,"errors":list(dict.fromkeys(errors+lease_errors))[:20],
+                    "failure_summary":failure_summary,"failure_examples":failure_examples,
+                    "results":available,"random_seed":seed}
+        return {"configs": len(requested), "simulated": 0, "fresh_calls": telemetry["submitted_configs"], "cache_hits": 0, "passed": 0, "cancelled": cancelled,
+                "errors": list(dict.fromkeys(errors+lease_errors))[:20],
+                "failure_summary":failure_summary,"failure_examples":failure_examples,
+                "orchestration":{"profile":plan.profile,"adaptive":plan.adaptive,"retried_configs":telemetry["retried"],
+                    "recovered_configs":telemetry["recovered"],"throttle_events":telemetry["throttle_events"],
+                    "submitted_batches":telemetry["submitted_batches"],"submitted_configs":telemetry["submitted_configs"],
+                    "waves":telemetry["wave_count"],"final_concurrency":effective_conc,"final_batch_size":effective_multi},
+                "results": [], "random_seed":seed}
 
     release_all_leases()
+    rows = list(fresh_rows); tagged = counters["tagged"]
     rows.extend(cached_rows); rows.extend(coalesced_rows)
     rows.sort(key=lambda x: (-(x["passed"]), -(x["fitness"] if x["fitness"] is not None else -999)))
     fresh_count=len(rows)-len(cached_rows)-len(coalesced_rows)
